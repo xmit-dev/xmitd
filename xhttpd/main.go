@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -61,7 +60,8 @@ func main() {
 
 	server := &fasthttp.Server{
 		Handler: func(ctx *fasthttp.RequestCtx) {
-			ctx.SetStatusCode(fasthttp.StatusNotFound)
+			ctx.SetStatusCode(fasthttp.StatusPermanentRedirect)
+			ctx.Response.Header.Set("Location", "https://pcarrier.com/xmit.co"+string(ctx.Path()))
 		},
 	}
 	http2.ConfigureServer(server)
@@ -131,27 +131,6 @@ func main() {
 		sig <- syscall.SIGTERM
 	}
 
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				str := err.Error()
-				if strings.Contains(str, "use of closed network connection") {
-					return
-				}
-				log.Printf("Failed to accept HTTPS connection (%s)", err)
-				continue
-			}
-
-			go serve(conn)
-		}
-	}()
-
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
-}
-
-func serve(conn net.Conn) {
 	cert, err := tls.LoadX509KeyPair(*chainPath, *keyPath)
 	if err != nil {
 		log.Fatalf("Could not load certificates (%v)", err)
@@ -168,17 +147,23 @@ func serve(conn net.Conn) {
 		},
 	}
 
-	tlsc := tls.Server(conn, c)
+	tlsListener := tls.NewListener(listener, c)
 
 	defer func() {
-		_ = tlsc.Close()
+		err := tlsListener.Close()
+		if err != nil {
+			log.Printf("Could not close TLS listener (%v)", err)
+		}
 	}()
 
-	if err := tlsc.Handshake(); err != nil {
-		return
-	}
+	go func() {
+		err := server.Serve(tlsListener)
+		if err != nil {
+			log.Printf("Could not serve (%v)", err)
+			sig <- syscall.SIGTERM
+		}
+	}()
 
-	if err := server.ServeConn(tlsc); err != nil {
-		return
-	}
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
 }

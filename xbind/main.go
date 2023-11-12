@@ -72,19 +72,25 @@ func main() {
 	go func() {
 		ch := etcd.Watch(context.Background(), "/servers/",
 			clientv3.WithPrefix(),
-			clientv3.WithCreatedNotify(),
-			clientv3.WithRev(1))
+			clientv3.WithCreatedNotify())
+		<-started
 		for ev := range ch {
 			if ev.Canceled {
 				log.Fatalf("Watch canceled: %v", ev.Err())
 			}
 			updatePool(ev.Events)
-			if ev.Created {
-				started <- struct{}{}
-			}
 		}
 	}()
-	<-started
+
+	kvs, err := etcd.Get(context.Background(), "/servers/", clientv3.WithPrefix())
+	if err != nil {
+		log.Fatalf("Failed to get servers (%s)", err)
+	}
+	for kv := range kvs.Kvs {
+		updatePool([]*clientv3.Event{{Type: clientv3.EventTypePut, Kv: kvs.Kvs[kv]}})
+	}
+	started <- struct{}{}
+
 	log.Print("Hydrated")
 
 	dns.HandleFunc(".", handle)
@@ -106,11 +112,10 @@ func main() {
 func updatePool(events []*clientv3.Event) {
 	pool.Lock()
 	for _, evt := range events {
-		ip := string(evt.Kv.Value)
 		if evt.Type == clientv3.EventTypeDelete {
-			delete(pool.Servers, ip)
+			delete(pool.Servers, string(evt.PrevKv.Value))
 		} else {
-			pool.Servers[ip] = struct{}{}
+			pool.Servers[string(evt.Kv.Value)] = struct{}{}
 		}
 	}
 	pool.Unlock()
