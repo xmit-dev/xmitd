@@ -72,6 +72,7 @@ func main() {
 	go func() {
 		ch := etcd.Watch(context.Background(), "/servers/",
 			clientv3.WithPrefix(),
+			clientv3.WithPrevKV(),
 			clientv3.WithCreatedNotify())
 		<-started
 		for ev := range ch {
@@ -120,12 +121,10 @@ func updatePool(events []*clientv3.Event) {
 	}
 	pool.Unlock()
 	for _, evt := range events {
-		ip := string(evt.Kv.Value)
 		if evt.Type == clientv3.EventTypeDelete {
-			log.Printf("- %s", ip)
+			log.Printf("- %s", string(evt.PrevKv.Value))
 		} else {
-			pool.Servers[ip] = struct{}{}
-			log.Printf("+ %s", ip)
+			log.Printf("+ %s", string(evt.Kv.Value))
 		}
 	}
 }
