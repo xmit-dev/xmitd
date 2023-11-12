@@ -131,18 +131,32 @@
       border-color: #f00;
     }
 
+    @keyframes fadeInBottom {
+      from {
+        transform: translateY(100%);
+        opacity: 0;
+      }
+
+      to {
+        opacity: 1;
+      }
+    }
+
     #pending {
       display: flex;
       position: fixed;
       bottom: 0;
-      left: 0;
-      right: 0;
+      left: 1em;
+      right: 1em;
       max-width: 80em;
       padding: 1em;
       margin: 0 auto;
       background-color: #222;
       align-items: end;
       border-radius: 4pt 4pt 0 0;
+      animation: fadeInBottom 0.5s ease forwards;
+      border: 1pt solid red;
+      border-bottom: none;
     }
 
     #pending .plist {
@@ -156,7 +170,9 @@
 </head>
 
 <body>
-  <h1>xmit.co — publish fast</h1>
+  <header>
+    <h1>xmit.co — publish fast</h1>
+  </header>
   <div class="body">
     <p style="margin-left: 1em;"><button>new account</button></p>
     <div style="float: right; background-color: #000; padding: 1em; border-radius: 4pt; margin-right: 1em;">
@@ -377,7 +393,7 @@
         <li>Enable password protection for <code>squirrel.xmit.co</code> <button>undo</button></li>
       </ul>
     </div>
-    <button class="submit">submit</button>
+    <button class="apply">apply</button>
   </div>
   <script>
     const footer = document.querySelector("footer");
