@@ -83,7 +83,7 @@ func main() {
 		_ = etcd.Close()
 	}()
 
-	lease, err := etcd.Grant(context.Background(), 30)
+	lease, err := etcd.Grant(context.Background(), 15)
 	if err != nil {
 		log.Fatalf("Failed to grant lease (%s)", err)
 	}
