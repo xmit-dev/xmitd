@@ -1,0 +1,3 @@
+*.pem
+/xmitco
+/ssh_host_*
