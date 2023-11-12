@@ -3,6 +3,7 @@ ExecStart=/usr/local/bin/xsshd
 NoNewPrivileges=true
 Restart=on-failure
 RestartSec=1s
+EnvironmentFile=/etc/secrets.env
 
 [Install]
 WantedBy=multi-user.target
