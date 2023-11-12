@@ -202,7 +202,7 @@
           .Buttons({
             style: {
               shape: "rect",
-              color: "blue",
+              color: "gold",
               layout: "horizontal",
             },
             createSubscription: function (data, actions) {
@@ -428,7 +428,7 @@
     new ResizeObserver((entries) => {
       console.log(entries);
       for (const entry of entries) {
-        footer.style.marginBottom = `${entry.borderBoxSize[0].blockSize}px`;
+        footer.style.marginBottom = `${entry.borderBoxSize[0].blockSize + 32}px`;
       }
     }).observe(document.querySelector('#pending'));
   </script>
