@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/miekg/dns"
+	"github.com/xmit-co/xmit.co/shared"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"log"
 	"net"
@@ -38,12 +39,12 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 		ip := net.ParseIP(k)
 		if ip.To4() != nil && (r.Question[0].Qtype == dns.TypeA || r.Question[0].Qtype == dns.TypeANY) {
 			m.Answer = append(m.Answer, &dns.A{
-				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 15},
+				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DNS_TTL},
 				A:   ip,
 			})
 		} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
 			m.Answer = append(m.Answer, &dns.AAAA{
-				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 15},
+				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DNS_TTL},
 				AAAA: ip,
 			})
 		}
@@ -57,8 +58,10 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func main() {
+	sig := make(chan os.Signal)
+
 	etcd, err := clientv3.New(clientv3.Config{
-		Endpoints:   []string{"https://xmit0i.srv.us:2379", "https://xmit1i.srv.us:2379", "https://xmit2i.srv.us:2379"},
+		Endpoints:   shared.ETCD_ENDPOINTS,
 		DialTimeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -68,31 +71,37 @@ func main() {
 		_ = etcd.Close()
 	}()
 
-	started := make(chan struct{})
+	watchCanStart := make(chan struct{})
+	watchStarted := make(chan struct{})
+
 	go func() {
 		ch := etcd.Watch(context.Background(), "/servers/",
 			clientv3.WithPrefix(),
 			clientv3.WithPrevKV(),
 			clientv3.WithCreatedNotify())
-		<-started
+		<-watchCanStart
 		for ev := range ch {
 			if ev.Canceled {
-				log.Fatalf("Watch canceled: %v", ev.Err())
+				log.Printf("Watch canceled (%v)", ev.Err())
+				sig <- syscall.SIGKILL
 			}
 			updatePool(ev.Events)
+			if ev.Created {
+				watchStarted <- struct{}{}
+			}
 		}
 	}()
 
 	kvs, err := etcd.Get(context.Background(), "/servers/", clientv3.WithPrefix())
 	if err != nil {
-		log.Fatalf("Failed to get servers (%s)", err)
+		log.Fatalf("Get failed (%v)", err)
 	}
 	for kv := range kvs.Kvs {
 		updatePool([]*clientv3.Event{{Type: clientv3.EventTypePut, Kv: kvs.Kvs[kv]}})
 	}
-	started <- struct{}{}
 
-	log.Print("Hydrated")
+	watchCanStart <- struct{}{}
+	<-watchStarted
 
 	dns.HandleFunc(".", handle)
 	go func() {
@@ -105,8 +114,7 @@ func main() {
 			log.Fatalf("Failed to listen on TCP (%s)", err)
 		}
 	}()
-	sig := make(chan os.Signal)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
 	<-sig
 }
 
