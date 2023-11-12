@@ -100,7 +100,7 @@ func main() {
 		ch, err := etcd.KeepAlive(context.Background(), lease.ID)
 		if err != nil {
 			log.Printf("Could not keepalive lease (%v)", err)
-			sig <- syscall.SIGTERM
+			sig <- syscall.SIGKILL
 		}
 		for range ch {
 		}
@@ -117,7 +117,7 @@ func main() {
 		log.Printf("Registered IPv4: %s", ipv4)
 	} else {
 		log.Printf("Could not determine IPv4 (%v)", err)
-		sig <- syscall.SIGTERM
+		sig <- syscall.SIGKILL
 	}
 	ipv6, err := myIP(6)
 	if err == nil {
@@ -128,7 +128,7 @@ func main() {
 		log.Printf("Registered IPv6: %s", ipv6)
 	} else {
 		log.Printf("Could not determine IPv6 (%v)", err)
-		sig <- syscall.SIGTERM
+		sig <- syscall.SIGKILL
 	}
 
 	cert, err := tls.LoadX509KeyPair(*chainPath, *keyPath)
@@ -164,6 +164,10 @@ func main() {
 		}
 	}()
 
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
+	s := <-sig
+	log.Printf("Received signal %s", s)
+	if s == syscall.SIGKILL {
+		os.Exit(1)
+	}
 }
