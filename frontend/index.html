@@ -1,0 +1,80 @@
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>xmit.co — publish fast</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <style>
+      html,
+      body {
+        display: flex;
+        min-height: 100vh;
+        flex-direction: column;
+        text-align: center;
+        align-items: center;
+        justify-content: center;
+        font-family: sans-serif;
+        color: #ccc;
+        background-image: linear-gradient(#222, #111);
+        font-size: 12pt;
+        margin: 0;
+        padding: 0;
+      }
+      pre {
+        font-size: 300%;
+        margin: 0;
+        padding: 0;
+      }
+      a {
+        color: inherit;
+        text-decoration: underline;
+      }
+      h1,
+      p {
+        margin: 8pt 0;
+      }
+      h1 {
+        color: #fff;
+        background-color: #000;
+        padding: 0.5em;
+      }
+      code,
+      pre {
+        color: #fff;
+      }
+      #copied {
+        color: #ff0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>xmit.co — publish fast</h1>
+    <p>
+      <code
+        ><a href="#" class="copy" title="copy to clipboard"
+          >ssh-keygen -t ed25519</a
+        ></code
+      >
+      if not keyed up, then
+    </p>
+    <pre><a href="#" class="copy" title="copy to cliboard">ssh xmit.co</a></pre>
+    <p>to log in.</p>
+    <p id="copied" style="visibility:hidden;">copied!</p>
+    <script>
+      const copied = document.getElementById("copied");
+      function copy(e) {
+        e.preventDefault();
+        navigator.clipboard.writeText(e.target.innerText);
+        copied.style = "visibility: visible;";
+        setTimeout(() => {
+          copied.style = "visibility: hidden;";
+        }, 500);
+      }
+      Array.from(document.getElementsByClassName("copy")).forEach((e) =>
+        e.addEventListener("click", copy)
+      );
+    </script>
+  </body>
+</html>
