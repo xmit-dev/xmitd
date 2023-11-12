@@ -19,7 +19,9 @@ type ServerPool struct {
 }
 
 var (
-	pool = &ServerPool{}
+	pool = &ServerPool{
+		Servers: make(map[string]struct{}),
+	}
 )
 
 func handle(w dns.ResponseWriter, r *dns.Msg) {
@@ -34,14 +36,14 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 	pool.RLock()
 	for k := range pool.Servers {
 		ip := net.ParseIP(k)
-		if ip.To4() != nil {
+		if ip.To4() != nil && (r.Question[0].Qtype == dns.TypeA || r.Question[0].Qtype == dns.TypeANY) {
 			m.Answer = append(m.Answer, &dns.A{
-				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30},
+				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 15},
 				A:   ip,
 			})
-		} else {
+		} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
 			m.Answer = append(m.Answer, &dns.AAAA{
-				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 30},
+				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 15},
 				AAAA: ip,
 			})
 		}
@@ -55,7 +57,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func main() {
-	client, err := clientv3.New(clientv3.Config{
+	etcd, err := clientv3.New(clientv3.Config{
 		Endpoints:   []string{"https://xmit0i.srv.us:2379", "https://xmit1i.srv.us:2379", "https://xmit2i.srv.us:2379"},
 		DialTimeout: 5 * time.Second,
 	})
@@ -63,25 +65,27 @@ func main() {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}
 	defer func() {
-		_ = client.Close()
+		_ = etcd.Close()
 	}()
 
 	started := make(chan struct{})
-
 	go func() {
-		ch := client.Watch(context.Background(), "servers/", clientv3.WithPrefix(), clientv3.WithCreatedNotify())
+		ch := etcd.Watch(context.Background(), "/servers/",
+			clientv3.WithPrefix(),
+			clientv3.WithCreatedNotify(),
+			clientv3.WithRev(1))
 		for ev := range ch {
 			if ev.Canceled {
 				log.Fatalf("Watch canceled: %v", ev.Err())
 			}
+			updatePool(ev.Events)
 			if ev.Created {
 				started <- struct{}{}
 			}
-			updatePool(ev.Events)
 		}
 	}()
-
 	<-started
+	log.Print("Hydrated")
 
 	dns.HandleFunc(".", handle)
 	go func() {
@@ -101,13 +105,22 @@ func main() {
 
 func updatePool(events []*clientv3.Event) {
 	pool.Lock()
-	defer pool.Unlock()
 	for _, evt := range events {
 		ip := string(evt.Kv.Value)
 		if evt.Type == clientv3.EventTypeDelete {
 			delete(pool.Servers, ip)
 		} else {
 			pool.Servers[ip] = struct{}{}
+		}
+	}
+	pool.Unlock()
+	for _, evt := range events {
+		ip := string(evt.Kv.Value)
+		if evt.Type == clientv3.EventTypeDelete {
+			log.Printf("- %s", ip)
+		} else {
+			pool.Servers[ip] = struct{}{}
+			log.Printf("+ %s", ip)
 		}
 	}
 }

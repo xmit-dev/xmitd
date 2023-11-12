@@ -1,7 +1,5 @@
 [Service]
 ExecStart=/usr/local/bin/xsshd
-ReadOnlyDirectories=/
-PrivateTmp=true
 NoNewPrivileges=true
 Restart=on-failure
 RestartSec=1s

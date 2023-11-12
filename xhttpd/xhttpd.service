@@ -1,0 +1,11 @@
+[Service]
+ExecStart=/usr/local/bin/xhttpd
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=multi-user.target
+
+[Unit]
+After=network.target
