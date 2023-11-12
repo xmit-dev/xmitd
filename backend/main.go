@@ -140,6 +140,7 @@ func (s *server) serveSSHConnection(sshConfig *ssh.ServerConfig, tcpConn *net.Co
 				}
 
 				_, _ = channel.Write([]byte("Head to https://xmit.co/landed.html (would be a login URL once built) for help & configuration.\r\n"))
+				_, _ = channel.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
 				_ = channel.Close()
 			}()
 		}
