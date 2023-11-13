@@ -16,16 +16,10 @@ import (
 )
 
 var (
-	b32encoder = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base64.NoPadding)
-
-	domain           = flag.String("domain", "srv.us", "Domain name under which we run")
-	sshPort          = flag.Int("ssh-port", 22, "Port for SSH to bind to")
-	httpsPort        = flag.Int("https-port", 443, "Port for SSH to bind to")
-	httpsChainPath   = flag.String("https-chain-path", "/etc/letsencrypt/live/srv.us/fullchain.pem", "Path to the certificate chain")
-	httpsKeyPath     = flag.String("https-key-path", "/etc/letsencrypt/live/srv.us/privkey.pem", "Path to the private key")
-	sshHostKeysPath  = flag.String("ssh-host-keys-path", "/etc/ssh", "Path where ssh_host_ecdsa_key, ssh_host_ed25519_key, ssh_host_rsa_key can be found")
-	githubSubdomains = flag.Bool("github-subdomains", true, "Whether to expose $username.gh subdomains")
-	gitlabSubdomains = flag.Bool("gitlab-subdomains", true, "Whether to expose $username.gl subdomains")
+	b32encoder      = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base64.NoPadding)
+	domain          = flag.String("domain", "srv.us", "Domain name under which we run")
+	sshPort         = flag.Int("ssh-port", 22, "Port for SSH to bind to")
+	sshHostKeysPath = flag.String("ssh-host-keys-path", "/etc/ssh", "Path where ssh_host_ecdsa_key, ssh_host_ed25519_key, ssh_host_rsa_key can be found")
 )
 
 type void struct{}
@@ -158,6 +152,7 @@ func (s *server) serveSSHConnection(sshConfig *ssh.ServerConfig, tcpConn *net.Co
 					_ = req.Reply(true, nil)
 				}
 			default:
+				log.Printf("Unknown request type %v", req.Type)
 				if req.WantReply {
 					if err := req.Reply(false, nil); err != nil {
 						log.Printf("Failed to reply to %v (%v)", req, err)
