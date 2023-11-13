@@ -127,15 +127,24 @@ func (s *server) serveSSHConnection(sshConfig *ssh.ServerConfig, tcpConn *net.Co
 					return
 				}
 
-				channel, _, err := newChannel.Accept()
+				channel, reqs, err := newChannel.Accept()
 				if err != nil {
 					log.Printf("Could not accept channel (%s)", err)
 					return
 				}
 
-				_, _ = channel.Write([]byte("Head to https://xmit.co/landed.html (would be a login URL once built) for help & configuration.\r\n"))
-				_, _ = channel.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
-				_ = channel.Close()
+				go func() {
+					for req := range reqs {
+						switch req.Type {
+						case "shell":
+							_, _ = channel.Write([]byte("Head to https://xmit.co/landed.html (would be a login URL once built) for help & configuration.\r\n"))
+							_, _ = channel.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+							_ = channel.Close()
+						case "exec":
+							log.Printf("Requested exec of %s", string(req.Payload))
+						}
+					}
+				}()
 			}()
 		}
 	}()
