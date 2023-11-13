@@ -117,7 +117,6 @@
       div.domain,
       div.key {
         margin-top: 2em;
-        margin-left: 0.5em;
         padding-left: 0.5em;
         border-left: 1px solid #888;
       }
@@ -265,6 +264,27 @@
           </div>
         </div>
         <div class="asec">
+          <h3>Settings for new domains</h3>
+          <p>
+            <input type="checkbox" id="promote3" checked />
+            <label for="promote3">Publish syncs instantly</label>
+          </p>
+          <p>
+            <input type="checkbox" id="expire3" checked />
+            <label for="expire3"
+            >Expire
+              <input type="number" id="expire2" value="86400" /> seconds
+              after deploy</label
+            >
+          </p>
+          <p>
+            <input type="checkbox" id="password3" />
+            <label for="password3" style="color: #888"
+            >Password protection</label
+            >
+          </p>
+          </div>
+        <div class="asec">
           <h3>Domains</h3>
           <p>
             <button>new xmit.co subdomain</button>
@@ -397,7 +417,7 @@
           </div>
           <div class="domain">
             <h4>
-              *.pcarrier.com
+              <a href="https://alpha.pcarrier.com/">alpha.pcarrier.com</a>
               <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
@@ -405,89 +425,51 @@
                 <p>
                   Sync with
                   <code style="text-decoration: underline"
-                    >rsync -aP --del dist/
-                    xmit.co:$SUBDOMAIN.pcarrier.com/</code
+                    >rsync -aP --del dist/ xmit.co:alpha.pcarrier.com/</code
                   >
                 </p>
+                <h5>Last syncs</h5>
+                <ul>
+                  <li>
+                    <a href="https://abc.preview.xmit.co/"
+                      >2023-12-31 13:42:59 UTC</a
+                    >
+                    <span class="current">current</span>
+                    <button class="delete">delete</button>
+                  </li>
+                  <li>
+                    <a href="https://abc.preview.xmit.co/"
+                      >2023-12-31 13:42:59 UTC</a
+                    >
+                    <button class="publish">publish</button>
+                    <button class="delete">delete</button>
+                  </li>
+                </ul>
               </div>
               <div class="dsec">
-                <h5>Settings for new subdomains</h5>
+                <h5>Settings</h5>
                 <p>
-                  <input type="checkbox" id="promote3" checked />
-                  <label for="promote3">Publish syncs instantly</label>
-                </p>
-                <p>
-                  <input type="checkbox" id="expire3" checked />
-                  <label for="expire3"
-                    >Expire
-                    <input type="number" id="expire2" value="86400" /> seconds
-                    after deploy</label
+                  <input type="checkbox" id="promote4" />
+                  <label for="promote4" style="color: #888"
+                    >Publish syncs instantly</label
                   >
                 </p>
                 <p>
-                  <input type="checkbox" id="password3" />
-                  <label for="password3" style="color: #888"
+                  <input type="checkbox" id="expire4" />
+                  <label for="expire4" style="color: #888">Expire</label>
+                </p>
+                <p>
+                  <input type="checkbox" id="password4" />
+                  <label for="password4" style="color: #888"
                     >Password protection</label
                   >
                 </p>
-              </div>
-            </div>
-            <div class="domain">
-              <h4>
-                <a href="https://alpha.pcarrier.com/">alpha.pcarrier.com</a>
-                <button class="delete">delete</button>
-              </h4>
-              <div class="dsecs">
-                <div class="dsec">
-                  <p>
-                    Sync with
-                    <code style="text-decoration: underline"
-                      >rsync -aP --del dist/ xmit.co:alpha.pcarrier.com/</code
-                    >
-                  </p>
-                  <h5>Last syncs</h5>
-                  <ul>
-                    <li>
-                      <a href="https://abc.preview.xmit.co/"
-                        >2023-12-31 13:42:59 UTC</a
-                      >
-                      <span class="current">current</span>
-                      <button class="delete">delete</button>
-                    </li>
-                    <li>
-                      <a href="https://abc.preview.xmit.co/"
-                        >2023-12-31 13:42:59 UTC</a
-                      >
-                      <button class="publish">publish</button>
-                      <button class="delete">delete</button>
-                    </li>
-                  </ul>
-                </div>
-                <div class="dsec">
-                  <h5>Settings</h5>
-                  <p>
-                    <input type="checkbox" id="promote4" />
-                    <label for="promote4" style="color: #888"
-                      >Publish syncs instantly</label
-                    >
-                  </p>
-                  <p>
-                    <input type="checkbox" id="expire4" />
-                    <label for="expire4" style="color: #888">Expire</label>
-                  </p>
-                  <p>
-                    <input type="checkbox" id="password4" />
-                    <label for="password4" style="color: #888"
-                      >Password protection</label
-                    >
-                  </p>
-                  <p>
-                    <input type="checkbox" id="emergency4" />
-                    <label for="emergency4" style="color: #888"
-                      >Emergency message</label
-                    >
-                  </p>
-                </div>
+                <p>
+                  <input type="checkbox" id="emergency4" />
+                  <label for="emergency4" style="color: #888"
+                    >Emergency message</label
+                  >
+                </p>
               </div>
             </div>
           </div>
