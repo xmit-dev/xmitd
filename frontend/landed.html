@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -138,11 +138,14 @@
     </header>
     <div class="body">
       <p style="text-align: center">
+        <span class="current">admin</span>
         <button>install</button>
-        <button>new account</button>
-        <button>join account</button>
         <button>docs</button>
         <button>log out</button>
+      </p>
+      <p style="text-align: center">
+        <button>new account</button>
+        <button>join</button>
       </p>
       <div class="account">
         <div
@@ -156,48 +159,34 @@
           "
         >
           <h3 style="margin: 0; color: #000">Trial expires in 6 days</h3>
-          <p>9€/year.<br/>10GB of content &amp; 1TB of traffic.<br />Done testing?</p>
+          <p>
+            9€/year.<br />10GB of content &amp; 1TB of traffic.<br />Done
+            testing?
+          </p>
           <div id="paypal-button"></div>
-          <script
-            src="https://www.paypal.com/sdk/js?client-id=Af9zd9y_18dVYt_mAqXEGIPwS5wQQsDvWtLtYYayvtxWVGoUY1Px03OKLez_2wGYuYAzpymkRv3JdOlN&vault=true&intent=subscription"
-            data-sdk-integration-source="button-factory"
-          ></script>
-          <script async="true">
-            paypal
-              .Buttons({
-                style: {
-                  shape: "rect",
-                  color: "gold",
-                  layout: "horizontal",
-                },
-                createSubscription: function (data, actions) {
-                  return actions.subscription.create({
-                    /* Creates the subscription */
-                    plan_id: "P-4RL13534SY985790CMVGPVPA",
-                  });
-                },
-                onApprove: function (data, actions) {
-                  console.log(data.subscriptionID);
-                },
-              })
-              .render("#paypal-button");
-          </script>
         </div>
         <h2>
-          formic (#1) <button>rename</button>
+          formic (#1)
+          <button>rename</button>
           <button class="delete">delete</button>
         </h2>
         <div class="asec">
-          <h3>Members <button>invite</button></h3>
+          <h3>
+            Members
+            <button>invite</button>
+          </h3>
           <p>
             <em>Pierre</em>
             <button>rename</button>
           </p>
         </div>
         <div class="asec">
-          <h3>API keys <button>new</button></h3>
+          <h3>
+            API keys
+            <button>new</button>
+          </h3>
           <p>
-            <code>1-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
+            <code>4309-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
             <button class="delete">delete</button>
           </p>
         </div>
@@ -205,7 +194,7 @@
           <h3>Settings for new domains</h3>
           <p>
             <input type="checkbox" id="promote3" checked />
-            <label for="promote3">Publish transmissions instantly</label>
+            <label for="promote3">Publish releases instantly</label>
           </p>
           <p>
             <input type="checkbox" id="expire3" checked />
@@ -222,37 +211,50 @@
           </p>
         </div>
         <div class="asec">
-          <h3>Domains <button>new</button></h3>
+          <h3>
+            Domains
+            <button>new</button>
+          </h3>
+          <p><em>No domains yet.</em></p>
         </div>
       </div>
       <div class="account">
         <h2>
-          ACME (#42) <button>rename</button>
+          ACME (#42)
+          <button>rename</button>
           <button class="delete">delete</button>
         </h2>
         <div class="asec">
-          <h3>Members <button>invite</button></h3>
+          <h3>
+            Members
+            <button>invite</button>
+          </h3>
           <p>
             <em>Pierre</em>
             <button>rename</button>
           </p>
           <p>
             Paul
-            <button>rename</button> <button class="delete">exclude</button>
+            <button>rename</button>
+            <button class="delete">exclude</button>
           </p>
           <p>
             Jacques
-            <button>rename</button> <button class="delete">exclude</button>
+            <button>rename</button>
+            <button class="delete">exclude</button>
           </p>
         </div>
         <div class="asec">
-          <h3>API keys <button>new</button></h3>
+          <h3>
+            API keys
+            <button>new</button>
+          </h3>
           <p>
-            <code>1-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
+            <code>218-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
             <button class="delete">delete</button>
           </p>
           <p>
-            <code>2-●●●●●●●●●●●●●●●</code> last used 2023-11-09 18:34:47
+            <code>27-●●●●●●●●●●●●●●●</code> last used 2023-11-09 18:34:47
             <button class="delete">delete</button>
           </p>
         </div>
@@ -260,13 +262,13 @@
           <h3>Settings for new domains</h3>
           <p>
             <input type="checkbox" id="promote3" checked />
-            <label for="promote3">Publish transmissions instantly</label>
+            <label for="promote3">Publish releases instantly</label>
           </p>
           <p>
             <input type="checkbox" id="expire3" checked />
             <label for="expire3"
               >Expire <input type="number" id="expire2" value="86400" /> seconds
-              after deploy</label
+              after publication</label
             >
           </p>
           <p>
@@ -277,15 +279,19 @@
           </p>
         </div>
         <div class="asec">
-          <h3>Domains <button>new</button></h3>
+          <h3>
+            Domains
+            <button>new</button>
+          </h3>
           <div class="domain">
             <h4>
               <a href="https://squirrel.xmit.co/">squirrel.xmit.co</a>
-              <button>transmit</button> <button class="delete">delete</button>
+              <button>release</button>
+              <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Last transmissions</h5>
+                <h5>Latest releases</h5>
                 <ul>
                   <li>
                     <a href="https://abc.preview.xmit.co/"
@@ -307,7 +313,7 @@
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote" checked />
-                  <label for="promote">Publish transmissions instantly</label>
+                  <label for="promote">Publish releases instantly</label>
                 </p>
                 <p>
                   <input type="checkbox" checked id="expire" />
@@ -339,11 +345,12 @@
           <div class="domain">
             <h4>
               <a href="https://pcarrier.com/">pcarrier.com</a>
-              <button>transmit</button> <button class="delete">delete</button>
+              <button>release</button>
+              <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Last transmissions</h5>
+                <h5>Latest releases</h5>
                 <ul>
                   <li>
                     <a href="https://abc.preview.xmit.co/"
@@ -366,7 +373,7 @@
                 <p>
                   <input type="checkbox" id="promote2" />
                   <label for="promote2" style="color: #888"
-                    >Publish transmissions instantly</label
+                    >Publish releases instantly</label
                   >
                 </p>
                 <p>
@@ -394,11 +401,12 @@
           <div class="domain">
             <h4>
               <a href="https://alpha.pcarrier.com/">alpha.pcarrier.com</a>
-              <button>transmit</button> <button class="delete">delete</button>
+              <button>release</button>
+              <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Last transmissions</h5>
+                <h5>Latest releases</h5>
                 <ul>
                   <li>
                     <a href="https://abc.preview.xmit.co/"
@@ -421,7 +429,7 @@
                 <p>
                   <input type="checkbox" id="promote4" />
                   <label for="promote4" style="color: #888"
-                    >Publish transmissions instantly</label
+                    >Publish releases instantly</label
                   >
                 </p>
                 <p>
@@ -446,10 +454,7 @@
         </div>
       </div>
     </div>
-    <footer>
-      © 2023 <a href="https://pcarrier.com">Pierre Carrier</a>. Features
-      missing? <a href="mailto:contact@xmit.co">I'm contracting!</a>
-    </footer>
+    <footer>© 2023 <a href="https://pcarrier.com">Pierre Carrier</a></footer>
     <script type="text/javascript">
       var Tawk_API = Tawk_API || {},
         Tawk_LoadStart = new Date();
@@ -462,6 +467,30 @@
         s1.setAttribute("crossorigin", "*");
         s0.parentNode.insertBefore(s1, s0);
       })();
+    </script>
+    <script
+      src="https://www.paypal.com/sdk/js?client-id=Af9zd9y_18dVYt_mAqXEGIPwS5wQQsDvWtLtYYayvtxWVGoUY1Px03OKLez_2wGYuYAzpymkRv3JdOlN&vault=true&intent=subscription"
+      data-sdk-integration-source="button-factory"
+    ></script>
+    <script>
+      paypal
+        .Buttons({
+          style: {
+            shape: "rect",
+            color: "gold",
+            layout: "horizontal",
+          },
+          createSubscription: function (data, actions) {
+            return actions.subscription.create({
+              /* Creates the subscription */
+              plan_id: "P-4RL13534SY985790CMVGPVPA",
+            });
+          },
+          onApprove: function (data, actions) {
+            console.log(data.subscriptionID);
+          },
+        })
+        .render("#paypal-button");
     </script>
   </body>
 </html>
