@@ -28,11 +28,11 @@
         margin: 0 auto;
       }
 
-      h1#main {
+      h1 {
         background-color: #000;
         color: #fff;
         padding: 0.5em;
-        margin: 0 0 0.5em 0;
+        margin: 0;
         text-align: center;
       }
 
@@ -43,10 +43,6 @@
       code {
         color: #fff;
         margin: 0.5em 0;
-      }
-
-      h2 select {
-        font-size: inherit;
       }
 
       input,
@@ -130,53 +126,6 @@
         border-color: #f00;
       }
 
-      @keyframes fadeInBottom {
-        from {
-          transform: translateY(100%);
-          opacity: 0;
-        }
-
-        to {
-          opacity: 1;
-        }
-      }
-
-      #pending {
-        display: flex;
-        position: fixed;
-        bottom: 0;
-        left: 1em;
-        right: 1em;
-        max-width: 80em;
-        padding: 1em;
-        margin: 0 auto;
-        background-color: #222;
-        align-items: end;
-        border-radius: 4pt 4pt 0 0;
-        animation: fadeInBottom 0.5s ease forwards;
-        border: 1pt solid #f00;
-        border-bottom: none;
-      }
-
-      #pending .plist {
-        flex-grow: 1;
-      }
-
-      #pending h2 {
-        margin: 0;
-      }
-
-      #pending .apply {
-        min-width: 6em;
-        min-height: 3em;
-        border-radius: 0.5em;
-      }
-
-      #pending,
-      #sub {
-        box-shadow: 0 0 32pt #000;
-      }
-
       .account {
         background-color: #111;
       }
@@ -191,7 +140,9 @@
       <p style="text-align: center">
         <button>install</button>
         <button>new account</button>
-        <button>docs</button> <button>log out</button>
+        <button>join account</button>
+        <button>docs</button>
+        <button>log out</button>
       </p>
       <div class="account">
         <div
