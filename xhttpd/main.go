@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/dgrr/http2"
-	"github.com/fxamacker/cbor"
+	"github.com/fxamacker/cbor/v2"
 	"github.com/valyala/fasthttp"
 	"github.com/xmit-co/xmit.co/shared"
 	clientv3 "go.etcd.io/etcd/client/v3"

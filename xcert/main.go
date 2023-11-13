@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/fxamacker/cbor"
+	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"log"
