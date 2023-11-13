@@ -1,7 +1,7 @@
 [Service]
 ExecStart=/usr/local/bin/xbind
 NoNewPrivileges=true
-Restart=on-failure
+Restart=always
 RestartSec=1s
 
 [Install]

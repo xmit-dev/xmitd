@@ -1,7 +1,7 @@
 [Service]
 ExecStart=/usr/local/bin/xhttpd
 NoNewPrivileges=true
-Restart=on-failure
+Restart=always
 RestartSec=1s
 EnvironmentFile=/etc/secrets.env
 
