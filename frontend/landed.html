@@ -3,7 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="theme-color" content="#000" />
-    <title>xmit.co — publish fast</title>
+    <title>xmit — publish fast</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=0.5, viewport-fit=cover"
+    />
     <style>
       html,
       body {
@@ -24,7 +28,7 @@
         margin: 0 auto;
       }
 
-      h1 {
+      h1#main {
         background-color: #000;
         color: #fff;
         padding: 0.5em;
@@ -65,7 +69,7 @@
         border: 1px solid #ff0;
         color: #fff;
         background-color: #000;
-        font-size: 12pt;
+        font-size: 10pt;
         padding: 2pt 4pt 1pt 4pt;
         margin: 2pt;
         border-radius: 2pt;
@@ -83,25 +87,29 @@
         border: none;
       }
 
-      .asecs {
-        margin: 1em;
+      .account {
+        border-radius: 0.5em;
+        background-color: #111;
+        padding: 1em;
+        margin-bottom: 1em;
+        gap: 2em;
       }
 
       .asec {
-        margin: 2em 0;
+        margin-top: 2em;
       }
 
       .dsecs {
         display: flex;
+        gap: 2em;
       }
 
-      .dsec {
+      .dsec.settings {
         flex: 1;
       }
 
       footer {
         text-align: center;
-        margin-top: 2em;
         font-size: 80%;
       }
 
@@ -114,19 +122,8 @@
         margin: 0.5em 0;
       }
 
-      div.domain,
-      div.key {
-        margin-top: 2em;
-        padding-left: 0.5em;
-        border-left: 1px solid #888;
-      }
-
-      code.key {
-        color: #ff0;
-      }
-
-      .domain h4 {
-        font-family: monospace;
+      div.domain {
+        margin-bottom: 2em;
       }
 
       .delete {
@@ -175,93 +172,76 @@
         border-radius: 0.5em;
       }
 
-      h1,
       #pending,
       #sub {
         box-shadow: 0 0 32pt #000;
+      }
+
+      .account {
+        background-color: #111;
       }
     </style>
   </head>
 
   <body>
     <header>
-      <h1>xmit.co — publish fast</h1>
+      <h1 id="main">xmit — publish fast</h1>
     </header>
     <div class="body">
-      <p style="margin-left: 1em">
-        <button>new account</button>
-      </p>
-      <div
-        id="sub"
-        style="
-          color: #000;
-          float: right;
-          background-color: #fff;
-          padding: 1em;
-          border-radius: 4pt;
-          margin-right: 1em;
-        "
-      >
-        <h3 style="margin: 0; color: #000">Trial expires in 6 days</h3>
-        <p>9€/year for 1 TB of traffic.<br />Done testing?</p>
-        <div id="paypal-button"></div>
-        <script
-          src="https://www.paypal.com/sdk/js?client-id=Af9zd9y_18dVYt_mAqXEGIPwS5wQQsDvWtLtYYayvtxWVGoUY1Px03OKLez_2wGYuYAzpymkRv3JdOlN&vault=true&intent=subscription"
-          data-sdk-integration-source="button-factory"
-        ></script>
-        <script>
-          paypal
-            .Buttons({
-              style: {
-                shape: "rect",
-                color: "gold",
-                layout: "horizontal",
-              },
-              createSubscription: function (data, actions) {
-                return actions.subscription.create({
-                  /* Creates the subscription */
-                  plan_id: "P-4RL13534SY985790CMVGPVPA",
-                });
-              },
-              onApprove: function (data, actions) {
-                console.log(data.subscriptionID);
-              },
-            })
-            .render("#paypal-button");
-        </script>
-      </div>
-      <div class="asecs">
-        <h2>Account <input type="text" value="ACME" /> (#42)</h2>
+      <p style="text-align:center;"><button>new account</button> <button>install</button> <button>docs</button> <button>log out</button></p>
+      <div class="account">
+        <div
+          id="sub"
+          style="
+            color: #000;
+            float: right;
+            background-color: #fff;
+            padding: 1em;
+            border-radius: 4pt;
+          "
+        >
+          <h3 style="margin: 0; color: #000">Trial expires in 6 days</h3>
+          <p>9€/year for 1 TB of traffic.<br />Done testing?</p>
+          <div id="paypal-button"></div>
+          <script
+            src="https://www.paypal.com/sdk/js?client-id=Af9zd9y_18dVYt_mAqXEGIPwS5wQQsDvWtLtYYayvtxWVGoUY1Px03OKLez_2wGYuYAzpymkRv3JdOlN&vault=true&intent=subscription"
+            data-sdk-integration-source="button-factory"
+          ></script>
+          <script>
+            paypal
+              .Buttons({
+                style: {
+                  shape: "rect",
+                  color: "gold",
+                  layout: "horizontal",
+                },
+                createSubscription: function (data, actions) {
+                  return actions.subscription.create({
+                    /* Creates the subscription */
+                    plan_id: "P-4RL13534SY985790CMVGPVPA",
+                  });
+                },
+                onApprove: function (data, actions) {
+                  console.log(data.subscriptionID);
+                },
+              })
+              .render("#paypal-button");
+          </script>
+        </div>
+        <h2>formic (#1) <button>rename</button> <button class="delete">delete</button></h2>
         <div class="asec">
-          <h3>SSH keys</h3>
+          <h3>Members <button>invite</button></h3>
           <p>
-            <input type="text" />
-            <button>add</button>
+            <em>Pierre</em>
+            <button>rename</button>
           </p>
-          <div class="key">
-            <code class="key"
-              >SHA256:EcTUDgjcpu4NA7KOjSVdsHFmQInxoJtM3X10925S+bc main</code
-            ><br />last used 25 minutes ago
+        </div>
+        <div class="asec">
+          <h3>API keys <button>new</button></h3>
+          <p>
+            <code>1-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
             <button class="delete">delete</button>
-            <h5>Web sessions</h5>
-            <ul>
-              <li>
-                created 2023-10-01 08:42:59 UTC, last used 2024-01-07 07:42:00
-                <span class="current">current</span>
-                <button class="delete">log out</button>
-              </li>
-              <li>
-                created 2023-11-13 14:43:07 UTC, last used 2024-12-30 17:18:19
-                <button class="delete">log out</button>
-              </li>
-            </ul>
-          </div>
-          <div class="key">
-            <code class="key"
-              >SHA256:2SPKtDsfg6/0tzMzzH6M1zalOJJDsAGmizA2v0bLwRs yubikey</code
-            ><br />last used 2023-11-09 18:34:47
-            <button class="delete">delete</button>
-          </div>
+          </p>
         </div>
         <div class="asec">
           <h3>Settings for new domains</h3>
@@ -272,37 +252,78 @@
           <p>
             <input type="checkbox" id="expire3" checked />
             <label for="expire3"
-            >Expire
-              <input type="number" id="expire2" value="86400" /> seconds
+              >Expire <input type="number" id="expire2" value="86400" /> seconds
               after deploy</label
             >
           </p>
           <p>
             <input type="checkbox" id="password3" />
             <label for="password3" style="color: #888"
-            >Password protection</label
+              >Password protection</label
             >
           </p>
-          </div>
+        </div>
         <div class="asec">
-          <h3>Domains</h3>
+          <h3>Domains <button>new</button></h3>
+        </div>
+      </div>
+      <div class="account">
+        <h2>ACME (#42) <button>rename</button> <button class="delete">delete</button></h2>
+        <div class="asec">
+          <h3>Members <button>invite</button></h3>
           <p>
-            <button>new xmit.co subdomain</button>
-            <button>add custom domain(s)</button>
+            <em>Pierre</em>
+            <button>rename</button>
           </p>
+          <p>
+            Paul
+            <button>rename</button> <button class="delete">exclude</button>
+          </p>
+          <p>
+            Jacques
+            <button>rename</button> <button class="delete">exclude</button>
+          </p>
+        </div>
+        <div class="asec">
+          <h3>API keys <button>new</button></h3>
+          <p>
+            <code>1-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
+            <button class="delete">delete</button>
+          </p>
+          <p>
+            <code>2-●●●●●●●●●●●●●●●</code> last used 2023-11-09 18:34:47
+            <button class="delete">delete</button>
+          </p>
+        </div>
+        <div class="asec">
+          <h3>Settings for new domains</h3>
+          <p>
+            <input type="checkbox" id="promote3" checked />
+            <label for="promote3">Publish syncs instantly</label>
+          </p>
+          <p>
+            <input type="checkbox" id="expire3" checked />
+            <label for="expire3"
+              >Expire <input type="number" id="expire2" value="86400" /> seconds
+              after deploy</label
+            >
+          </p>
+          <p>
+            <input type="checkbox" id="password3" />
+            <label for="password3" style="color: #888"
+              >Password protection</label
+            >
+          </p>
+        </div>
+        <div class="asec">
+          <h3>Domains <button>new</button></h3>
           <div class="domain">
             <h4>
               <a href="https://squirrel.xmit.co/">squirrel.xmit.co</a>
-              <button class="delete">delete</button>
+              <button>sync</button> <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <p>
-                  Sync with
-                  <code style="text-decoration: underline"
-                    >rsync -aP --del dist/ xmit.co:squirrel.xmit.co/</code
-                  >
-                </p>
                 <h5>Last syncs</h5>
                 <ul>
                   <li>
@@ -321,7 +342,7 @@
                   </li>
                 </ul>
               </div>
-              <div class="dsec">
+              <div class="dsec settings">
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote" checked />
@@ -357,16 +378,10 @@
           <div class="domain">
             <h4>
               <a href="https://pcarrier.com/">pcarrier.com</a>
-              <button class="delete">delete</button>
+              <button>sync</button> <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <p>
-                  Sync with
-                  <code style="text-decoration: underline"
-                    >rsync -aP --del dist/ xmit.co:pcarrier.com/</code
-                  >
-                </p>
                 <h5>Last syncs</h5>
                 <ul>
                   <li>
@@ -385,7 +400,7 @@
                   </li>
                 </ul>
               </div>
-              <div class="dsec">
+              <div class="dsec settings">
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote2" />
@@ -409,7 +424,7 @@
                     >Emergency message:<br /><input
                       type="text"
                       style="width: 100%"
-                      value="We are currently encountering difficulties. Please come back later."
+                      value="We are facing technical difficulties. Rest assured we'll be back very soon."
                   /></label>
                 </p>
               </div>
@@ -418,16 +433,10 @@
           <div class="domain">
             <h4>
               <a href="https://alpha.pcarrier.com/">alpha.pcarrier.com</a>
-              <button class="delete">delete</button>
+              <button>sync</button> <button class="delete">delete</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <p>
-                  Sync with
-                  <code style="text-decoration: underline"
-                    >rsync -aP --del dist/ xmit.co:alpha.pcarrier.com/</code
-                  >
-                </p>
                 <h5>Last syncs</h5>
                 <ul>
                   <li>
@@ -446,7 +455,7 @@
                   </li>
                 </ul>
               </div>
-              <div class="dsec">
+              <div class="dsec settings">
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote4" />
@@ -480,32 +489,5 @@
       © 2023 <a href="https://pcarrier.com">Pierre Carrier</a>. Features
       missing? <a href="mailto:contact@xmit.co">I'm contracting!</a>
     </footer>
-    <div id="pending">
-      <div class="plist">
-        <h2>Pending operations</h2>
-        <ul>
-          <li>
-            Rename account #42 to ACME
-            <button>undo</button>
-          </li>
-          <li>
-            Enable password protection for <code>squirrel.xmit.co</code>
-            <button>undo</button>
-          </li>
-        </ul>
-      </div>
-      <button class="apply">apply</button>
-    </div>
-    <script>
-      const footer = document.querySelector("footer");
-      new ResizeObserver((entries) => {
-        console.log(entries);
-        for (const entry of entries) {
-          footer.style.marginBottom = `${
-            entry.borderBoxSize[0].blockSize + 32
-          }px`;
-        }
-      }).observe(document.querySelector("#pending"));
-    </script>
   </body>
 </html>

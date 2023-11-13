@@ -1,7 +1,7 @@
 <html>
   <head>
     <meta charset="UTF-8" />
-    <title>xmit.co — publish fast</title>
+    <title>xmit — publish fast</title>
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
@@ -15,66 +15,88 @@
         text-align: center;
         align-items: center;
         justify-content: center;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
-        color: #ccc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
+          "Segoe UI Symbol";
+        color: #ddd;
         background-image: linear-gradient(#222, #111);
         font-size: 12pt;
         margin: 0;
         padding: 0;
+        user-select: none;
       }
-      pre {
-        font-size: 300%;
-        margin: 0;
-        padding: 0;
-      }
-      a {
-        color: inherit;
-        text-decoration: underline;
-      }
+
       h1,
-      p {
-        margin: 8pt 0;
-      }
-      h1 {
+      button {
         color: #fff;
         background-color: #000;
+        border: none;
         padding: 0.5em;
       }
-      code,
-      pre {
-        color: #fff;
-      }
-      #copied {
-        color: #ff0;
+
+      button {
+        font-size: 1em;
+        border: 1px solid #fff;
       }
     </style>
   </head>
   <body>
-    <h1>xmit.co — publish fast</h1>
+    <h1>xmit — publish fast</h1>
     <p>
-      <code
-        ><a href="#" class="copy" title="copy to clipboard"
-          >ssh-keygen -t ed25519</a
-        ></code
-      >
-      if not keyed up, then
+      Add domains on the fly.<br />Fast rollouts, 1-click rollbacks.<br />1 week
+      trial. 9€/year for 1TB of traffic.
     </p>
-    <pre><a href="#" class="copy" title="copy to cliboard">ssh xmit.co</a></pre>
-    <p>to log in.</p>
-    <p id="copied" style="visibility:hidden;">copied!</p>
+    <p>
+      <button onclick="register()">first time</button>
+      <button onclick="authenticate()">returning</button>
+    </p>
     <script>
-      const copied = document.getElementById("copied");
-      function copy(e) {
-        e.preventDefault();
-        navigator.clipboard.writeText(e.target.innerText);
-        copied.style = "visibility: visible;";
-        setTimeout(() => {
-          copied.style = "visibility: hidden;";
-        }, 500);
+      let entering = false;
+      const id = new TextEncoder().encode("anonymous");
+
+      function register() {
+        if (entering) return;
+        entering = true;
+        return navigator.credentials
+          .create({
+            publicKey: {
+              challenge: new ArrayBuffer(0),
+              rp: {
+                name: "xmit.co",
+                id: "pcarrier.com",
+              },
+              user: {
+                id,
+                name: "anonymous",
+                displayName: "anonymous",
+              },
+              pubKeyCredParams: [
+                { alg: -7, type: "public-key" },
+                { alg: -257, type: "public-key" },
+              ],
+              residentKey: 'preferred',
+            },
+          })
+          .then((cred) => {
+            console.log(cred, cred.response.getPublicKey());
+            window.location.href = '/xmit.co/landed.html';
+          })
+          .catch((err) => window.alert(`Failed: ${err}`))
+          .finally(() => (entering = false));
       }
-      Array.from(document.getElementsByClassName("copy")).forEach((e) =>
-        e.addEventListener("click", copy)
-      );
+      function authenticate() {
+        navigator.credentials
+          .get({
+            publicKey: {
+              challenge: new ArrayBuffer(0),
+            },
+          })
+          .then((cred) => {
+            console.log(cred);
+            window.location.href = '/xmit.co/landed.html';
+          })
+          .catch((err) => window.alert(`Failed: ${err}`));
+      }
     </script>
   </body>
 </html>
