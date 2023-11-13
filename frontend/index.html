@@ -62,7 +62,7 @@
         return navigator.credentials
           .create({
             publicKey: {
-              challenge: new ArrayBuffer(0),
+              challenge: new TextEncoder().encode("hello"),
               rp: {
                 name: "xmit.co",
                 id: "pcarrier.com",
@@ -76,28 +76,30 @@
                 { alg: -7, type: "public-key" },
                 { alg: -257, type: "public-key" },
               ],
-              residentKey: "preferred",
+              authenticatorSelection: {
+                requireResidentKey: true,
+              },
             },
           })
           .then((cred) => {
             console.log(cred, cred.response.getPublicKey());
             window.location.href = "/xmit.co/landed.html";
           })
-          .catch((err) => window.alert(`Failed: ${err}`))
+          .catch((err) => console.log(err))
           .finally(() => (entering = false));
       }
       function authenticate() {
         navigator.credentials
           .get({
             publicKey: {
-              challenge: new ArrayBuffer(0),
+              challenge: new TextEncoder().encode("world"),
             },
           })
           .then((cred) => {
             console.log(cred);
             window.location.href = "/xmit.co/landed.html";
           })
-          .catch((err) => window.alert(`Failed: ${err}`));
+          .catch((err) => console.log(err));
       }
     </script>
   </body>
