@@ -24,6 +24,7 @@
         margin: 0;
         padding: 0;
         user-select: none;
+        -webkit-user-select: none;
       }
 
       h1,
@@ -74,12 +75,12 @@
                 { alg: -7, type: "public-key" },
                 { alg: -257, type: "public-key" },
               ],
-              residentKey: 'preferred',
+              residentKey: "preferred",
             },
           })
           .then((cred) => {
             console.log(cred, cred.response.getPublicKey());
-            window.location.href = '/xmit.co/landed.html';
+            window.location.href = "/xmit.co/landed.html";
           })
           .catch((err) => window.alert(`Failed: ${err}`))
           .finally(() => (entering = false));
@@ -93,7 +94,7 @@
           })
           .then((cred) => {
             console.log(cred);
-            window.location.href = '/xmit.co/landed.html';
+            window.location.href = "/xmit.co/landed.html";
           })
           .catch((err) => window.alert(`Failed: ${err}`));
       }
