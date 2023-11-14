@@ -34,6 +34,13 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 		m.RecursionAvailable = true
 	}
 
+	if r.Question[0].Qtype == dns.TypeTXT && name == "xmit.co." {
+		m.Answer = append(m.Answer, &dns.TXT{
+			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+			Txt: []string{"xmit=0"},
+		})
+	}
+
 	pool.RLock()
 	for k := range pool.Servers {
 		ip := net.ParseIP(k)
