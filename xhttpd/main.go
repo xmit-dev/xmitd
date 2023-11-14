@@ -3,13 +3,18 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"github.com/dgrr/http2"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/valyala/fasthttp"
 	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmit.co/storage"
+	"github.com/xmit-co/xmit/protocol"
+	"github.com/zeebo/blake3"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"golang.org/x/net/idna"
 	"io"
 	"log"
 	"net"
@@ -23,9 +28,213 @@ import (
 )
 
 var (
-	httpPort  = flag.Int("http-port", 80, "Port for HTTP to bind to")
-	httpsPort = flag.Int("https-port", 443, "Port for HTTPS to bind to")
+	httpPort      = flag.Int("http-port", 80, "Port for HTTP to bind to")
+	httpsPort     = flag.Int("https-port", 443, "Port for HTTPS to bind to")
+	domain        = flag.String("domain", "xmit.co", "Main domain")
+	cannedSuccess = protocol.Response{
+		Success:  true,
+		Errors:   nil,
+		Warnings: []string{"Super early preview!"},
+	}
 )
+
+type server struct {
+	etcd  *clientv3.Client
+	store storage.Storage
+}
+
+func respondCBOR(ctx *fasthttp.RequestCtx, v interface{}) error {
+	ctx.Response.Header.Set("Content-Type", "application/cbor")
+	ctx.Response.Header.Set("Cache-Control", "no-cache")
+	b, err := cbor.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = ctx.Write(b)
+	return err
+}
+
+func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
+	switch path {
+	case "/api/cli/0/suggest":
+		var req protocol.BundleSuggestRequest
+		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+				Present: false,
+				Missing: nil,
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		dom, err := sanitize(req.Domain)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(req.ID[:])
+		if !s.store.Has(ctx, p) {
+			err := respondCBOR(ctx, protocol.BundleSuggestResponse{
+				Response: cannedSuccess,
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		missing, err := s.findMissingFromPath(ctx, path, dom)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			Response: cannedSuccess,
+			Present:  true,
+			Missing:  missing,
+		})
+		if err != nil {
+			log.Printf("Failed to respond (%v)", err)
+		}
+	case "/api/cli/0/bundle":
+		var req protocol.BundleUploadRequest
+		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		dom, err := sanitize(req.Domain)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		b := req.Bundle
+		bh := protocol.Hash(blake3.Sum256(b))
+		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(bh[:])
+		err = s.store.Put(ctx, p, b)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		missing, err := s.findMissingFromBundle(ctx, b, dom)
+		if err != nil {
+			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			})
+			if err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			Response: cannedSuccess,
+			ID:       bh,
+			Missing:  missing,
+		})
+		if err != nil {
+			log.Printf("Failed to respond (%v)", err)
+		}
+	case "/api/cli/0/missing":
+		var req protocol.MissingUploadRequest
+		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		if err != nil {
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			return
+		}
+		// TODO
+		err = respondCBOR(ctx, protocol.MissingUploadResponse{})
+		if err != nil {
+			log.Printf("Failed to respond (%v)", err)
+		}
+	case "/api/cli/0/finalize":
+		var req protocol.FinalizeUploadRequest
+		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		if err != nil {
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			return
+		}
+		// TODO
+		err = respondCBOR(ctx, protocol.FinalizeUploadResponse{})
+		if err != nil {
+			log.Printf("Failed to respond (%v)", err)
+		}
+	default:
+		ctx.SetStatusCode(fasthttp.StatusNotFound)
+	}
+}
+
+func (s server) findMissingFromPath(ctx context.Context, path string, domain string) ([]protocol.Hash, error) {
+	b, err := s.store.Get(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return s.findMissingFromBundle(ctx, b, domain)
+}
+
+func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, domain string) ([]protocol.Hash, error) {
+	var n protocol.Node
+	err := cbor.Unmarshal(bundle, &n)
+	if err != nil {
+		return nil, err
+	}
+	var missing []protocol.Hash
+	missingTraversal(ctx, s, &n, &missing, domain)
+	return missing, nil
+}
+
+func missingTraversal(ctx context.Context, s server, p *protocol.Node, res *[]protocol.Hash, domain string) {
+	if p.Hash != nil {
+		if !s.store.Has(ctx, domain+"/p/"+base64.RawURLEncoding.EncodeToString(p.Hash[:])) {
+			*res = append(*res, *p.Hash)
+		}
+	}
+	if p.Children != nil {
+		for _, c := range p.Children {
+			missingTraversal(ctx, s, c, res, domain)
+		}
+	}
+}
+
+func sanitize(domain string) (s string, e error) {
+	s, e = idna.Lookup.ToASCII(domain)
+	if e != nil {
+		e = fmt.Errorf("invalid domain %s (%v)", domain, e)
+	}
+	return
+}
 
 func myIP(protocol int) (string, error) {
 	resp, err := http.Get(fmt.Sprintf("https://%d.ident.me", protocol))
@@ -54,6 +263,13 @@ func main() {
 	defer func() {
 		_ = etcd.Close()
 	}()
+
+	store := storage.New()
+
+	srv := server{
+		etcd:  etcd,
+		store: store,
+	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
 	if err != nil {
@@ -101,11 +317,19 @@ func main() {
 
 	httpsServer := &fasthttp.Server{
 		Handler: func(ctx *fasthttp.RequestCtx) {
-			ctx.SetStatusCode(fasthttp.StatusPermanentRedirect)
-			ctx.Response.Header.Set("Location", "https://pcarrier.com/xmit.co"+string(ctx.Path()))
+			host := string(ctx.Host())
+			if host == *domain {
+				path := string(ctx.Path())
+				if strings.HasPrefix(path, "/api/") {
+					srv.serveAPI(path, ctx)
+				} else {
+					ctx.SetStatusCode(fasthttp.StatusPermanentRedirect)
+					ctx.Response.Header.Set("Location", "https://pcarrier.com/xmit.co"+string(ctx.Path()))
+				}
+			}
 		},
 	}
-	http2.ConfigureServer(httpsServer)
+	http2.ConfigureServer(httpsServer, http2.ServerConfig{})
 	defer func() {
 		err := httpsServer.Shutdown()
 		if err != nil {
