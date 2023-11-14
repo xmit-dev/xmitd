@@ -327,7 +327,10 @@ func main() {
 		_ = etcd.Close()
 	}()
 
-	store := storage.New()
+	store, err := storage.New()
+	if err != nil {
+		log.Fatalf("Failed to create storage (%s)", err)
+	}
 
 	srv := server{
 		etcd:  etcd,

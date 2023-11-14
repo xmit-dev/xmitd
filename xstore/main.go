@@ -14,7 +14,10 @@ func main() {
 	}
 
 	ctx := context.Background()
-	store := storage.New()
+	store, err := storage.New()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	switch os.Args[1] {
 	case "has":
