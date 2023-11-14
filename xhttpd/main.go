@@ -26,7 +26,6 @@ import (
 var (
 	httpPort      = flag.Int("http-port", 80, "Port for HTTP to bind to")
 	httpsPort     = flag.Int("https-port", 443, "Port for HTTPS to bind to")
-	domain        = flag.String("domain", "xmit.co", "Main domain")
 	cannedSuccess = protocol.Response{
 		Success: true,
 	}
@@ -38,7 +37,8 @@ type server struct {
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Host == *domain {
+	w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
+	if r.Host == shared.OurDomain {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			s.serveAPI(w, r)
 		} else {
@@ -86,7 +86,9 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
 	r.URL.Scheme = "https"
+	r.URL.Host = r.Host
 	w.Header().Add("Location", r.URL.String())
 	w.WriteHeader(http.StatusPermanentRedirect)
 }

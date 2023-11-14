@@ -1,0 +1,61 @@
+package main
+
+import (
+	"context"
+	"github.com/xmit-co/xmit.co/model"
+	"github.com/xmit-co/xmit.co/shared"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"log"
+	"time"
+)
+
+func main() {
+	ctx := context.Background()
+
+	etcd, err := clientv3.New(clientv3.Config{
+		Endpoints:   shared.EtcdEndpoints,
+		DialTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		log.Fatalf("Failed to dial etcd (%s)", err)
+	}
+	defer func() {
+		_ = etcd.Close()
+	}()
+
+	if err = model.CreateUser(ctx, etcd, &(model.User{
+		Name: "root",
+		Teams: map[uint64]struct{}{
+			0: {},
+		},
+		APIKeys: map[string]model.APIKeyInfo{
+			"edtxopnuidgubxgobuhncepxrenlpk": {},
+		},
+	})); err != nil {
+		log.Fatalf("Failed to create user (%s)", err)
+	}
+
+	if err = model.CreateTeam(ctx, etcd, &(model.Team{
+		Name: "root",
+		Users: map[uint64]struct{}{
+			0: {},
+		},
+	})); err != nil {
+		log.Fatalf("Failed to create team (%s)", err)
+	}
+
+	if err = model.CreateSite(ctx, etcd, &(model.Site{
+		Name:   "xmit.co",
+		TeamID: 0,
+	})); err != nil {
+		log.Fatalf("Failed to create site (%s)", err)
+	}
+
+	if err = model.CreateDomain(ctx, etcd, &(model.Domain{
+		Name:      "xmit.co",
+		AccountID: 0,
+		SiteID:    0,
+	})); err != nil {
+		log.Fatalf("Failed to create domain (%s)", err)
+	}
+}

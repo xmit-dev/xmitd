@@ -46,18 +46,19 @@ func (s *server) react(events []*clientv3.Event) {
 			}
 		} else {
 			if _, ok := s.stopChs[string(ev.Kv.Key)]; !ok {
-				s.stopChs[string(ev.Kv.Key)] = make(chan struct{})
-				go s.handle(strings.TrimPrefix(string(ev.Kv.Key), "/d/"))
+				ch := make(chan struct{})
+				s.stopChs[string(ev.Kv.Key)] = ch
+				go s.handle(strings.TrimPrefix(string(ev.Kv.Key), "/d/"), ch)
 			}
 		}
 	}
 }
 
-func (s *server) handle(domain string) {
+func (s *server) handle(domain string, ch chan struct{}) {
 	sleep := 0 * time.Second
 	for {
 		select {
-		case <-s.stopChs[domain]:
+		case <-ch:
 			return
 		case <-time.After(sleep):
 			sleep = 1 * time.Hour

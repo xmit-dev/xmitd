@@ -6,12 +6,65 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
+	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
 	"golang.org/x/net/idna"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
+	"strings"
 )
+
+func (s server) findTeamID(domain string) (uint64, error) {
+	parts := strings.Split(domain, ".")
+	for i := 0; i < len(parts)-1; i++ {
+		attempt := strings.Join(parts[i:], ".")
+		res, err := net.LookupTXT(attempt)
+		if err != nil {
+			return 0, fmt.Errorf("could not look up %s TXT (%v)", attempt, err)
+		}
+		for _, r := range res {
+			if strings.HasPrefix(r, "xmit=") {
+				teamID, err := strconv.ParseUint(strings.TrimPrefix(r, "xmit="), 10, 64)
+				if err != nil {
+					return 0, fmt.Errorf("could not parse team ID %s in %s TXT (%v)", r, attempt, err)
+				}
+				return teamID, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("could not find team for %s from DNS", domain)
+}
+
+func (s server) verifyKey(ctx context.Context, teamID uint64, key string) error {
+	keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
+	if err != nil {
+		return fmt.Errorf("could not look up API key %s (%v)", key, err)
+	}
+	if keyLookup == nil {
+		return fmt.Errorf("could not find API key %s", key)
+	}
+	if keyLookup.Type == model.OwnedByTeam {
+		if keyLookup.Owner != teamID {
+			return fmt.Errorf("API key %s is not owned by team %d", key, teamID)
+		}
+		return nil
+	} else {
+		team, err := model.GetTeam(ctx, s.etcd, teamID)
+		if err != nil {
+			return fmt.Errorf("could not look up team %d (%v)", teamID, err)
+		}
+		if team == nil {
+			return fmt.Errorf("could not find team %d", teamID)
+		}
+		if _, ok := team.Users[keyLookup.Owner]; !ok {
+			return fmt.Errorf("user %s is not a member of team %d", key, teamID)
+		}
+		return nil
+	}
+}
 
 func respondCBORZ(w http.ResponseWriter, v interface{}) error {
 	w.Header().Add("Content-Type", "application/cbor+zstd")
@@ -26,6 +79,14 @@ func respondCBORZ(w http.ResponseWriter, v interface{}) error {
 	return cbor.NewEncoder(z).Encode(v)
 }
 
+func sendError(w http.ResponseWriter, err error) {
+	if err = respondCBORZ(w, protocol.Response{
+		Errors: []string{err.Error()},
+	}); err != nil {
+		log.Printf("Failed to respond (%v)", err)
+	}
+}
+
 func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	dec, err := zstd.NewReader(r.Body)
@@ -38,44 +99,25 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/cli/0/suggest":
 		var req protocol.BundleSuggestRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
-		if err != nil {
-			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-				Present: false,
-				Missing: nil,
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
-		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
+		}
+		teamID, err := s.findTeamID(dom)
+		if err != nil {
+			sendError(w, err)
+		}
+		err = s.verifyKey(ctx, teamID, req.Key)
+		if err != nil {
+			sendError(w, err)
 		}
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(req.ID[:])
 		if !s.store.Has(ctx, p) {
-			if err := respondCBORZ(w, protocol.BundleSuggestResponse{
-				Response: cannedSuccess,
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
 		}
 		missing, err := s.findMissingFromPath(ctx, p, dom)
 		if err != nil {
-			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 			Response: cannedSuccess,
@@ -88,46 +130,30 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		var req protocol.BundleUploadRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			if err = respondCBORZ(w, protocol.BundleUploadResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			if err = respondCBORZ(w, protocol.BundleUploadResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
+		}
+		teamID, err := s.findTeamID(dom)
+		if err != nil {
+			sendError(w, err)
+		}
+		err = s.verifyKey(ctx, teamID, req.Key)
+		if err != nil {
+			sendError(w, err)
 		}
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(bh[:])
 		log.Printf("Uploading bundle (%s)", p)
 		if err = s.store.Put(ctx, p, b); err != nil {
-			if err = respondCBORZ(w, protocol.BundleUploadResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
 		}
 		missing, err := s.findMissingFromBundle(ctx, b, dom)
 		if err != nil {
-			if err = respondCBORZ(w, protocol.BundleUploadResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.BundleUploadResponse{
 			Response: cannedSuccess,
@@ -144,25 +170,21 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			if err = respondCBORZ(w, protocol.MissingUploadResponse{
-				Response: protocol.Response{
-					Errors: []string{err.Error()},
-				},
-			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
-			}
+			sendError(w, err)
+		}
+		teamID, err := s.findTeamID(dom)
+		if err != nil {
+			sendError(w, err)
+		}
+		err = s.verifyKey(ctx, teamID, req.Key)
+		if err != nil {
+			sendError(w, err)
 		}
 		for _, b := range req.Parts {
 			h := blake3.Sum256(b)
 			p := dom + "/p/" + base64.RawURLEncoding.EncodeToString(h[:])
 			if err = s.store.Put(ctx, p, b); err != nil {
-				if err = respondCBORZ(w, protocol.MissingUploadResponse{
-					Response: protocol.Response{
-						Errors: []string{err.Error()},
-					},
-				}); err != nil {
-					log.Printf("Failed to respond (%v)", err)
-				}
+				sendError(w, err)
 			}
 		}
 		if err = respondCBORZ(w, protocol.MissingUploadResponse{
@@ -177,13 +199,24 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		// TODO
-		err = respondCBORZ(w, protocol.FinalizeUploadResponse{
-			Response: protocol.Response{
-				Errors: []string{"Not implemented"},
-			},
-		})
+		dom, err := sanitize(req.Domain)
 		if err != nil {
+			sendError(w, err)
+		}
+		teamID, err := s.findTeamID(dom)
+		if err != nil {
+			sendError(w, err)
+		}
+		err = s.verifyKey(ctx, teamID, req.Key)
+		if err != nil {
+			sendError(w, err)
+		}
+		// TODO
+		if err = respondCBORZ(w, protocol.FinalizeUploadResponse{
+			Response: protocol.Response{
+				Errors: []string{"Not implemented yet"},
+			},
+		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
 	default:
