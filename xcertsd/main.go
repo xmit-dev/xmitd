@@ -158,7 +158,7 @@ func main() {
 	}
 
 	etcd, err := clientv3.New(clientv3.Config{
-		Endpoints:   shared.ETCD_ENDPOINTS,
+		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
 	if err != nil {
