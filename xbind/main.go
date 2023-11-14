@@ -39,12 +39,12 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 		ip := net.ParseIP(k)
 		if ip.To4() != nil && (r.Question[0].Qtype == dns.TypeA || r.Question[0].Qtype == dns.TypeANY) {
 			m.Answer = append(m.Answer, &dns.A{
-				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DNS_TTL},
+				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 				A:   ip,
 			})
 		} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
 			m.Answer = append(m.Answer, &dns.AAAA{
-				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DNS_TTL},
+				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 				AAAA: ip,
 			})
 		}
@@ -61,7 +61,7 @@ func main() {
 	sig := make(chan os.Signal)
 
 	etcd, err := clientv3.New(clientv3.Config{
-		Endpoints:   shared.ETCD_ENDPOINTS,
+		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
 	if err != nil {

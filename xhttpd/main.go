@@ -45,7 +45,7 @@ func main() {
 	flag.Parse()
 
 	etcd, err := clientv3.New(clientv3.Config{
-		Endpoints:   shared.ETCD_ENDPOINTS,
+		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
 	if err != nil {
@@ -113,7 +113,7 @@ func main() {
 		}
 	}()
 
-	lease, err := etcd.Grant(context.Background(), shared.ETCD_LEASE_TTL)
+	lease, err := etcd.Grant(context.Background(), shared.EtcdLeaseTtl)
 	if err != nil {
 		log.Fatalf("Failed to grant lease (%s)", err)
 	}
@@ -123,7 +123,7 @@ func main() {
 		if err != nil {
 			log.Printf("Failed to revoke lease (%s)", err)
 		}
-		time.Sleep(shared.SHUTDOWN_DELAY)
+		time.Sleep(shared.ShutdownDelay)
 	}()
 
 	go func() {
