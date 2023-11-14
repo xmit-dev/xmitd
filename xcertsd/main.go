@@ -102,7 +102,7 @@ func (s *server) getCert(domain string) (error, time.Duration) {
 		Cert: res.Certificate,
 		Key:  res.PrivateKey,
 	}
-	bytes, err := cbor.Marshal(pair, cbor.EncOptions{})
+	bytes, err := cbor.Marshal(pair)
 	if err != nil {
 		log.Fatalf("Failed to marshal cert for %s (%v)", domain, err)
 	}
@@ -252,7 +252,7 @@ func main() {
 	sig := make(chan os.Signal)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
 	si := <-sig
-	log.Printf("Received signal %s", s)
+	log.Printf("Received signal %v", si)
 	if si == syscall.SIGKILL {
 		os.Exit(1)
 	}
