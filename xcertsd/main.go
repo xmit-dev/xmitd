@@ -47,7 +47,7 @@ func (s *server) react(events []*clientv3.Event) {
 		} else {
 			if _, ok := s.stopChs[string(ev.Kv.Key)]; !ok {
 				s.stopChs[string(ev.Kv.Key)] = make(chan struct{})
-				go s.handle(strings.TrimPrefix(string(ev.Kv.Key), "/domains/"))
+				go s.handle(strings.TrimPrefix(string(ev.Kv.Key), "/d/"))
 			}
 		}
 	}
@@ -61,7 +61,7 @@ func (s *server) handle(domain string) {
 			return
 		case <-time.After(sleep):
 			sleep = 1 * time.Hour
-			kvs, err := s.etcd.Get(s.ctx, "/certs/"+domain)
+			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
 				log.Printf("Failed to get certs for %s (%v)", domain, err)
 			}
@@ -107,7 +107,7 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 	if err != nil {
 		log.Fatalf("Failed to marshal cert for %s (%v)", domain, err)
 	}
-	_, err = s.etcd.Put(s.ctx, "/certs/"+domain, string(bytes))
+	_, err = s.etcd.Put(s.ctx, "/c/"+domain, string(bytes))
 	if err != nil {
 		return 1 * time.Minute, err
 	}
@@ -141,12 +141,12 @@ type EtcdProvider struct {
 }
 
 func (e *EtcdProvider) Present(domain, token, keyAuth string) error {
-	_, err := e.client.Put(context.Background(), "/challenges/"+domain+"/"+token, keyAuth)
+	_, err := e.client.Put(context.Background(), "/A/"+domain+"/"+token, keyAuth)
 	return err
 }
 
 func (e *EtcdProvider) CleanUp(domain, token, _ string) error {
-	_, err := e.client.Delete(context.Background(), "/challenges/"+domain+"/"+token)
+	_, err := e.client.Delete(context.Background(), "/A/"+domain+"/"+token)
 	return err
 }
 
@@ -231,7 +231,7 @@ func main() {
 	watchStarted := make(chan struct{})
 
 	go func() {
-		ch := etcd.Watch(ctx, "/domains/",
+		ch := etcd.Watch(ctx, "/d/",
 			clientv3.WithPrefix(),
 			clientv3.WithKeysOnly(),
 			clientv3.WithCreatedNotify())
@@ -247,7 +247,7 @@ func main() {
 		}
 	}()
 
-	kvs, err := etcd.Get(ctx, "/domains/", clientv3.WithPrefix())
+	kvs, err := etcd.Get(ctx, "/d/", clientv3.WithPrefix())
 	if err != nil {
 		log.Fatalf("Get failed (%v)", err)
 	}

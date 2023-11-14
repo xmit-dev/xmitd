@@ -78,12 +78,14 @@
             },
           })
           .then((cred) => {
-            console.log(cred, cred.response.getPublicKey());
-            window.location.href = "/xmit.co/landed.html";
+            console.log(cred.id, cred.response.getPublicKey());
+            if (window.location.hash !== "#debug")
+              window.location.href = "/xmit.co/landed.html";
           })
           .catch((err) => console.log(err))
           .finally(() => (entering = false));
       }
+
       function authenticate() {
         navigator.credentials
           .get({
@@ -92,8 +94,14 @@
             },
           })
           .then((cred) => {
-            console.log(cred);
-            window.location.href = "/xmit.co/landed.html";
+            console.log(
+              cred.id,
+              cred.response.authenticatorData,
+              new TextDecoder().decode(cred.response.clientDataJSON),
+              cred.response.signature,
+            );
+            if (window.location.hash !== "#debug")
+              window.location.href = "/xmit.co/landed.html";
           })
           .catch((err) => console.log(err));
       }

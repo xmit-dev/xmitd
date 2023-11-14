@@ -44,7 +44,7 @@ func main() {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}
 
-	_, err = etcd.Put(ctx, "/certs/"+os.Args[1], string(bytes))
+	_, err = etcd.Put(ctx, "/c/"+os.Args[1], string(bytes))
 	if err != nil {
 		log.Fatalf("Failed to put cert (%s)", err)
 	}
