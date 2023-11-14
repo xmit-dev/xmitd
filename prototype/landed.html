@@ -26,6 +26,7 @@
 
       .body {
         max-width: 80em;
+        padding: 0 1em;
         margin: 0 auto;
       }
 
@@ -88,7 +89,8 @@
         border: none;
       }
 
-      .account {
+      .account,
+      .profile {
         border-radius: 0.5em;
         background-color: #111;
         padding: 1em;
@@ -130,10 +132,6 @@
       .delete {
         border-color: #f00;
       }
-
-      .account {
-        background-color: #111;
-      }
     </style>
   </head>
 
@@ -149,9 +147,17 @@
         <button>log out</button>
       </p>
       <p style="text-align: center">
-        <button>new account</button>
-        <button>join</button>
+        <button>new team</button>
+        <button>join a team</button>
       </p>
+      <div class="profile">
+        <h2>👤 Pierre <button>edit</button></h2>
+        <h3>Passkeys <button>enroll</button></h3>
+        <p>
+          last used 2023-11-14 07:25:18
+          <button class="delete">revoke</button>
+        </p>
+      </div>
       <div class="account">
         <div
           id="sub"
@@ -171,7 +177,8 @@
           <div id="paypal-button"></div>
         </div>
         <h2>
-          formic (#1)
+          👥 formic (#1)
+          <button>rename</button>
           <button class="delete">delete</button>
         </h2>
         <div class="asec">
@@ -181,7 +188,7 @@
           </h3>
           <p>
             <em>Pierre</em>
-            <button>rename</button> <button class="delete">leave</button>
+            <button class="delete">leave</button>
           </p>
         </div>
         <div class="asec">
@@ -195,7 +202,7 @@
           </p>
         </div>
         <div class="asec">
-          <h3>Settings for new domains</h3>
+          <h3>Settings for new apps</h3>
           <p>
             <input type="checkbox" id="promote5" checked />
             <label for="promote5">Publish releases instantly</label>
@@ -216,15 +223,15 @@
         </div>
         <div class="asec">
           <h3>
-            Domains
+            Apps
             <button>new</button>
           </h3>
-          <p><em>No domains yet.</em></p>
+          <p><em>No apps yet.</em></p>
         </div>
       </div>
       <div class="account">
         <h2>
-          ACME (#42)
+          👥 ACME (#42)
           <button>rename</button>
           <button class="delete">delete</button>
         </h2>
@@ -235,16 +242,16 @@
           </h3>
           <p>
             <em>Pierre</em>
-            <button>rename</button> <button class="delete">leave</button>
+            <button class="delete">leave</button>
           </p>
           <p>
             Paul
-            <button>rename</button>
+
             <button class="delete">exclude</button>
           </p>
           <p>
             Jacques
-            <button>rename</button>
+
             <button class="delete">exclude</button>
           </p>
         </div>
@@ -263,7 +270,7 @@
           </p>
         </div>
         <div class="asec">
-          <h3>Settings for new domains</h3>
+          <h3>Settings for new apps</h3>
           <p>
             <input type="checkbox" id="promote3" checked />
             <label for="promote3">Publish releases instantly</label>
@@ -284,12 +291,13 @@
         </div>
         <div class="asec">
           <h3>
-            Domains
+            Apps
             <button>new</button>
           </h3>
           <div class="domain">
             <h4>
-              <a href="https://squirrel.xmit.co/">squirrel.xmit.co</a>
+              squirrel
+              <button>rename</button>
               <button>release</button>
               <button class="delete">delete</button>
             </h4>
@@ -343,12 +351,18 @@
                     >Emergency message</label
                   >
                 </p>
+                <h5>Domains <button>add</button></h5>
+                <p>
+                  <a href="https://squirrel.xmit.co">squirrel.xmit.co</a>
+                  <button class="delete">delete</button>
+                </p>
               </div>
             </div>
           </div>
           <div class="domain">
             <h4>
-              <a href="https://pcarrier.com/">pcarrier.com</a>
+              pcarrier.com
+              <button>rename</button>
               <button>release</button>
               <button class="delete">delete</button>
             </h4>
@@ -399,12 +413,18 @@
                       value="We are facing technical difficulties. Rest assured we'll be back very soon."
                   /></label>
                 </p>
+                <h5>Domains <button>add</button></h5>
+                <p>
+                  <a href="https://pcarrier.com">pcarrier.com</a>
+                  <button class="delete">delete</button>
+                </p>
               </div>
             </div>
           </div>
           <div class="domain">
             <h4>
-              <a href="https://alpha.pcarrier.com/">alpha.pcarrier.com</a>
+              alpha.pcarrier.com
+              <button>rename</button>
               <button>release</button>
               <button class="delete">delete</button>
             </h4>
@@ -451,6 +471,11 @@
                   <label for="emergency4" style="color: #888"
                     >Emergency message</label
                   >
+                </p>
+                <h5>Domains <button>add</button></h5>
+                <p>
+                  <a href="https://alpha.pcarrier.com">alpha.pcarrier.com</a>
+                  <button class="delete">delete</button>
                 </p>
               </div>
             </div>

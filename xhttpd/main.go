@@ -1,16 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
-	"github.com/dgrr/http2"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
-	"github.com/valyala/fasthttp"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
 	"github.com/xmit-co/xmit/protocol"
@@ -45,30 +43,44 @@ type server struct {
 	store storage.Storage
 }
 
-func respondCBOR(ctx *fasthttp.RequestCtx, v interface{}) error {
-	ctx.Response.Header.Set("Content-Type", "application/cbor")
-	ctx.Response.Header.Set("Cache-Control", "no-cache")
-	b, err := cbor.Marshal(v)
+func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host == *domain {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			s.serveAPI(w, r)
+		} else {
+			w.Header().Add("Location", "https://pcarrier.com/xmit.co"+r.URL.Path)
+			w.WriteHeader(http.StatusPermanentRedirect)
+		}
+	}
+}
+
+func respondCBORZ(w http.ResponseWriter, v interface{}) error {
+	w.Header().Add("Content-Type", "application/cbor+zstd")
+	w.Header().Add("Cache-Control", "no-cache")
+	z, err := zstd.NewWriter(w)
+	defer func() {
+		_ = z.Close()
+	}()
 	if err != nil {
 		return err
 	}
-	_, err = ctx.Write(b)
-	return err
+	return cbor.NewEncoder(z).Encode(v)
 }
 
-func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
-	dec, err := zstd.NewReader(bytes.NewReader(ctx.PostBody()))
+func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	dec, err := zstd.NewReader(r.Body)
 	if err != nil {
-		ctx.SetStatusCode(fasthttp.StatusBadRequest)
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	defer dec.Close()
-	switch path {
+	switch r.URL.Path {
 	case "/api/cli/0/suggest":
 		var req protocol.BundleSuggestRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -80,7 +92,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -90,7 +102,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		}
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(req.ID[:])
 		if !s.store.Has(ctx, p) {
-			if err := respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err := respondCBORZ(w, protocol.BundleSuggestResponse{
 				Response: cannedSuccess,
 			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
@@ -98,7 +110,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		}
 		missing, err := s.findMissingFromPath(ctx, p, dom)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -106,7 +118,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
-		if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+		if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 			Response: cannedSuccess,
 			Present:  true,
 			Missing:  missing,
@@ -117,7 +129,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		var req protocol.BundleUploadRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBORZ(w, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -127,7 +139,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBORZ(w, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -140,7 +152,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(bh[:])
 		log.Printf("Uploading bundle (%s)", p)
 		if err = s.store.Put(ctx, p, b); err != nil {
-			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBORZ(w, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -150,7 +162,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		}
 		missing, err := s.findMissingFromBundle(ctx, b, dom)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBORZ(w, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -158,7 +170,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
-		if err = respondCBOR(ctx, protocol.BundleUploadResponse{
+		if err = respondCBORZ(w, protocol.BundleUploadResponse{
 			Response: cannedSuccess,
 			ID:       bh,
 			Missing:  missing,
@@ -168,12 +180,12 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 	case "/api/cli/0/missing":
 		var req protocol.MissingUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
-			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			if err = respondCBOR(ctx, protocol.MissingUploadResponse{
+			if err = respondCBORZ(w, protocol.MissingUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
@@ -184,7 +196,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		for h, b := range req.Parts {
 			p := dom + "/p/" + base64.RawURLEncoding.EncodeToString(h[:])
 			if err = s.store.Put(ctx, p, b); err != nil {
-				if err = respondCBOR(ctx, protocol.MissingUploadResponse{
+				if err = respondCBORZ(w, protocol.MissingUploadResponse{
 					Response: protocol.Response{
 						Errors: []string{err.Error()},
 					},
@@ -193,7 +205,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 				}
 			}
 		}
-		if err = respondCBOR(ctx, protocol.MissingUploadResponse{
+		if err = respondCBORZ(w, protocol.MissingUploadResponse{
 			Response: cannedSuccess,
 		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
@@ -202,16 +214,16 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		var req protocol.FinalizeUploadRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		// TODO
-		err = respondCBOR(ctx, protocol.FinalizeUploadResponse{})
+		err = respondCBORZ(w, protocol.FinalizeUploadResponse{})
 		if err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
 	default:
-		ctx.SetStatusCode(fasthttp.StatusNotFound)
+		w.WriteHeader(http.StatusNotFound)
 	}
 }
 
@@ -267,8 +279,40 @@ func myIP(protocol int) (string, error) {
 	return string(body), nil
 }
 
+type httpHandler struct {
+	etcd *clientv3.Client
+}
+
+func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/.well-known/acme-challenge/") {
+		token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
+		resp, err := h.etcd.Get(r.Context(), "/challenges/"+string(r.Host)+"/"+token)
+		if err != nil {
+			log.Printf("Could not get challenge (%v)", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		kvs := resp.Kvs
+		if len(kvs) == 0 {
+			log.Printf("No challenge found")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write(kvs[0].Value); err != nil {
+			log.Printf("Could not write challenge (%v)", err)
+		}
+		return
+	}
+	r.URL.Scheme = "https"
+	w.Header().Add("Location", r.URL.String())
+	w.WriteHeader(http.StatusPermanentRedirect)
+}
+
 func main() {
 	sig := make(chan os.Signal)
+	ctx := context.Background()
 
 	flag.Parse()
 
@@ -307,62 +351,28 @@ func main() {
 		}
 	}()
 
-	httpServer := &fasthttp.Server{
-		Handler: func(ctx *fasthttp.RequestCtx) {
-			path := string(ctx.Path())
-			if strings.HasPrefix(path, "/.well-known/acme-challenge/") {
-				token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
-				resp, err := etcd.Get(ctx, "/challenges/"+string(ctx.Host())+"/"+token)
-				if err != nil {
-					log.Printf("Could not get challenge (%v)", err)
-					ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-					return
-				}
-				kvs := resp.Kvs
-				if len(kvs) == 0 {
-					log.Printf("No challenge found")
-					ctx.SetStatusCode(fasthttp.StatusNotFound)
-					return
-				}
-				ctx.SetStatusCode(fasthttp.StatusOK)
-				ctx.SetBody(kvs[0].Value)
-				return
-			}
-			ctx.SetStatusCode(fasthttp.StatusPermanentRedirect)
-			ctx.URI().SetScheme("https")
-			ctx.Response.Header.Set("Location", ctx.URI().String())
-		},
+	httpServer := &http.Server{
+		Handler: httpHandler{etcd: etcd},
 	}
 
-	httpsServer := &fasthttp.Server{
-		Handler: func(ctx *fasthttp.RequestCtx) {
-			host := string(ctx.Host())
-			if host == *domain {
-				path := string(ctx.Path())
-				if strings.HasPrefix(path, "/api/") {
-					srv.serveAPI(path, ctx)
-				} else {
-					ctx.SetStatusCode(fasthttp.StatusPermanentRedirect)
-					ctx.Response.Header.Set("Location", "https://pcarrier.com/xmit.co"+string(ctx.Path()))
-				}
-			}
-		},
+	httpsServer := &http.Server{
+		Handler: srv,
 	}
-	http2.ConfigureServer(httpsServer, http2.ServerConfig{})
+
 	defer func() {
-		err := httpsServer.Shutdown()
+		err := httpsServer.Shutdown(ctx)
 		if err != nil {
 			log.Printf("Could not shutdown server (%v)", err)
 		}
 	}()
 
-	lease, err := etcd.Grant(context.Background(), shared.EtcdLeaseTtl)
+	lease, err := etcd.Grant(ctx, shared.EtcdLeaseTtl)
 	if err != nil {
 		log.Fatalf("Failed to grant lease (%s)", err)
 	}
 
 	defer func() {
-		_, err := etcd.Revoke(context.Background(), lease.ID)
+		_, err := etcd.Revoke(ctx, lease.ID)
 		if err != nil {
 			log.Printf("Failed to revoke lease (%s)", err)
 		}
@@ -370,7 +380,7 @@ func main() {
 	}()
 
 	go func() {
-		ch, err := etcd.KeepAlive(context.Background(), lease.ID)
+		ch, err := etcd.KeepAlive(ctx, lease.ID)
 		if err != nil {
 			log.Printf("Could not keepalive lease (%v)", err)
 			sig <- syscall.SIGKILL
@@ -383,7 +393,7 @@ func main() {
 
 	ipv4, err := myIP(4)
 	if err == nil {
-		_, err := etcd.Put(context.Background(), "/servers/v4/"+ipv4, ipv4, clientv3.WithLease(lease.ID))
+		_, err := etcd.Put(ctx, "/servers/v4/"+ipv4, ipv4, clientv3.WithLease(lease.ID))
 		if err != nil {
 			log.Fatalf("Failed to register IPv4 (%s)", err)
 		}
@@ -394,7 +404,7 @@ func main() {
 	}
 	ipv6, err := myIP(6)
 	if err == nil {
-		_, err := etcd.Put(context.Background(), "/servers/v6/"+ipv6, ipv6, clientv3.WithLease(lease.ID))
+		_, err := etcd.Put(ctx, "/servers/v6/"+ipv6, ipv6, clientv3.WithLease(lease.ID))
 		if err != nil {
 			log.Fatalf("Failed to register IPv6 (%s)", err)
 		}
@@ -406,6 +416,9 @@ func main() {
 
 	c := &tls.Config{
 		GetCertificate: func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if info.ServerName == "" {
+				return nil, errors.New("no server name provided")
+			}
 			resp, err := etcd.Get(info.Context(), "/certs/"+info.ServerName)
 			if err != nil {
 				return nil, err
