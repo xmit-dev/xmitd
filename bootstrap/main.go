@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -11,6 +13,10 @@ import (
 
 func main() {
 	ctx := context.Background()
+
+	var b [16]byte
+	_, err := rand.Read(b[:])
+	key := base64.RawURLEncoding.EncodeToString(b[:])
 
 	etcd, err := clientv3.New(clientv3.Config{
 		Endpoints:   shared.EtcdEndpoints,
@@ -23,13 +29,17 @@ func main() {
 		_ = etcd.Close()
 	}()
 
+	if err = model.CreateAPIKeyLookup(ctx, etcd, key, &(model.APIKeyLookup{})); err != nil {
+		log.Fatalf("Failed to create API key lookup (%s)", err)
+	}
+
 	if err = model.CreateUser(ctx, etcd, &(model.User{
 		Name: "root",
 		Teams: map[uint64]struct{}{
 			0: {},
 		},
 		APIKeys: map[string]model.APIKeyInfo{
-			"edtxopnuidgubxgobuhncepxrenlpk": {},
+			key: {},
 		},
 	})); err != nil {
 		log.Fatalf("Failed to create user (%s)", err)
@@ -58,4 +68,6 @@ func main() {
 	})); err != nil {
 		log.Fatalf("Failed to create domain (%s)", err)
 	}
+
+	log.Printf("root API key %v", key)
 }

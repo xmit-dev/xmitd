@@ -141,6 +141,15 @@ func LookupAPIKey(ctx context.Context, etcd *clientv3.Client, key string) (*APIK
 	return &a, nil
 }
 
+func CreateAPIKeyLookup(ctx context.Context, etcd *clientv3.Client, key string, a *APIKeyLookup) error {
+	b, err := cbor.Marshal(a)
+	if err != nil {
+		return err
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/a/%s", key), string(b))
+	return err
+}
+
 func CreateUser(ctx context.Context, etcd *clientv3.Client, u *User) error {
 	b, err := cbor.Marshal(u)
 	if err != nil {

@@ -20,16 +20,17 @@ import (
 func (s server) findTeamID(domain string) (uint64, error) {
 	parts := strings.Split(domain, ".")
 	for i := 0; i < len(parts)-1; i++ {
-		attempt := strings.Join(parts[i:], ".")
-		res, err := net.LookupTXT(attempt)
+		suffix := strings.Join(parts[i:], ".")
+		res, err := net.LookupTXT(suffix)
 		if err != nil {
-			return 0, fmt.Errorf("could not look up %s TXT (%v)", attempt, err)
+			log.Printf("Failed to look up %s TXT (%v)", suffix, err)
+			return 0, fmt.Errorf("could not look up %s TXT (%v)", suffix, err)
 		}
 		for _, r := range res {
 			if strings.HasPrefix(r, "xmit=") {
 				teamID, err := strconv.ParseUint(strings.TrimPrefix(r, "xmit="), 10, 64)
 				if err != nil {
-					return 0, fmt.Errorf("could not parse team ID %s in %s TXT (%v)", r, attempt, err)
+					return 0, fmt.Errorf("could not parse team ID %s in %s TXT (%v)", r, suffix, err)
 				}
 				return teamID, nil
 			}
@@ -44,7 +45,7 @@ func (s server) verifyKey(ctx context.Context, teamID uint64, key string) error 
 		return fmt.Errorf("could not look up API key %s (%v)", key, err)
 	}
 	if keyLookup == nil {
-		return fmt.Errorf("could not find API key %s", key)
+		return fmt.Errorf("could not find API key", key)
 	}
 	if keyLookup.Type == model.OwnedByTeam {
 		if keyLookup.Owner != teamID {
@@ -80,8 +81,14 @@ func respondCBORZ(w http.ResponseWriter, v interface{}) error {
 }
 
 func sendError(w http.ResponseWriter, err error) {
+	var msg string
+	if err == nil {
+		msg = "unknown error"
+	} else {
+		msg = err.Error()
+	}
 	if err = respondCBORZ(w, protocol.Response{
-		Errors: []string{err.Error()},
+		Errors: []string{msg},
 	}); err != nil {
 		log.Printf("Failed to respond (%v)", err)
 	}
@@ -112,9 +119,6 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			sendError(w, err)
 		}
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(req.ID[:])
-		if !s.store.Has(ctx, p) {
-			sendError(w, err)
-		}
 		missing, err := s.findMissingFromPath(ctx, p, dom)
 		if err != nil {
 			sendError(w, err)
@@ -147,7 +151,6 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(bh[:])
-		log.Printf("Uploading bundle (%s)", p)
 		if err = s.store.Put(ctx, p, b); err != nil {
 			sendError(w, err)
 		}

@@ -39,24 +39,31 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 			Txt: []string{"xmit=0"},
 		})
-	}
-
-	pool.RLock()
-	for k := range pool.Servers {
-		ip := net.ParseIP(k)
-		if ip.To4() != nil && (r.Question[0].Qtype == dns.TypeA || r.Question[0].Qtype == dns.TypeANY) {
-			m.Answer = append(m.Answer, &dns.A{
-				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-				A:   ip,
-			})
-		} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
-			m.Answer = append(m.Answer, &dns.AAAA{
-				Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-				AAAA: ip,
-			})
+	} else if r.Question[0].Qtype == dns.TypeSOA {
+		m.Answer = append(m.Answer, &dns.SOA{
+			Hdr:    dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+			Ns:     "xmit0.srv.us.",
+			Mbox:   "hostmaster.xmit.co.",
+			Minttl: 1,
+		})
+	} else {
+		pool.RLock()
+		for k := range pool.Servers {
+			ip := net.ParseIP(k)
+			if ip.To4() != nil && (r.Question[0].Qtype == dns.TypeA || r.Question[0].Qtype == dns.TypeANY) {
+				m.Answer = append(m.Answer, &dns.A{
+					Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+					A:   ip,
+				})
+			} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
+				m.Answer = append(m.Answer, &dns.AAAA{
+					Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+					AAAA: ip,
+				})
+			}
 		}
+		pool.RUnlock()
 	}
-	pool.RUnlock()
 
 	err := w.WriteMsg(m)
 	if err != nil {
