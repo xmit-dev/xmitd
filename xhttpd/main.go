@@ -218,7 +218,11 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// TODO
-		err = respondCBORZ(w, protocol.FinalizeUploadResponse{})
+		err = respondCBORZ(w, protocol.FinalizeUploadResponse{
+			Response: protocol.Response{
+				Errors: []string{"Not implemented"},
+			},
+		})
 		if err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
