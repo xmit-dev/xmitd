@@ -32,9 +32,7 @@ var (
 	httpsPort     = flag.Int("https-port", 443, "Port for HTTPS to bind to")
 	domain        = flag.String("domain", "xmit.co", "Main domain")
 	cannedSuccess = protocol.Response{
-		Success:  true,
-		Errors:   nil,
-		Warnings: []string{"Super early preview!"},
+		Success: true,
 	}
 )
 
@@ -193,7 +191,8 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
-		for h, b := range req.Parts {
+		for _, b := range req.Parts {
+			h := blake3.Sum256(b)
 			p := dom + "/p/" + base64.RawURLEncoding.EncodeToString(h[:])
 			if err = s.store.Put(ctx, p, b); err != nil {
 				if err = respondCBORZ(w, protocol.MissingUploadResponse{
