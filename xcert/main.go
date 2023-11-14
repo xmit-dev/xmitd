@@ -26,7 +26,15 @@ func main() {
 		Cert: cert,
 		Key:  key,
 	}
-	bytes, err := cbor.Marshal(pair, cbor.EncOptions{})
+	mode, err := cbor.CanonicalEncOptions().EncMode()
+	if err != nil {
+		log.Fatalf("Failed to create enc mode (%s)", err)
+	}
+
+	bytes, err := mode.Marshal(pair)
+	if err != nil {
+		log.Fatalf("Failed to marshal cert (%s)", err)
+	}
 
 	etcd, err := clientv3.New(clientv3.Config{
 		Endpoints:   shared.EtcdEndpoints,
