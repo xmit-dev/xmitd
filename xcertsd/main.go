@@ -28,6 +28,7 @@ import (
 
 type server struct {
 	sync.RWMutex
+	mode    cbor.EncMode
 	ctx     context.Context
 	lego    *lego.Client
 	etcd    *clientv3.Client
@@ -65,7 +66,7 @@ func (s *server) handle(domain string) {
 				log.Printf("Failed to get certs for %s (%v)", domain, err)
 			}
 			if len(kvs.Kvs) == 0 {
-				err, sleep = s.getCert(domain)
+				sleep, err = s.getCert(domain)
 				if err != nil {
 					log.Printf("Failed to get cert for %s (%v)", domain, err)
 				}
@@ -90,32 +91,32 @@ func (s *server) handle(domain string) {
 	}
 }
 
-func (s *server) getCert(domain string) (error, time.Duration) {
+func (s *server) getCert(domain string) (time.Duration, error) {
 	res, err := s.lego.Certificate.Obtain(certificate.ObtainRequest{
 		Domains: []string{domain},
 		Bundle:  true,
 	})
 	if err != nil {
-		return err, 1 * time.Minute
+		return 1 * time.Minute, err
 	}
 	pair := shared.CertPair{
 		Cert: res.Certificate,
 		Key:  res.PrivateKey,
 	}
-	bytes, err := cbor.Marshal(pair)
+	bytes, err := s.mode.Marshal(pair)
 	if err != nil {
 		log.Fatalf("Failed to marshal cert for %s (%v)", domain, err)
 	}
 	_, err = s.etcd.Put(s.ctx, "/certs/"+domain, string(bytes))
 	if err != nil {
-		return err, 1 * time.Minute
+		return 1 * time.Minute, err
 	}
 	block, _ := pem.Decode(pair.Cert)
 	crt, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return err, 1 * time.Minute
+		return 1 * time.Minute, err
 	}
-	return nil, time.Until(crt.NotAfter) - 168*time.Hour
+	return time.Until(crt.NotAfter) - 168*time.Hour, nil
 }
 
 type User struct {
@@ -213,7 +214,13 @@ func main() {
 	}
 	user.Registration = reg
 
+	mode, err := cbor.CanonicalEncOptions().EncMode()
+	if err != nil {
+		log.Fatalf("Failed to create enc mode (%s)", err)
+	}
+
 	srv := &server{
+		mode:    mode,
 		ctx:     ctx,
 		etcd:    etcd,
 		lego:    client,
@@ -249,11 +256,8 @@ func main() {
 	}
 	watchCanStart <- struct{}{}
 
-	sig := make(chan os.Signal)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	si := <-sig
 	log.Printf("Received signal %v", si)
-	if si == syscall.SIGKILL {
-		os.Exit(1)
-	}
 }

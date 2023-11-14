@@ -1,12 +1,11 @@
 [Service]
-ExecStart=/usr/local/bin/xsshd
+ExecStart=/usr/local/bin/retcdis
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
-EnvironmentFile=/etc/secrets.env
 
 [Install]
 WantedBy=multi-user.target
 
 [Unit]
-After=network.target
+After=redis-server.service

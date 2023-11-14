@@ -314,7 +314,7 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	sig := make(chan os.Signal)
+	sig := make(chan os.Signal, 1)
 	ctx := context.Background()
 
 	flag.Parse()
@@ -389,7 +389,7 @@ func main() {
 		ch, err := etcd.KeepAlive(ctx, lease.ID)
 		if err != nil {
 			log.Printf("Could not keepalive lease (%v)", err)
-			sig <- syscall.SIGKILL
+			sig <- syscall.SIGTERM
 		}
 		for range ch {
 		}
@@ -406,7 +406,7 @@ func main() {
 		log.Printf("Registered IPv4: %s", ipv4)
 	} else {
 		log.Printf("Could not determine IPv4 (%v)", err)
-		sig <- syscall.SIGKILL
+		sig <- syscall.SIGTERM
 	}
 	ipv6, err := myIP(6)
 	if err == nil {
@@ -417,7 +417,7 @@ func main() {
 		log.Printf("Registered IPv6: %s", ipv6)
 	} else {
 		log.Printf("Could not determine IPv6 (%v)", err)
-		sig <- syscall.SIGKILL
+		sig <- syscall.SIGTERM
 	}
 
 	c := &tls.Config{
@@ -463,7 +463,7 @@ func main() {
 		err := httpServer.Serve(httpListener)
 		if err != nil {
 			log.Printf("Could not serve HTTP (%v)", err)
-			sig <- syscall.SIGKILL
+			sig <- syscall.SIGTERM
 		}
 	}()
 
@@ -471,14 +471,11 @@ func main() {
 		err := httpsServer.Serve(tlsListener)
 		if err != nil {
 			log.Printf("Could not serve HTTPS (%v)", err)
-			sig <- syscall.SIGKILL
+			sig <- syscall.SIGTERM
 		}
 	}()
 
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	s := <-sig
 	log.Printf("Received signal %s", s)
-	if s == syscall.SIGKILL {
-		os.Exit(1)
-	}
 }

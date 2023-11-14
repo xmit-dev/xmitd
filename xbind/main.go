@@ -58,7 +58,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func main() {
-	sig := make(chan os.Signal)
+	sig := make(chan os.Signal, 1)
 
 	etcd, err := clientv3.New(clientv3.Config{
 		Endpoints:   shared.EtcdEndpoints,
@@ -83,7 +83,7 @@ func main() {
 		for ev := range ch {
 			if ev.Canceled {
 				log.Printf("Watch canceled (%v)", ev.Err())
-				sig <- syscall.SIGKILL
+				sig <- syscall.SIGTERM
 			}
 			updatePool(ev.Events)
 			if ev.Created {
@@ -114,7 +114,7 @@ func main() {
 			log.Fatalf("Failed to listen on TCP (%s)", err)
 		}
 	}()
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGKILL)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
 }
 
