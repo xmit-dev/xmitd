@@ -91,7 +91,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
-		missing, err := s.findMissingFromPath(ctx, path, dom)
+		missing, err := s.findMissingFromPath(ctx, p, dom)
 		if err != nil {
 			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
@@ -137,6 +137,7 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(bh[:])
+		log.Printf("Uploading bundle (%s)", p)
 		err = s.store.Put(ctx, p, b)
 		if err != nil {
 			err = respondCBOR(ctx, protocol.BundleUploadResponse{
