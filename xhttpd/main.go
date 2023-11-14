@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"github.com/dgrr/http2"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/klauspost/compress/zstd"
 	"github.com/valyala/fasthttp"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
@@ -55,82 +57,81 @@ func respondCBOR(ctx *fasthttp.RequestCtx, v interface{}) error {
 }
 
 func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
+	dec, err := zstd.NewReader(bytes.NewReader(ctx.PostBody()))
+	if err != nil {
+		ctx.SetStatusCode(fasthttp.StatusBadRequest)
+		return
+	}
+	defer dec.Close()
 	switch path {
 	case "/api/cli/0/suggest":
 		var req protocol.BundleSuggestRequest
-		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
 				Present: false,
 				Missing: nil,
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(req.ID[:])
 		if !s.store.Has(ctx, p) {
-			err := respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err := respondCBOR(ctx, protocol.BundleSuggestResponse{
 				Response: cannedSuccess,
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
 		missing, err := s.findMissingFromPath(ctx, p, dom)
 		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+			if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
-		err = respondCBOR(ctx, protocol.BundleSuggestResponse{
+		if err = respondCBOR(ctx, protocol.BundleSuggestResponse{
 			Response: cannedSuccess,
 			Present:  true,
 			Missing:  missing,
-		})
-		if err != nil {
+		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
 	case "/api/cli/0/bundle":
 		var req protocol.BundleUploadRequest
-		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
@@ -138,51 +139,68 @@ func (s server) serveAPI(path string, ctx *fasthttp.RequestCtx) {
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(bh[:])
 		log.Printf("Uploading bundle (%s)", p)
-		err = s.store.Put(ctx, p, b)
-		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+		if err = s.store.Put(ctx, p, b); err != nil {
+			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
 		missing, err := s.findMissingFromBundle(ctx, b, dom)
 		if err != nil {
-			err = respondCBOR(ctx, protocol.BundleUploadResponse{
+			if err = respondCBOR(ctx, protocol.BundleUploadResponse{
 				Response: protocol.Response{
 					Errors: []string{err.Error()},
 				},
-			})
-			if err != nil {
+			}); err != nil {
 				log.Printf("Failed to respond (%v)", err)
 			}
 		}
-		err = respondCBOR(ctx, protocol.BundleUploadResponse{
+		if err = respondCBOR(ctx, protocol.BundleUploadResponse{
 			Response: cannedSuccess,
 			ID:       bh,
 			Missing:  missing,
-		})
-		if err != nil {
+		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
 	case "/api/cli/0/missing":
 		var req protocol.MissingUploadRequest
-		err := cbor.Unmarshal(ctx.PostBody(), &req)
-		if err != nil {
+		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			return
 		}
-		// TODO
-		err = respondCBOR(ctx, protocol.MissingUploadResponse{})
+		dom, err := sanitize(req.Domain)
 		if err != nil {
+			if err = respondCBOR(ctx, protocol.MissingUploadResponse{
+				Response: protocol.Response{
+					Errors: []string{err.Error()},
+				},
+			}); err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+		}
+		for h, b := range req.Parts {
+			p := dom + "/p/" + base64.RawURLEncoding.EncodeToString(h[:])
+			if err = s.store.Put(ctx, p, b); err != nil {
+				if err = respondCBOR(ctx, protocol.MissingUploadResponse{
+					Response: protocol.Response{
+						Errors: []string{err.Error()},
+					},
+				}); err != nil {
+					log.Printf("Failed to respond (%v)", err)
+				}
+			}
+		}
+		if err = respondCBOR(ctx, protocol.MissingUploadResponse{
+			Response: cannedSuccess,
+		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
 	case "/api/cli/0/finalize":
 		var req protocol.FinalizeUploadRequest
-		err := cbor.Unmarshal(ctx.PostBody(), &req)
+		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			return
