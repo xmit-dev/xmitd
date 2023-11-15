@@ -41,10 +41,14 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 		})
 	} else if r.Question[0].Qtype == dns.TypeSOA {
 		m.Answer = append(m.Answer, &dns.SOA{
-			Hdr:    dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-			Ns:     "xmit0.srv.us.",
-			Mbox:   "hostmaster.xmit.co.",
-			Minttl: 600,
+			Hdr:     dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+			Ns:      "xmit0.srv.us.",
+			Mbox:    "hostmaster.xmit.co.",
+			Serial:  uint32(time.Now().Unix()),
+			Refresh: 600,
+			Retry:   600,
+			Expire:  600,
+			Minttl:  600,
 		})
 	} else {
 		pool.RLock()
