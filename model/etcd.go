@@ -33,18 +33,30 @@ type Site struct {
 	Active   []*protocol.Hash `cbor:"5,keyasint,omitempty"`
 }
 
-type APIKeyInfo struct {
-	CreatedAt time.Time `cbor:"1,keyasint,omitempty"`
+// Upload is stored at /s/{SiteID}/r/{ID}
+type Upload struct {
+	ID     uint64           `cbor:"1,keyasint,omitempty"`
+	Bundle []*protocol.Hash `cbor:"2,keyasint,omitempty"`
+	At     uint64           `cbor:"3,keyasint,omitempty"`
+	By     uint64           `cbor:"4,keyasint,omitempty"`
+}
+
+// Launch is stored at /s/{SiteID}/l/{ID}
+type Launch struct {
+	ID       uint64 `cbor:"1,keyasint,omitempty"`
+	UploadID uint64 `cbor:"2,keyasint,omitempty"`
+	At       uint64 `cbor:"3,keyasint,omitempty"`
+	By       uint64 `cbor:"4,keyasint,omitempty"`
 }
 
 // Team is stored at /t/{ID}
 type Team struct {
-	ID              uint64                `cbor:"1,keyasint,omitempty"`
-	Name            string                `cbor:"2,keyasint,omitempty"`
-	Sites           map[uint64]struct{}   `cbor:"3,keyasint,omitempty"`
-	Users           map[uint64]struct{}   `cbor:"4,keyasint,omitempty"`
-	APIKeys         map[string]APIKeyInfo `cbor:"5,keyasint,omitempty"`
-	DefaultSettings *SiteSettings         `cbor:"6,keyasint,omitempty"`
+	ID              uint64              `cbor:"1,keyasint,omitempty"`
+	Name            string              `cbor:"2,keyasint,omitempty"`
+	Sites           map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
+	Users           map[uint64]struct{} `cbor:"4,keyasint,omitempty"`
+	APIKeys         map[string]CredInfo `cbor:"5,keyasint,omitempty"`
+	DefaultSettings *SiteSettings       `cbor:"6,keyasint,omitempty"`
 }
 
 type UserCred struct {
@@ -52,18 +64,18 @@ type UserCred struct {
 	Pk string `cbor:"2,keyasint,omitempty"`
 }
 
-type UserCredInfo struct {
+type CredInfo struct {
 	CreatedAt time.Time `cbor:"1,keyasint,omitempty"`
 	UpdatedAt time.Time `cbor:"2,keyasint,omitempty"`
 }
 
 // User is stored at /u/{ID}
 type User struct {
-	ID      uint64                    `cbor:"1,keyasint,omitempty"`
-	Name    string                    `cbor:"2,keyasint,omitempty"`
-	Teams   map[uint64]struct{}       `cbor:"3,keyasint,omitempty"`
-	APIKeys map[string]APIKeyInfo     `cbor:"4,keyasint,omitempty"`
-	Creds   map[UserCred]UserCredInfo `cbor:"5,keyasint,omitempty"`
+	ID      uint64                `cbor:"1,keyasint,omitempty"`
+	Name    string                `cbor:"2,keyasint,omitempty"`
+	Teams   map[uint64]struct{}   `cbor:"3,keyasint,omitempty"`
+	APIKeys map[string]CredInfo   `cbor:"4,keyasint,omitempty"`
+	Creds   map[UserCred]CredInfo `cbor:"5,keyasint,omitempty"`
 }
 
 type APIKeyType uint8
@@ -72,6 +84,12 @@ const (
 	OwnedByUser APIKeyType = iota
 	OwnedByTeam
 )
+
+// Session is stored at /S/{base64(hash(ID))}
+type Session struct {
+	ID   []byte  `cbor:"1,keyasint,omitempty"`
+	User *uint64 `cbor:"2,keyasint,omitempty"`
+}
 
 // APIKeyLookup is stored at /a/{key}
 type APIKeyLookup struct {

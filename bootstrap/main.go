@@ -41,7 +41,7 @@ func main() {
 		Teams: map[uint64]struct{}{
 			0: {},
 		},
-		APIKeys: map[string]model.APIKeyInfo{
+		APIKeys: map[string]model.CredInfo{
 			key: {},
 		},
 	})); err != nil {
