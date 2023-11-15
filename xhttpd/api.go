@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
@@ -45,7 +46,7 @@ func (s server) verifyKey(ctx context.Context, teamID uint64, key string) error 
 		return fmt.Errorf("could not look up API key %s (%v)", key, err)
 	}
 	if keyLookup == nil {
-		return fmt.Errorf("could not find API key", key)
+		return errors.New("unknown API key")
 	}
 	if keyLookup.Type == model.OwnedByTeam {
 		if keyLookup.Owner != teamID {
@@ -119,14 +120,26 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			sendError(w, err)
 		}
 		p := dom + "/b/" + base64.RawURLEncoding.EncodeToString(req.ID[:])
+		if !s.store.Has(ctx, p) {
+			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
+				Response: protocol.Response{
+					Success: true,
+				},
+			}); err != nil {
+				log.Printf("Failed to respond (%v)", err)
+			}
+			return
+		}
 		missing, err := s.findMissingFromPath(ctx, p, dom)
 		if err != nil {
 			sendError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.BundleSuggestResponse{
-			Response: cannedSuccess,
-			Present:  true,
-			Missing:  missing,
+			Response: protocol.Response{
+				Success: true,
+			},
+			Present: true,
+			Missing: missing,
 		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
@@ -159,9 +172,11 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			sendError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.BundleUploadResponse{
-			Response: cannedSuccess,
-			ID:       bh,
-			Missing:  missing,
+			Response: protocol.Response{
+				Success: true,
+			},
+			ID:      bh,
+			Missing: missing,
 		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}
@@ -191,7 +206,9 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err = respondCBORZ(w, protocol.MissingUploadResponse{
-			Response: cannedSuccess,
+			Response: protocol.Response{
+				Success: true,
+			},
 		}); err != nil {
 			log.Printf("Failed to respond (%v)", err)
 		}

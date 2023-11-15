@@ -9,7 +9,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
-	"github.com/xmit-co/xmit/protocol"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"io"
 	"log"
@@ -24,11 +23,8 @@ import (
 )
 
 var (
-	httpPort      = flag.Int("http-port", 80, "Port for HTTP to bind to")
-	httpsPort     = flag.Int("https-port", 443, "Port for HTTPS to bind to")
-	cannedSuccess = protocol.Response{
-		Success: true,
-	}
+	httpPort  = flag.Int("http-port", 80, "Port for HTTP to bind to")
+	httpsPort = flag.Int("https-port", 443, "Port for HTTPS to bind to")
 )
 
 type server struct {
