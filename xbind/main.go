@@ -44,7 +44,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 			Hdr:    dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 			Ns:     "xmit0.srv.us.",
 			Mbox:   "hostmaster.xmit.co.",
-			Minttl: 1,
+			Minttl: 600,
 		})
 	} else {
 		pool.RLock()
