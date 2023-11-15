@@ -107,8 +107,9 @@
         gap: 2em;
       }
 
-      .dsec.settings {
-        flex: 1;
+      .dsec {
+        flex-basis: 0;
+        flex-grow: 1;
       }
 
       footer {
@@ -154,11 +155,25 @@
         <button>join a team</button>
       </p>
       <div class="profile">
-        <h2>👤 Pierre <button>edit</button></h2>
-        <h3>Passkeys <button>enroll</button></h3>
+        <h2>
+          👤 Pierre
+          <button>rename</button>
+        </h2>
+        <h3>
+          Passkeys
+          <button>enroll</button>
+        </h3>
         <p>
           last used 2023-11-14 07:25:18
           <button class="delete">revoke</button>
+        </p>
+        <h3>
+          API keys
+          <button>new</button>
+        </h3>
+        <p>
+          <code>127-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
+          <button class="delete">delete</button>
         </p>
       </div>
       <div class="account">
@@ -286,21 +301,28 @@
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Latest releases</h5>
+                <h5>Releases</h5>
                 <ul>
                   <li>
-                    <a href="https://abc.preview.xmit.co/"
-                      >2023-12-31 13:42:59 UTC</a
-                    >
+                    <a href="https://abc.preview.xmit.co/">#3</a>
                     <span class="current">current</span>
                     <button class="delete">delete</button>
+                    <br />
+                    2023-12-31 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/"
-                      >2023-12-31 13:42:59 UTC</a
-                    >
+                    <a href="https://abc.preview.xmit.co/">#2</a>
                     <button class="publish">publish</button>
                     <button class="delete">delete</button>
+                    <br />
+                    2023-11-07 13:42:59 UTC
+                  </li>
+                  <li>
+                    <a href="https://abc.preview.xmit.co/">#1</a>
+                    <button class="publish">publish</button>
+                    <button class="delete">delete</button>
+                    <br />
+                    2023-10-25 13:42:59 UTC
                   </li>
                 </ul>
               </div>
@@ -334,7 +356,10 @@
                     >Emergency message</label
                   >
                 </p>
-                <h5>Domains <button>add</button></h5>
+                <h5>
+                  Domains
+                  <button>add</button>
+                </h5>
                 <p>
                   <a href="https://squirrel.xmit.co">squirrel.xmit.co</a>
                   <button class="delete">delete</button>
@@ -351,21 +376,28 @@
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Latest releases</h5>
+                <h5>Releases</h5>
                 <ul>
                   <li>
-                    <a href="https://abc.preview.xmit.co/"
-                      >2023-12-31 13:42:59 UTC</a
-                    >
+                    <a href="https://abc.preview.xmit.co/">#1</a>
                     <span class="current">current</span>
                     <button class="delete">delete</button>
+                    <br />
+                    2023-12-31 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/"
-                      >2023-12-31 13:42:59 UTC</a
-                    >
+                    <a href="https://abc.preview.xmit.co/">#2</a>
                     <button class="publish">publish</button>
                     <button class="delete">delete</button>
+                    <br />
+                    2023-11-07 13:42:59 UTC
+                  </li>
+                  <li>
+                    <a href="https://abc.preview.xmit.co/">#1</a>
+                    <button class="publish">publish</button>
+                    <button class="delete">delete</button>
+                    <br />
+                    2023-10-25 13:42:59 UTC
                   </li>
                 </ul>
               </div>
@@ -396,7 +428,10 @@
                       value="We are facing technical difficulties. Rest assured we'll be back very soon."
                   /></label>
                 </p>
-                <h5>Domains <button>add</button></h5>
+                <h5>
+                  Domains
+                  <button>add</button>
+                </h5>
                 <p>
                   <a href="https://pcarrier.com">pcarrier.com</a>
                   <button class="delete">delete</button>
@@ -413,21 +448,21 @@
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Latest releases</h5>
+                <h5>Releases</h5>
                 <ul>
                   <li>
-                    <a href="https://abc.preview.xmit.co/"
-                      >2023-12-31 13:42:59 UTC</a
-                    >
+                    <a href="https://abc.preview.xmit.co/">#2</a>
                     <span class="current">current</span>
                     <button class="delete">delete</button>
+                    <br />
+                    2023-11-07 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/"
-                      >2023-12-31 13:42:59 UTC</a
-                    >
+                    <a href="https://abc.preview.xmit.co/">#1</a>
                     <button class="publish">publish</button>
                     <button class="delete">delete</button>
+                    <br />
+                    2023-10-25 13:42:59 UTC
                   </li>
                 </ul>
               </div>
@@ -455,7 +490,10 @@
                     >Emergency message</label
                   >
                 </p>
-                <h5>Domains <button>add</button></h5>
+                <h5>
+                  Domains
+                  <button>add</button>
+                </h5>
                 <p>
                   <a href="https://alpha.pcarrier.com">alpha.pcarrier.com</a>
                   <button class="delete">delete</button>
