@@ -4,7 +4,7 @@ import (
 	"context"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/shared"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
 	"time"
 )
@@ -12,7 +12,7 @@ import (
 func main() {
 	ctx := context.Background()
 
-	etcd, err := clientv3.New(clientv3.Config{
+	etcd, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
@@ -32,9 +32,9 @@ func main() {
 
 	for {
 		ch := etcd.Watch(ctx, "",
-			clientv3.WithPrefix(),
-			clientv3.WithKeysOnly(),
-			clientv3.WithRev(rev))
+			etcdc.WithPrefix(),
+			etcdc.WithKeysOnly(),
+			etcdc.WithRev(rev))
 		for ev := range ch {
 			if ev.Canceled {
 				log.Printf("Watch canceled (%v)", ev.Err())

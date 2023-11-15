@@ -4,7 +4,7 @@ import (
 	"context"
 	"github.com/miekg/dns"
 	"github.com/xmit-co/xmit.co/shared"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
 	"net"
 	"os"
@@ -34,7 +34,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 		m.RecursionAvailable = true
 	}
 
-	if r.Question[0].Qtype == dns.TypeTXT && name == "xmit.co." {
+	if r.Question[0].Qtype == dns.TypeTXT {
 		m.Answer = append(m.Answer, &dns.TXT{
 			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 			Txt: []string{"xmit=0"},
@@ -74,7 +74,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 func main() {
 	sig := make(chan os.Signal, 1)
 
-	etcd, err := clientv3.New(clientv3.Config{
+	etcd, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
@@ -90,9 +90,9 @@ func main() {
 
 	go func() {
 		ch := etcd.Watch(context.Background(), "/servers/",
-			clientv3.WithPrefix(),
-			clientv3.WithPrevKV(),
-			clientv3.WithCreatedNotify())
+			etcdc.WithPrefix(),
+			etcdc.WithPrevKV(),
+			etcdc.WithCreatedNotify())
 		<-watchCanStart
 		for ev := range ch {
 			if ev.Canceled {
@@ -106,12 +106,12 @@ func main() {
 		}
 	}()
 
-	kvs, err := etcd.Get(context.Background(), "/servers/", clientv3.WithPrefix())
+	kvs, err := etcd.Get(context.Background(), "/servers/", etcdc.WithPrefix())
 	if err != nil {
 		log.Fatalf("Get failed (%v)", err)
 	}
 	for kv := range kvs.Kvs {
-		updatePool([]*clientv3.Event{{Type: clientv3.EventTypePut, Kv: kvs.Kvs[kv]}})
+		updatePool([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})
 	}
 
 	watchCanStart <- struct{}{}
@@ -132,10 +132,10 @@ func main() {
 	<-sig
 }
 
-func updatePool(events []*clientv3.Event) {
+func updatePool(events []*etcdc.Event) {
 	pool.Lock()
 	for _, evt := range events {
-		if evt.Type == clientv3.EventTypeDelete {
+		if evt.Type == etcdc.EventTypeDelete {
 			delete(pool.Servers, string(evt.PrevKv.Value))
 		} else {
 			pool.Servers[string(evt.Kv.Value)] = struct{}{}
@@ -143,7 +143,7 @@ func updatePool(events []*clientv3.Event) {
 	}
 	pool.Unlock()
 	for _, evt := range events {
-		if evt.Type == clientv3.EventTypeDelete {
+		if evt.Type == etcdc.EventTypeDelete {
 			log.Printf("- %s", string(evt.PrevKv.Value))
 		} else {
 			log.Printf("+ %s", string(evt.Kv.Value))

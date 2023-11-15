@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
 	"time"
 )
@@ -16,9 +16,12 @@ func main() {
 
 	var b [16]byte
 	_, err := rand.Read(b[:])
+	if err != nil {
+		log.Fatalf("Failed to generate API key (%s)", err)
+	}
 	key := base64.RawURLEncoding.EncodeToString(b[:])
 
-	etcd, err := clientv3.New(clientv3.Config{
+	etcd, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
@@ -62,9 +65,9 @@ func main() {
 	}
 
 	if err = model.CreateDomain(ctx, etcd, &(model.Domain{
-		Name:      "xmit.co",
-		AccountID: 0,
-		SiteID:    0,
+		Name:   "xmit.co",
+		TeamID: 0,
+		SiteID: 0,
 	})); err != nil {
 		log.Fatalf("Failed to create domain (%s)", err)
 	}

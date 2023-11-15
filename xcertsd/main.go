@@ -15,7 +15,7 @@ import (
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
 	"github.com/xmit-co/xmit.co/shared"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 	"log"
 	"os"
@@ -31,15 +31,15 @@ type server struct {
 	mode    cbor.EncMode
 	ctx     context.Context
 	lego    *lego.Client
-	etcd    *clientv3.Client
+	etcd    *etcdc.Client
 	stopChs map[string]chan struct{}
 }
 
-func (s *server) react(events []*clientv3.Event) {
+func (s *server) react(events []*etcdc.Event) {
 	s.Lock()
 	defer s.Unlock()
 	for _, ev := range events {
-		if ev.Type == clientv3.EventTypeDelete {
+		if ev.Type == etcdc.EventTypeDelete {
 			if ch, ok := s.stopChs[string(ev.Kv.Key)]; ok {
 				close(ch)
 				delete(s.stopChs, string(ev.Kv.Key))
@@ -138,7 +138,7 @@ func (u User) GetPrivateKey() crypto.PrivateKey {
 }
 
 type EtcdProvider struct {
-	client *clientv3.Client
+	client *etcdc.Client
 }
 
 func (e *EtcdProvider) Present(domain, token, keyAuth string) error {
@@ -159,7 +159,7 @@ func main() {
 		log.Fatalf("Failed to get hostname (%s)", err)
 	}
 
-	etcd, err := clientv3.New(clientv3.Config{
+	etcd, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
@@ -233,9 +233,9 @@ func main() {
 
 	go func() {
 		ch := etcd.Watch(ctx, "/d/",
-			clientv3.WithPrefix(),
-			clientv3.WithKeysOnly(),
-			clientv3.WithCreatedNotify())
+			etcdc.WithPrefix(),
+			etcdc.WithKeysOnly(),
+			etcdc.WithCreatedNotify())
 		<-watchCanStart
 		for ev := range ch {
 			if ev.Canceled {
@@ -248,12 +248,12 @@ func main() {
 		}
 	}()
 
-	kvs, err := etcd.Get(ctx, "/d/", clientv3.WithPrefix())
+	kvs, err := etcd.Get(ctx, "/d/", etcdc.WithPrefix())
 	if err != nil {
 		log.Fatalf("Get failed (%v)", err)
 	}
 	for kv := range kvs.Kvs {
-		srv.react([]*clientv3.Event{{Type: clientv3.EventTypePut, Kv: kvs.Kvs[kv]}})
+		srv.react([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})
 	}
 	watchCanStart <- struct{}{}
 

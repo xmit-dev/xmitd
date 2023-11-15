@@ -5,23 +5,17 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit/protocol"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"time"
 )
 
 // ACME challenge is stored at /A/key -> token
 
-// Domain is stored at /d/{hostname}
+// Domain is stored at /d/{Name}
 type Domain struct {
-	Name      string `cbor:"1,keyasint,omitempty"`
-	AccountID uint64 `cbor:"2,keyasint,omitempty"`
-	SiteID    uint64 `cbor:"3,keyasint,omitempty"`
-}
-
-type Deploy struct {
-	ID       uint64        `cbor:"1,keyasint,omitempty"`
-	At       uint64        `cbor:"2,keyasint,omitempty"`
-	BundleID protocol.Hash `cbor:"3,keyasint,omitempty"`
+	Name   string `cbor:"1,keyasint,omitempty"`
+	TeamID uint64 `cbor:"2,keyasint,omitempty"`
+	SiteID uint64 `cbor:"3,keyasint,omitempty"`
 }
 
 type SiteSettings struct {
@@ -30,20 +24,20 @@ type SiteSettings struct {
 	Password         string `cbor:"3,keyasint,omitempty"`
 }
 
-// Site is stored at /s/{id}
+// Site is stored at /s/{ID}
 type Site struct {
-	ID       uint64        `cbor:"1,keyasint,omitempty"`
-	TeamID   uint64        `cbor:"2,keyasint,omitempty"`
-	Name     string        `cbor:"3,keyasint,omitempty"`
-	Settings *SiteSettings `cbor:"4,keyasint,omitempty"`
-	Deploys  []*Deploy     `cbor:"5,keyasint,omitempty"`
+	ID            uint64           `cbor:"1,keyasint,omitempty"`
+	TeamID        uint64           `cbor:"2,keyasint,omitempty"`
+	Name          string           `cbor:"3,keyasint,omitempty"`
+	Settings      *SiteSettings    `cbor:"4,keyasint,omitempty"`
+	ActiveBundles []*protocol.Hash `cbor:"5,keyasint,omitempty"`
 }
 
 type APIKeyInfo struct {
 	CreatedAt time.Time `cbor:"1,keyasint,omitempty"`
 }
 
-// Team is stored at /t/{id}
+// Team is stored at /t/{ID}
 type Team struct {
 	ID              uint64                `cbor:"1,keyasint,omitempty"`
 	Name            string                `cbor:"2,keyasint,omitempty"`
@@ -63,7 +57,7 @@ type UserCredInfo struct {
 	UpdatedAt time.Time `cbor:"2,keyasint,omitempty"`
 }
 
-// User is stored at /u/{id}
+// User is stored at /u/{ID}
 type User struct {
 	ID      uint64                    `cbor:"1,keyasint,omitempty"`
 	Name    string                    `cbor:"2,keyasint,omitempty"`
@@ -79,7 +73,7 @@ const (
 	OwnedByTeam
 )
 
-// APIKeyLookup is stored at /a/{id}
+// APIKeyLookup is stored at /a/{key}
 type APIKeyLookup struct {
 	Type  APIKeyType `cbor:"1,keyasint,omitempty"`
 	Owner uint64     `cbor:"2,keyasint,omitempty"`
@@ -96,22 +90,22 @@ type Challenge struct {
 	ExpiresAt time.Time `cbor:"2,keyasint,omitempty"`
 }
 
-func GetTeam(ctx context.Context, etcd *clientv3.Client, id uint64) (*Team, error) {
+func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/t/%d", id))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(kvs.Kvs) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	var t Team
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &t); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return &t, nil
+	return &t, kvs.Kvs[0].ModRevision, nil
 }
 
-func GetUser(ctx context.Context, etcd *clientv3.Client, id uint64) (*User, error) {
+func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/u/%d", id))
 	if err != nil {
 		return nil, err
@@ -126,7 +120,37 @@ func GetUser(ctx context.Context, etcd *clientv3.Client, id uint64) (*User, erro
 	return &u, nil
 }
 
-func LookupAPIKey(ctx context.Context, etcd *clientv3.Client, key string) (*APIKeyLookup, error) {
+func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d", id))
+	if err != nil {
+		return nil, err
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	var s Site
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func GetDomain(etcd *etcdc.Client, dom string) (*Domain, error) {
+	kvs, err := etcd.Get(context.Background(), fmt.Sprintf("/d/%s", dom))
+	if err != nil {
+		return nil, err
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	var d Domain
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyLookup, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", key))
 	if err != nil {
 		return nil, err
@@ -141,7 +165,7 @@ func LookupAPIKey(ctx context.Context, etcd *clientv3.Client, key string) (*APIK
 	return &a, nil
 }
 
-func CreateAPIKeyLookup(ctx context.Context, etcd *clientv3.Client, key string, a *APIKeyLookup) error {
+func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, key string, a *APIKeyLookup) error {
 	b, err := cbor.Marshal(a)
 	if err != nil {
 		return err
@@ -150,7 +174,7 @@ func CreateAPIKeyLookup(ctx context.Context, etcd *clientv3.Client, key string, 
 	return err
 }
 
-func CreateUser(ctx context.Context, etcd *clientv3.Client, u *User) error {
+func CreateUser(ctx context.Context, etcd *etcdc.Client, u *User) error {
 	b, err := cbor.Marshal(u)
 	if err != nil {
 		return err
@@ -159,7 +183,7 @@ func CreateUser(ctx context.Context, etcd *clientv3.Client, u *User) error {
 	return err
 }
 
-func CreateTeam(ctx context.Context, etcd *clientv3.Client, t *Team) error {
+func CreateTeam(ctx context.Context, etcd *etcdc.Client, t *Team) error {
 	b, err := cbor.Marshal(t)
 	if err != nil {
 		return err
@@ -168,7 +192,7 @@ func CreateTeam(ctx context.Context, etcd *clientv3.Client, t *Team) error {
 	return err
 }
 
-func CreateSite(ctx context.Context, etcd *clientv3.Client, s *Site) error {
+func CreateSite(ctx context.Context, etcd *etcdc.Client, s *Site) error {
 	b, err := cbor.Marshal(s)
 	if err != nil {
 		return err
@@ -177,7 +201,7 @@ func CreateSite(ctx context.Context, etcd *clientv3.Client, s *Site) error {
 	return err
 }
 
-func CreateDomain(ctx context.Context, etcd *clientv3.Client, d *Domain) error {
+func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 	b, err := cbor.Marshal(d)
 	if err != nil {
 		return err

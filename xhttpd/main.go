@@ -9,7 +9,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"io"
 	"log"
 	"net"
@@ -28,7 +28,7 @@ var (
 )
 
 type server struct {
-	etcd  *clientv3.Client
+	etcd  *etcdc.Client
 	store storage.Storage
 }
 
@@ -57,7 +57,7 @@ func myIP(protocol int) (string, error) {
 }
 
 type httpHandler struct {
-	etcd *clientv3.Client
+	etcd *etcdc.Client
 }
 
 func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +95,7 @@ func main() {
 
 	flag.Parse()
 
-	etcd, err := clientv3.New(clientv3.Config{
+	etcd, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
@@ -175,7 +175,7 @@ func main() {
 
 	ipv4, err := myIP(4)
 	if err == nil {
-		_, err := etcd.Put(ctx, "/servers/v4/"+ipv4, ipv4, clientv3.WithLease(lease.ID))
+		_, err := etcd.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID))
 		if err != nil {
 			log.Fatalf("Failed to register IPv4 (%s)", err)
 		}
@@ -186,7 +186,7 @@ func main() {
 	}
 	ipv6, err := myIP(6)
 	if err == nil {
-		_, err := etcd.Put(ctx, "/servers/v6/"+ipv6, ipv6, clientv3.WithLease(lease.ID))
+		_, err := etcd.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID))
 		if err != nil {
 			log.Fatalf("Failed to register IPv6 (%s)", err)
 		}

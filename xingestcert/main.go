@@ -4,7 +4,7 @@ import (
 	"context"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
 	"os"
 	"time"
@@ -36,7 +36,7 @@ func main() {
 		log.Fatalf("Failed to marshal cert (%s)", err)
 	}
 
-	etcd, err := clientv3.New(clientv3.Config{
+	etcd, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
