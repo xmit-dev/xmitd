@@ -3,6 +3,8 @@ ExecStart=/usr/local/bin/retcdis
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
+User=retcdis
+Group=retcdis
 
 [Install]
 WantedBy=multi-user.target

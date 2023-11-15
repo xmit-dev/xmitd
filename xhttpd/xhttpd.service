@@ -4,6 +4,9 @@ NoNewPrivileges=true
 Restart=always
 RestartSec=1s
 EnvironmentFile=/etc/secrets.env
+User=xhttpd
+Group=xhttpd
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

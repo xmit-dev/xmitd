@@ -3,6 +3,9 @@ ExecStart=/usr/local/bin/xbind
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
+User=xbind
+Group=xbind
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

@@ -3,6 +3,8 @@ ExecStart=/usr/local/bin/redtail
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
+User=redtail
+Group=redtail
 
 [Install]
 WantedBy=multi-user.target

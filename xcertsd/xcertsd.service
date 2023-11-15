@@ -3,6 +3,8 @@ ExecStart=/usr/local/bin/xcertsd
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
+User=xcertsd
+Group=xcertsd
 
 [Install]
 WantedBy=multi-user.target
