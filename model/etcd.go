@@ -26,11 +26,11 @@ type SiteSettings struct {
 
 // Site is stored at /s/{ID}
 type Site struct {
-	ID            uint64           `cbor:"1,keyasint,omitempty"`
-	TeamID        uint64           `cbor:"2,keyasint,omitempty"`
-	Name          string           `cbor:"3,keyasint,omitempty"`
-	Settings      *SiteSettings    `cbor:"4,keyasint,omitempty"`
-	ActiveBundles []*protocol.Hash `cbor:"5,keyasint,omitempty"`
+	ID       uint64           `cbor:"1,keyasint,omitempty"`
+	TeamID   uint64           `cbor:"2,keyasint,omitempty"`
+	Name     string           `cbor:"3,keyasint,omitempty"`
+	Settings *SiteSettings    `cbor:"4,keyasint,omitempty"`
+	Active   []*protocol.Hash `cbor:"5,keyasint,omitempty"`
 }
 
 type APIKeyInfo struct {
