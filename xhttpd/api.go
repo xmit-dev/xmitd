@@ -24,11 +24,21 @@ func (s server) findTeamID(domain string) (uint64, error) {
 	parts := strings.Split(domain, ".")
 	for i := 0; i < len(parts)-1; i++ {
 		suffix := strings.Join(parts[i:], ".")
-		res, err := net.LookupTXT(suffix)
+		cname, err := net.LookupCNAME(suffix)
+		if err != nil {
+			return 0, fmt.Errorf("could not look up %s CNAME (%v)", suffix, err)
+		}
+		if strings.HasSuffix(cname, ".xmit.co.") {
+			teamID, err := strconv.ParseUint(strings.TrimSuffix(cname, ".xmit.co."), 10, 64)
+			if err == nil {
+				return teamID, nil
+			}
+		}
+		txt, err := net.LookupTXT(suffix)
 		if err != nil {
 			return 0, fmt.Errorf("could not look up %s TXT (%v)", suffix, err)
 		}
-		for _, r := range res {
+		for _, r := range txt {
 			if strings.HasPrefix(r, "xmit=") {
 				teamID, err := strconv.ParseUint(strings.TrimPrefix(r, "xmit="), 10, 64)
 				if err != nil {

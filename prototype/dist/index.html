@@ -78,7 +78,7 @@
             },
           })
           .then((cred) => {
-            console.log(cred.id, cred.response.getPublicKey());
+            console.log(cred.id, cred.response.attestationObject);
             if (window.location.hash !== "#debug")
               window.location.href = "/xmit.co/landed.html";
           })

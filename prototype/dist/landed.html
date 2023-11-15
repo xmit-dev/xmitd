@@ -14,17 +14,17 @@
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
           Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
           "Segoe UI Symbol";
-        font-size: 12pt;
+        font-size: 10pt;
         color: #ccc;
         background-image: linear-gradient(#333, #222);
         margin: 0;
         padding: 0;
-        user-select: none;
         -webkit-user-select: none;
         min-height: 100vh;
       }
 
       .body {
+        min-width: 50em;
         max-width: 80em;
         padding: 0 1em;
         margin: 0 auto;
@@ -38,11 +38,26 @@
         text-align: center;
       }
 
+      h2 {
+        font-size: 150%;
+      }
+
+      h3 {
+        font-size: 130%;
+      }
+
+      h4 {
+        font-size: 120%;
+      }
+
+      h5 {
+        font-size: 110%;
+      }
+
       h2,
       h3,
       h4,
-      h5,
-      code {
+      h5 {
         color: #fff;
         margin: 0.5em 0;
       }
@@ -89,17 +104,13 @@
         border: none;
       }
 
-      .account,
+      .team,
       .profile {
         border-radius: 0.5em;
         background-color: #181818;
         padding: 1em;
         margin-bottom: 1em;
         gap: 2em;
-      }
-
-      .asec {
-        margin-top: 2em;
       }
 
       .dsecs {
@@ -118,7 +129,7 @@
       }
 
       ul {
-        margin: 0.5em 0 0.5em 2em;
+        margin: 0.5em 0 0.5em 1em;
         padding: 0;
       }
 
@@ -150,197 +161,247 @@
         <button>docs</button>
         <button>log out</button>
       </p>
+      <div class="profile">
+        <h2>
+          👤 Pierre
+          <button>✎</button>
+        </h2>
+        <div class="dsecs">
+          <div class="dsec">
+            <h3>
+              Passkeys
+              <button>＋</button>
+            </h3>
+            <p>
+              <code>GEv_TgrFMqEBK8cS-6RPkg</code><br />
+              last used 2023-11-14 07:25:18
+              <button class="remove">✕</button>
+            </p>
+          </div>
+          <div class="dsec">
+            <h3>
+              API keys
+              <button>＋</button>
+            </h3>
+            <p>
+              <code>127-●●●●●●●●●●●●●●●</code>
+              <button class="remove">✕</button>
+              <br />last used 2023-12-28 07:14:28
+            </p>
+          </div>
+          <div class="dsec">
+            <h3>Contact</h3>
+            <p>
+              If we <em>need</em> to reach you?<br /><input
+                type="text"
+                placeholder="E-mail"
+              /><br /><input type="text" placeholder="Phone #" />
+            </p>
+          </div>
+        </div>
+      </div>
       <p style="text-align: center">
         <button>new team</button>
         <button>join a team</button>
       </p>
-      <div class="profile">
+      <div class="team">
         <h2>
-          👤 Pierre
-          <button>rename</button>
+          👥 1. formic
+          <button>✎</button>
+          <button class="remove">✕</button>
         </h2>
-        <h3>
-          Passkeys
-          <button>enroll</button>
-        </h3>
-        <p>
-          last used 2023-11-14 07:25:18
-          <button class="remove">revoke</button>
-        </p>
-        <h3>
-          API keys
-          <button>new</button>
-        </h3>
-        <p>
-          <code>127-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
-          <button class="remove">remove</button>
-        </p>
-      </div>
-      <div class="account">
         <div
           id="sub"
           style="
             color: #000;
-            float: right;
             background-color: #fff;
-            padding: 1em;
+            padding: 0.5em;
             border-radius: 4pt;
+            width: 12em;
+            margin: 0 auto;
           "
         >
-          <h3 style="margin: 0; color: #000">Trial expires in 6 days</h3>
-          <p>
-            9€/year for moderate use.<br />
-            Done testing?
-          </p>
+          <h3 style="margin: 0; color: #000">6 days of trial left</h3>
+          <p>9€/year for sensible use.</p>
           <div id="paypal-button"></div>
         </div>
-        <h2>
-          👥 formic (#1)
-          <button>rename</button>
-          <button class="remove">remove</button>
-        </h2>
-        <div class="asec">
-          <h3>
-            Members
-            <button>invite</button>
-          </h3>
-          <p>
-            <em>Pierre</em>
-            <button class="remove">leave</button>
-          </p>
+        <div class="dsecs">
+          <div class="dsec">
+            <h3>
+              Members
+              <button>＋</button>
+            </h3>
+            <p>
+              <em>Pierre</em>
+              <button class="remove">✕</button>
+            </p>
+          </div>
+          <div class="dsec">
+            <h3>
+              API keys
+              <button>＋</button>
+            </h3>
+            <p>
+              <code>4309-●●●●●●●●●●●●●●●</code>
+              <button class="remove">✕</button>
+              <br />last used 2023-12-28 07:14:28
+            </p>
+          </div>
+          <div class="dsec">
+            <h3>Settings for new sites</h3>
+            <p>
+              <input type="checkbox" id="promote5" checked />
+              <label for="promote5">Launch on upload</label>
+            </p>
+            <p>
+              <input type="checkbox" id="expire5" checked />
+              <label for="expire5"
+                >Expire <input type="number" value="86400" /> seconds after
+                deploy</label
+              >
+            </p>
+            <p>
+              <input type="checkbox" id="password5" />
+              <label for="password5" style="color: #888">Password</label>
+            </p>
+          </div>
         </div>
-        <div class="asec">
-          <h3>
-            API keys
-            <button>new</button>
-          </h3>
-          <p>
-            <code>4309-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
-            <button class="remove">remove</button>
-          </p>
-        </div>
-        <div class="asec">
+        <div class="dsec">
           <h3>
             Sites
-            <button>new</button>
+            <button>＋</button>
           </h3>
           <p><em>No sites yet.</em></p>
         </div>
-        <div class="asec">
-          <h3>Settings for new sites</h3>
-          <p>
-            <input type="checkbox" id="promote5" checked />
-            <label for="promote5">Launch on transmission</label>
-          </p>
-          <p>
-            <input type="checkbox" id="expire5" checked />
-            <label for="expire5"
-              >Expire <input type="number" value="86400" /> seconds after
-              deploy</label
-            >
-          </p>
-          <p>
-            <input type="checkbox" id="password5" />
-            <label for="password5" style="color: #888"
-              >Password protection</label
-            >
-          </p>
-        </div>
       </div>
-      <div class="account">
+      <div class="team">
         <h2>
-          👥 ACME (#42)
-          <button>rename</button>
-          <button class="remove">remove</button>
+          👥 42. ACME
+          <button>✎</button>
+          <button class="remove">✕</button>
         </h2>
-        <div class="asec">
-          <h3>
-            Members
-            <button>invite</button>
-          </h3>
-          <p>
-            <em>Pierre</em>
-            <button class="remove">leave</button>
-          </p>
-          <p>
-            Paul
-
-            <button class="remove">remove</button>
-          </p>
-          <p>
-            Jacques
-
-            <button class="remove">remove</button>
-          </p>
+        <div class="dsecs">
+          <div class="dsec">
+            <h3>
+              Members
+              <button>＋</button>
+            </h3>
+            <p>
+              <em>Pierre</em>
+              <button class="remove">✕</button>
+            </p>
+            <p>
+              Paul
+              <button class="remove">✕</button>
+            </p>
+            <p>
+              Jacques
+              <button class="remove">✕</button>
+            </p>
+          </div>
+          <div class="dsec">
+            <h3>
+              API keys
+              <button>＋</button>
+            </h3>
+            <p>
+              <code>218-●●●●●●●●●●●●●●●</code>
+              <button class="remove">✕</button>
+              <br />last used 2023-12-28 07:14:28
+            </p>
+            <p>
+              <code>27-●●●●●●●●●●●●●●●</code>
+              <button class="remove">✕</button>
+              <br />last used 2023-11-09 18:34:47
+            </p>
+          </div>
+          <div class="dsec">
+            <h3>Settings for new sites</h3>
+            <p>
+              <input type="checkbox" id="promote3" checked />
+              <label for="promote3">Launch on upload</label>
+            </p>
+            <p>
+              <input type="checkbox" id="expire3" checked />
+              <label for="expire3"
+                >Expire <input type="number" value="86400" /> seconds after
+                publication</label
+              >
+            </p>
+            <p>
+              <input type="checkbox" id="password3" />
+              <label for="password3" style="color: #888">Password</label>
+            </p>
+          </div>
         </div>
-        <div class="asec">
-          <h3>
-            API keys
-            <button>new</button>
-          </h3>
-          <p>
-            <code>218-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
-            <button class="remove">remove</button>
-          </p>
-          <p>
-            <code>27-●●●●●●●●●●●●●●●</code> last used 2023-11-09 18:34:47
-            <button class="remove">remove</button>
-          </p>
-        </div>
-        <div class="asec">
+        <div class="dsec">
           <h3>
             Sites
-            <button>new</button>
+            <button>＋</button>
           </h3>
           <div class="domain">
             <h4>
               🌐 squirrel
-              <button>rename</button>
-              <button>release</button>
-              <button class="remove">remove</button>
+              <button>✎</button>
+              <button class="remove">✕</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Transmissions</h5>
-                <ul>
-                  <li>
-                    <code
-                      ><code
-                        ><a href="https://abc.preview.xmit.co/"
-                          >d7f145c7</a
-                        ></code
-                      ></code
-                    >
-                    <span class="active">active</span>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-12-31 13:42:59 UTC
-                  </li>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">eb3c0a18</a></code
-                    >
-                    <button class="launch">launch</button>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-11-07 13:42:59 UTC
-                  </li>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
-                    >
-                    <button class="launch">launch</button>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-10-25 13:42:59 UTC
-                  </li>
-                </ul>
+                <h5>Uploads <button>＋</button></h5>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >18. <code>d7f145c7</code></a
+                  >
+                  <span class="active">live</span>
+                  <br />
+                  2023-12-31 13:42:59 UTC<br />Pierre
+                </p>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >17. <code>eb3c0a18</code></a
+                  >
+                  <button class="launch">launch</button>
+                  <br />
+                  2023-11-07 13:42:59 UTC<br />team key
+                </p>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >16. <code>0cf03f6f</code></a
+                  >
+                  <button class="launch">launch</button>
+                  <br />
+                  2023-10-25 13:42:59 UTC<br />Pierre
+                </p>
+                <p>
+                  <button>see more</button>
+                </p>
               </div>
-              <div class="dsec settings">
+              <div class="dsec">
+                <h5>Launches</h5>
+                <p>
+                  31. <code>d7f145c7</code>
+                  <br />
+                  2023-11-21 13:42:59 UTC<br />team key
+                </p>
+                <p>
+                  30. <code>eb3c0a18</code>
+                  <br />
+                  2023-11-07 13:42:59 UTC<br />Pierre
+                </p>
+                <p>
+                  29. <code>0cf03f6f</code>
+                  <br />
+                  2023-10-25 13:42:59 UTC<br />team key
+                </p>
+                <p>
+                  <button>see more</button>
+                </p>
+              </div>
+              <div class="dsec">
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote" checked />
-                  <label for="promote">Launch on transmission</label>
+                  <label for="promote">Launch on upload</label>
                 </p>
                 <p>
                   <input type="checkbox" checked id="expire" />
@@ -355,8 +416,7 @@
                 <p>
                   <input type="checkbox" id="password" checked />
                   <label for="password"
-                    >Password protection:
-                    <input type="text" value="LOVBHkvftCsr"
+                    >Password: <input type="text" value="LOVBHkvftCsr"
                   /></label>
                 </p>
                 <p>
@@ -367,11 +427,11 @@
                 </p>
                 <h5>
                   Domains
-                  <button>add</button>
+                  <button>＋</button>
                 </h5>
                 <p>
-                  <a href="https://squirrel.xmit.co">squirrel.xmit.co</a>
-                  <button class="remove">remove</button>
+                  <a href="https://squirrel.acme.com">squirrel.acme.com</a>
+                  <button class="remove">✕</button>
                 </p>
               </div>
             </div>
@@ -379,49 +439,56 @@
           <div class="domain">
             <h4>
               🌐 pcarrier.com
-              <button>rename</button>
-              <button>release</button>
-              <button class="remove">remove</button>
+              <button>✎</button>
+              <button class="remove">✕</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Transmissions</h5>
-                <ul>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
-                    >
-                    <span class="active">active</span>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-12-31 13:42:59 UTC
-                  </li>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">eb3c0a18</a></code
-                    >
-                    <button class="launch">launch</button>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-11-07 13:42:59 UTC
-                  </li>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
-                    >
-                    <button class="launch">launch</button>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-10-25 13:42:59 UTC
-                  </li>
-                </ul>
+                <h5>Uploads <button>＋</button></h5>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >3. <code>0cf03f6f</code></a
+                  >
+                  <span class="active">live</span>
+                  <br />
+                  2023-12-31 13:42:59 UTC<br />Pierre
+                </p>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >2. <code>eb3c0a18</code></a
+                  >
+                  <button class="launch">launch</button>
+                  <br />
+                  2023-11-07 13:42:59 UTC<br />Jacques
+                </p>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >1. <code>0cf03f6f</code></a
+                  >
+                  <button class="launch">launch</button>
+                  <br />
+                  2023-10-25 13:42:59 UTC<br />Jacques
+                </p>
               </div>
-              <div class="dsec settings">
+              <div class="dsec">
+                <h5>Launches</h5>
+                <p>
+                  2. <code>0cf03f6f</code>
+                  <br />
+                  2023-11-21 13:42:59 UTC<br />Paul
+                </p>
+                <p>
+                  1. <code>eb3c0a18</code>
+                  <br />
+                  2023-11-07 13:42:59 UTC<br />Paul
+                </p>
+              </div>
+              <div class="dsec">
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote2" />
                   <label for="promote2" style="color: #888"
-                    >Launch on transmission</label
+                    >Launch on upload</label
                   >
                 </p>
                 <p>
@@ -430,9 +497,7 @@
                 </p>
                 <p>
                   <input type="checkbox" id="password2" />
-                  <label for="password2" style="color: #888"
-                    >Password protection</label
-                  >
+                  <label for="password2" style="color: #888">Password</label>
                 </p>
                 <p>
                   <input type="checkbox" id="emergency2" checked />
@@ -445,15 +510,15 @@
                 </p>
                 <h5>
                   Domains
-                  <button>add</button>
+                  <button>＋</button>
                 </h5>
                 <p>
                   <a href="https://pcarrier.com">pcarrier.com</a>
-                  <button class="remove">remove</button>
+                  <button class="remove">✕</button>
                 </p>
                 <p>
                   <a href="https://beta.pcarrier.com">beta.pcarrier.com</a>
-                  <button class="remove">remove</button>
+                  <button class="remove">✕</button>
                 </p>
               </div>
             </div>
@@ -461,49 +526,56 @@
           <div class="domain">
             <h4>
               🌐 alpha.pcarrier.com
-              <button>rename</button>
-              <button>release</button>
-              <button class="remove">remove</button>
+              <button>✎</button>
+              <button class="remove">✕</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
-                <h5>Transmissions</h5>
-                <ul>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">eb7af9d0</a></code
-                    >
-                    <button class="launch">launch</button>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-11-21 13:42:59 UTC
-                  </li>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">eb3c0a18</a></code
-                    >
-                    <span class="active">active</span>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-11-07 13:42:59 UTC
-                  </li>
-                  <li>
-                    <code
-                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
-                    >
-                    <button class="launch">launch</button>
-                    <button class="remove">remove</button>
-                    <br />
-                    2023-10-25 13:42:59 UTC
-                  </li>
-                </ul>
+                <h5>Uploads <button>＋</button></h5>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >3. <code>eb7af9d0</code></a
+                  >
+                  <button class="launch">launch</button>
+                  <br />
+                  2023-11-21 13:42:59 UTC<br />Jacques
+                </p>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >2. <code>eb3c0a18</code></a
+                  >
+                  <span class="active">live</span>
+                  <br />
+                  2023-11-07 13:42:59 UTC<br />Jacques
+                </p>
+                <p>
+                  <a href="https://abc.preview.xmit.co/"
+                    >1. <code>0cf03f6f</code></a
+                  >
+                  <button class="launch">launch</button>
+                  <br />
+                  2023-10-25 13:42:59 UTC<br />Jacques
+                </p>
               </div>
-              <div class="dsec settings">
+              <div class="dsec">
+                <h5>Launches</h5>
+                <p>
+                  2. <code>eb3c0a18</code>
+                  <br />
+                  2023-11-07 13:42:59 UTC<br />Jacques
+                </p>
+                <p>
+                  1. <code>0cf03f6f</code>
+                  <br />
+                  2023-10-25 13:42:59 UTC<br />Jacques
+                </p>
+              </div>
+              <div class="dsec">
                 <h5>Settings</h5>
                 <p>
                   <input type="checkbox" id="promote4" />
                   <label for="promote4" style="color: #888"
-                    >Launch on transmission</label
+                    >Launch on upload</label
                   >
                 </p>
                 <p>
@@ -512,9 +584,7 @@
                 </p>
                 <p>
                   <input type="checkbox" id="password4" />
-                  <label for="password4" style="color: #888"
-                    >Password protection</label
-                  >
+                  <label for="password4" style="color: #888">Password</label>
                 </p>
                 <p>
                   <input type="checkbox" id="emergency4" />
@@ -524,39 +594,19 @@
                 </p>
                 <h5>
                   Domains
-                  <button>add</button>
+                  <button>＋</button>
                 </h5>
                 <p>
                   <a href="https://alpha.pcarrier.com">alpha.pcarrier.com</a>
-                  <button class="remove">remove</button>
+                  <button class="remove">✕</button>
                 </p>
               </div>
             </div>
           </div>
-          <div class="asec">
-            <h3>Settings for new sites</h3>
-            <p>
-              <input type="checkbox" id="promote3" checked />
-              <label for="promote3">Launch on transmission</label>
-            </p>
-            <p>
-              <input type="checkbox" id="expire3" checked />
-              <label for="expire3"
-                >Expire <input type="number" value="86400" /> seconds after
-                publication</label
-              >
-            </p>
-            <p>
-              <input type="checkbox" id="password3" />
-              <label for="password3" style="color: #888"
-                >Password protection</label
-              >
-            </p>
-          </div>
         </div>
       </div>
     </div>
-    <footer>© 2023 <a href="https://pcarrier.com">Pierre Carrier</a></footer>
+    <footer>© 2023 xmit.co team</footer>
     <script type="text/javascript">
       var Tawk_API = Tawk_API || {},
         Tawk_LoadStart = new Date();
