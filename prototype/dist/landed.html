@@ -133,7 +133,7 @@
         background-color: #111;
       }
 
-      .delete {
+      .remove {
         border-color: #f00;
       }
     </style>
@@ -165,7 +165,7 @@
         </h3>
         <p>
           last used 2023-11-14 07:25:18
-          <button class="delete">revoke</button>
+          <button class="remove">revoke</button>
         </p>
         <h3>
           API keys
@@ -173,7 +173,7 @@
         </h3>
         <p>
           <code>127-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
-          <button class="delete">delete</button>
+          <button class="remove">remove</button>
         </p>
       </div>
       <div class="account">
@@ -197,7 +197,7 @@
         <h2>
           👥 formic (#1)
           <button>rename</button>
-          <button class="delete">delete</button>
+          <button class="remove">remove</button>
         </h2>
         <div class="asec">
           <h3>
@@ -206,7 +206,7 @@
           </h3>
           <p>
             <em>Pierre</em>
-            <button class="delete">leave</button>
+            <button class="remove">leave</button>
           </p>
         </div>
         <div class="asec">
@@ -216,7 +216,7 @@
           </h3>
           <p>
             <code>4309-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
-            <button class="delete">delete</button>
+            <button class="remove">remove</button>
           </p>
         </div>
         <div class="asec">
@@ -251,7 +251,7 @@
         <h2>
           👥 ACME (#42)
           <button>rename</button>
-          <button class="delete">delete</button>
+          <button class="remove">remove</button>
         </h2>
         <div class="asec">
           <h3>
@@ -260,17 +260,17 @@
           </h3>
           <p>
             <em>Pierre</em>
-            <button class="delete">leave</button>
+            <button class="remove">leave</button>
           </p>
           <p>
             Paul
 
-            <button class="delete">exclude</button>
+            <button class="remove">remove</button>
           </p>
           <p>
             Jacques
 
-            <button class="delete">exclude</button>
+            <button class="remove">remove</button>
           </p>
         </div>
         <div class="asec">
@@ -280,11 +280,11 @@
           </h3>
           <p>
             <code>218-●●●●●●●●●●●●●●●</code> last used 2023-12-28 07:14:28
-            <button class="delete">delete</button>
+            <button class="remove">remove</button>
           </p>
           <p>
             <code>27-●●●●●●●●●●●●●●●</code> last used 2023-11-09 18:34:47
-            <button class="delete">delete</button>
+            <button class="remove">remove</button>
           </p>
         </div>
         <div class="asec">
@@ -297,30 +297,40 @@
               🌐 squirrel
               <button>rename</button>
               <button>release</button>
-              <button class="delete">delete</button>
+              <button class="remove">remove</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
                 <h5>Releases</h5>
                 <ul>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#3</a>
+                    <code
+                      ><code
+                        ><a href="https://abc.preview.xmit.co/"
+                          >d7f145c7</a
+                        ></code
+                      ></code
+                    >
                     <span class="current">current</span>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-12-31 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#2</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">eb3c0a18</a></code
+                    >
                     <button class="publish">publish</button>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-11-07 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#1</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
+                    >
                     <button class="publish">publish</button>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-10-25 13:42:59 UTC
                   </li>
@@ -339,7 +349,6 @@
                     <input
                       type="datetime-local"
                       value="2023-01-01T13:42:59"
-                      step="1"
                       step="1"
                   /></label>
                 </p>
@@ -362,7 +371,7 @@
                 </h5>
                 <p>
                   <a href="https://squirrel.xmit.co">squirrel.xmit.co</a>
-                  <button class="delete">delete</button>
+                  <button class="remove">remove</button>
                 </p>
               </div>
             </div>
@@ -372,30 +381,36 @@
               🌐 pcarrier.com
               <button>rename</button>
               <button>release</button>
-              <button class="delete">delete</button>
+              <button class="remove">remove</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
                 <h5>Releases</h5>
                 <ul>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#1</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
+                    >
                     <span class="current">current</span>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-12-31 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#2</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">eb3c0a18</a></code
+                    >
                     <button class="publish">publish</button>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-11-07 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#1</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
+                    >
                     <button class="publish">publish</button>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-10-25 13:42:59 UTC
                   </li>
@@ -434,7 +449,11 @@
                 </h5>
                 <p>
                   <a href="https://pcarrier.com">pcarrier.com</a>
-                  <button class="delete">delete</button>
+                  <button class="remove">remove</button>
+                </p>
+                <p>
+                  <a href="https://beta.pcarrier.com">beta.pcarrier.com</a>
+                  <button class="remove">remove</button>
                 </p>
               </div>
             </div>
@@ -444,23 +463,27 @@
               🌐 alpha.pcarrier.com
               <button>rename</button>
               <button>release</button>
-              <button class="delete">delete</button>
+              <button class="remove">remove</button>
             </h4>
             <div class="dsecs">
               <div class="dsec">
                 <h5>Releases</h5>
                 <ul>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#2</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">eb3c0a18</a></code
+                    >
                     <span class="current">current</span>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-11-07 13:42:59 UTC
                   </li>
                   <li>
-                    <a href="https://abc.preview.xmit.co/">#1</a>
+                    <code
+                      ><a href="https://abc.preview.xmit.co/">0cf03f6f</a></code
+                    >
                     <button class="publish">publish</button>
-                    <button class="delete">delete</button>
+                    <button class="remove">remove</button>
                     <br />
                     2023-10-25 13:42:59 UTC
                   </li>
@@ -496,7 +519,7 @@
                 </h5>
                 <p>
                   <a href="https://alpha.pcarrier.com">alpha.pcarrier.com</a>
-                  <button class="delete">delete</button>
+                  <button class="remove">remove</button>
                 </p>
               </div>
             </div>
