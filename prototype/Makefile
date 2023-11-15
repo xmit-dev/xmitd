@@ -1,3 +1,3 @@
 .PHONY: deploy
 deploy:
-	rsync -avP ./ horse:web/xmit.co/
+	rsync -avP --delete dist/ horse:web/xmit.co/
