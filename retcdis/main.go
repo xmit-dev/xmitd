@@ -37,13 +37,13 @@ func main() {
 			etcdc.WithRev(rev))
 		for ev := range ch {
 			if ev.Canceled {
-				log.Printf("Watch canceled (%v)", ev.Err())
+				log.Printf("Watch canceled: %v", ev.Err())
 			}
 			rev = ev.Header.Revision
 			for _, event := range ev.Events {
 				key := string(event.Kv.Key)
 				if res := client.Publish(ctx, key, event.Type.String()); res.Err() != nil {
-					log.Fatalf("Failed to publish (%s)", res.Err())
+					log.Fatalf("Failed to publish: %s", res.Err())
 				}
 			}
 		}

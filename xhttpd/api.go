@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s server) findTeamID(domain string) (uint64, error) {
@@ -26,7 +28,7 @@ func (s server) findTeamID(domain string) (uint64, error) {
 		suffix := strings.Join(parts[i:], ".")
 		cname, err := net.LookupCNAME(suffix)
 		if err != nil {
-			return 0, fmt.Errorf("could not look up %s CNAME (%v)", suffix, err)
+			return 0, fmt.Errorf("could not look up %s CNAME: %v", suffix, err)
 		}
 		if strings.HasSuffix(cname, ".xmit.co.") {
 			teamID, err := strconv.ParseUint(strings.TrimSuffix(cname, ".xmit.co."), 10, 64)
@@ -36,13 +38,13 @@ func (s server) findTeamID(domain string) (uint64, error) {
 		}
 		txt, err := net.LookupTXT(suffix)
 		if err != nil {
-			return 0, fmt.Errorf("could not look up %s TXT (%v)", suffix, err)
+			return 0, fmt.Errorf("could not look up %s TXT: %v", suffix, err)
 		}
 		for _, r := range txt {
 			if strings.HasPrefix(r, "xmit=") {
 				teamID, err := strconv.ParseUint(strings.TrimPrefix(r, "xmit="), 10, 64)
 				if err != nil {
-					return 0, fmt.Errorf("could not parse team ID %s in %s TXT (%v)", r, suffix, err)
+					return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", r, suffix, err)
 				}
 				return teamID, nil
 			}
@@ -51,45 +53,45 @@ func (s server) findTeamID(domain string) (uint64, error) {
 	return 0, fmt.Errorf("could not find a team for %s in DNS", domain)
 }
 
-func (s server) verifyKey(ctx context.Context, teamID uint64, key string) error {
+func (s server) identifyAndVerifyKey(ctx context.Context, teamID uint64, key string) (uint64, error) {
 	keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
 	if err != nil {
-		return fmt.Errorf("could not look up API key %s (%v)", key, err)
+		return 0, fmt.Errorf("could not look up API key %s: %v", key, err)
 	}
 	if keyLookup == nil {
-		return errors.New("unknown API key")
+		return 0, errors.New("unknown API key")
 	}
 	if keyLookup.Type == model.OwnedByTeam {
 		if keyLookup.Owner != teamID {
-			return fmt.Errorf("API key %s is not owned by team %d", key, teamID)
+			return 0, fmt.Errorf("API key %s is not owned by team %d", key, teamID)
 		}
-		return nil
+		return 0, nil
 	} else {
 		team, _, err := model.GetTeam(ctx, s.etcd, teamID)
 		if err != nil {
-			return fmt.Errorf("could not look up team %d (%v)", teamID, err)
+			return 0, fmt.Errorf("could not look up team %d: %v", teamID, err)
 		}
 		if team == nil {
-			return fmt.Errorf("could not find a team %d", teamID)
+			return 0, fmt.Errorf("could not find a team %d", teamID)
 		}
 		if _, ok := team.Users[keyLookup.Owner]; !ok {
-			return fmt.Errorf("user %s is not a member of team %d", key, teamID)
+			return 0, fmt.Errorf("user %s is not a member of team %d", key, teamID)
 		}
-		return nil
+		return keyLookup.Owner, nil
 	}
 }
 
 func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) (*model.Site, error) {
 	domain, err := model.GetDomain(s.etcd, dom)
 	if err != nil {
-		return nil, fmt.Errorf("could not look up domain %s (%v)", dom, err)
+		return nil, fmt.Errorf("could not look up domain %s: %v", dom, err)
 	}
 	if domain != nil && domain.TeamID == teamID {
 		return model.GetSite(ctx, s.etcd, domain.SiteID)
 	}
-	siteID, err := etcd.IncAndGet(ctx, s.etcd, "/c/s")
+	siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
 	if err != nil {
-		return nil, fmt.Errorf("could not allocate site (%v)", err)
+		return nil, fmt.Errorf("could not allocate site: %v", err)
 	}
 	domain = &model.Domain{
 		Name:   dom,
@@ -98,12 +100,12 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 	}
 	domainBytes, err := cbor.Marshal(domain)
 	if err != nil {
-		return nil, fmt.Errorf("could not marshal domain (%v)", err)
+		return nil, fmt.Errorf("could not marshal domain: %v", err)
 	}
 	for {
 		team, teamRev, err := model.GetTeam(ctx, s.etcd, teamID)
 		if err != nil {
-			return nil, fmt.Errorf("could not look up team %d (%v)", teamID, err)
+			return nil, fmt.Errorf("could not look up team %d: %v", teamID, err)
 		}
 		site := &model.Site{
 			ID:       siteID,
@@ -113,7 +115,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		}
 		siteBytes, err := cbor.Marshal(site)
 		if err != nil {
-			return nil, fmt.Errorf("could not marshal site (%v)", err)
+			return nil, fmt.Errorf("could not marshal site: %v", err)
 		}
 		if team.Sites == nil {
 			team.Sites = make(map[uint64]struct{})
@@ -121,7 +123,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		team.Sites[siteID] = struct{}{}
 		teamBytes, err := cbor.Marshal(team)
 		if err != nil {
-			return nil, fmt.Errorf("could not marshal team (%v)", err)
+			return nil, fmt.Errorf("could not marshal team: %v", err)
 		}
 		resp, err := s.etcd.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", teamRev)).
@@ -131,7 +133,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 				etcdc.OpPut(fmt.Sprintf("/t/%d", teamID), string(teamBytes)),
 			).Commit()
 		if err != nil {
-			return nil, fmt.Errorf("could not create site (%v)", err)
+			return nil, fmt.Errorf("could not create site: %v", err)
 		}
 		if resp.Succeeded {
 			return site, nil
@@ -162,7 +164,7 @@ func sendError(w http.ResponseWriter, err error) {
 	if err = respondCBORZ(w, protocol.Response{
 		Errors: []string{msg},
 	}); err != nil {
-		log.Printf("Failed to respond (%v)", err)
+		log.Printf("Failed to respond: %v", err)
 	}
 }
 
@@ -189,7 +191,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendError(w, err)
 		}
-		if err = s.verifyKey(ctx, teamID, req.Key); err != nil {
+		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
 			sendError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
@@ -203,11 +205,11 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 					Success: true,
 				},
 			}); err != nil {
-				log.Printf("Failed to respond (%v)", err)
+				log.Printf("Failed to respond: %v", err)
 			}
 			return
 		}
-		missing, err := s.findMissingFromPath(ctx, p, dom)
+		missing, err := s.findMissingFromPath(ctx, p, site.ID)
 		if err != nil {
 			sendError(w, err)
 		}
@@ -218,7 +220,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			Present: true,
 			Missing: missing,
 		}); err != nil {
-			log.Printf("Failed to respond (%v)", err)
+			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/bundle":
 		var req protocol.BundleUploadRequest
@@ -233,7 +235,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendError(w, err)
 		}
-		if err = s.verifyKey(ctx, teamID, req.Key); err != nil {
+		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
 			sendError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
@@ -246,7 +248,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err = s.store.Put(ctx, p, b); err != nil {
 			sendError(w, err)
 		}
-		missing, err := s.findMissingFromBundle(ctx, b, dom)
+		missing, err := s.findMissingFromBundle(ctx, b, site.ID)
 		if err != nil {
 			sendError(w, err)
 		}
@@ -257,7 +259,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			ID:      bh,
 			Missing: missing,
 		}); err != nil {
-			log.Printf("Failed to respond (%v)", err)
+			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/missing":
 		var req protocol.MissingUploadRequest
@@ -272,8 +274,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendError(w, err)
 		}
-		err = s.verifyKey(ctx, teamID, req.Key)
-		if err != nil {
+		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
 			sendError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
@@ -292,7 +293,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 				Success: true,
 			},
 		}); err != nil {
-			log.Printf("Failed to respond (%v)", err)
+			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/finalize":
 		var req protocol.FinalizeUploadRequest
@@ -307,7 +308,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendError(w, err)
 		}
-		err = s.verifyKey(ctx, teamID, req.Key)
+		uid, err := s.identifyAndVerifyKey(ctx, teamID, req.Key)
 		if err != nil {
 			sendError(w, err)
 		}
@@ -315,46 +316,51 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendError(w, err)
 		}
+		msg, err := s.finalize(ctx, uid, site, req.ID)
+		if err != nil {
+			sendError(w, err)
+		}
 		if err = respondCBORZ(w, protocol.FinalizeUploadResponse{
 			Response: protocol.Response{
-				Errors: []string{fmt.Sprintf("Not implemented yet (%d)", site.ID)},
+				Messages: []string{msg},
+				Success:  true,
 			},
 		}); err != nil {
-			log.Printf("Failed to respond (%v)", err)
+			log.Printf("Failed to respond: %v", err)
 		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
 
-func (s server) findMissingFromPath(ctx context.Context, path string, domain string) ([]protocol.Hash, error) {
+func (s server) findMissingFromPath(ctx context.Context, path string, siteID uint64) ([]protocol.Hash, error) {
 	b, err := s.store.Get(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	return s.findMissingFromBundle(ctx, b, domain)
+	return s.findMissingFromBundle(ctx, b, siteID)
 }
 
-func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, domain string) ([]protocol.Hash, error) {
+func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, siteID uint64) ([]protocol.Hash, error) {
 	var n protocol.Node
 	err := cbor.Unmarshal(bundle, &n)
 	if err != nil {
 		return nil, err
 	}
 	var missing []protocol.Hash
-	missingTraversal(ctx, s, &n, &missing, domain)
+	missingTraversal(ctx, s, &n, &missing, siteID)
 	return missing, nil
 }
 
-func missingTraversal(ctx context.Context, s server, p *protocol.Node, res *[]protocol.Hash, domain string) {
+func missingTraversal(ctx context.Context, s server, p *protocol.Node, res *[]protocol.Hash, siteID uint64) {
 	if p.Hash != nil {
-		if !s.store.Has(ctx, domain+"/p/"+base64.RawURLEncoding.EncodeToString(p.Hash[:])) {
+		if !s.store.Has(ctx, fmt.Sprintf("%d/p/%s", siteID, base64.RawURLEncoding.EncodeToString(p.Hash[:]))) {
 			*res = append(*res, *p.Hash)
 		}
 	}
 	if p.Children != nil {
 		for _, c := range p.Children {
-			missingTraversal(ctx, s, c, res, domain)
+			missingTraversal(ctx, s, c, res, siteID)
 		}
 	}
 }
@@ -362,7 +368,66 @@ func missingTraversal(ctx context.Context, s server, p *protocol.Node, res *[]pr
 func sanitize(domain string) (s string, e error) {
 	s, e = idna.Lookup.ToASCII(domain)
 	if e != nil {
-		e = fmt.Errorf("invalid domain %s (%v)", domain, e)
+		e = fmt.Errorf("invalid domain %s: %v", domain, e)
 	}
 	return
+}
+
+// Create upload, maybe create launch
+func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash) (string, error) {
+	now := time.Now()
+
+	var uploadID uint64
+	uploaded := false
+	lastUpload, err := model.GetLastUpload(ctx, s.etcd, site.ID)
+	if err != nil {
+		return "", fmt.Errorf("could not get last upload: %v", err)
+	}
+	if lastUpload != nil && bytes.Equal(lastUpload.Bundle[:], bundle[:]) {
+		uploadID = lastUpload.ID
+	} else {
+		uploadID, err = etcd.IncAndGet(ctx, s.etcd, fmt.Sprintf("/C/s/%d/u", site.ID))
+		if err != nil {
+			return "", fmt.Errorf("could not allocate upload: %v", err)
+		}
+		if err = model.CreateUpload(ctx, s.etcd, site.ID, &model.Upload{
+			ID:     uploadID,
+			Bundle: bundle,
+			At:     now,
+			By:     uid,
+		}); err != nil {
+			return "", fmt.Errorf("could not create upload: %v", err)
+		}
+		uploaded = true
+	}
+
+	if site.Settings.PublishInstantly {
+		lastLaunch, err := model.GetLastLaunch(ctx, s.etcd, site.ID)
+		if err != nil {
+			return "", fmt.Errorf("could not get last launch: %v", err)
+		}
+		if lastLaunch != nil && lastLaunch.UploadID == uploadID {
+			return fmt.Sprintf("💤 Already latest launch (#%d)", lastLaunch.ID), nil
+		}
+
+		launchID, err := etcd.IncAndGet(ctx, s.etcd, fmt.Sprintf("/C/s/%d/l", site.ID))
+		if err != nil {
+			return "", fmt.Errorf("could not allocate launch: %v", err)
+		}
+
+		if err = model.CreateLaunch(ctx, s.etcd, site.ID, &model.Launch{
+			ID:       launchID,
+			UploadID: uploadID,
+			At:       now,
+			By:       uid,
+		}); err != nil {
+			return "", fmt.Errorf("could not create launch: %v", err)
+		}
+		return fmt.Sprintf("🚀 Launch #%d complete!", launchID), nil
+	}
+
+	if uploaded {
+		return fmt.Sprintf("📤 Upload #%d complete!", uploadID), nil
+	}
+	return fmt.Sprintf("💤 Already latest upload (#%d)", uploadID), nil
 }

@@ -66,7 +66,7 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
 		resp, err := h.etcd.Get(r.Context(), "/A/"+string(r.Host)+"/"+token)
 		if err != nil {
-			log.Printf("Could not get challenge (%v)", err)
+			log.Printf("Could not get challenge: %v", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -78,7 +78,7 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write(kvs[0].Value); err != nil {
-			log.Printf("Could not write challenge (%v)", err)
+			log.Printf("Could not write challenge: %v", err)
 		}
 		return
 	}
@@ -95,7 +95,7 @@ func main() {
 
 	flag.Parse()
 
-	etcd, err := etcdc.New(etcdc.Config{
+	e, err := etcdc.New(etcdc.Config{
 		Endpoints:   shared.EtcdEndpoints,
 		DialTimeout: 5 * time.Second,
 	})
@@ -103,7 +103,7 @@ func main() {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}
 	defer func() {
-		_ = etcd.Close()
+		_ = e.Close()
 	}()
 
 	store, err := storage.New()
@@ -112,7 +112,7 @@ func main() {
 	}
 
 	srv := server{
-		etcd:  etcd,
+		etcd:  e,
 		store: store,
 	}
 
@@ -129,12 +129,12 @@ func main() {
 	defer func() {
 		err := httpsListener.Close()
 		if err != nil {
-			log.Printf("Could not close HTTPS listener (%v)", err)
+			log.Printf("Could not close HTTPS listener: %v", err)
 		}
 	}()
 
 	httpServer := &http.Server{
-		Handler: httpHandler{etcd: etcd},
+		Handler: httpHandler{etcd: e},
 	}
 
 	httpsServer := &http.Server{
@@ -144,17 +144,17 @@ func main() {
 	defer func() {
 		err := httpsServer.Shutdown(ctx)
 		if err != nil {
-			log.Printf("Could not shutdown server (%v)", err)
+			log.Printf("Could not shutdown server: %v", err)
 		}
 	}()
 
-	lease, err := etcd.Grant(ctx, shared.EtcdLeaseTtl)
+	lease, err := e.Grant(ctx, shared.EtcdLeaseTtl)
 	if err != nil {
 		log.Fatalf("Failed to grant lease (%s)", err)
 	}
 
 	defer func() {
-		_, err := etcd.Revoke(ctx, lease.ID)
+		_, err := e.Revoke(ctx, lease.ID)
 		if err != nil {
 			log.Printf("Failed to revoke lease (%s)", err)
 		}
@@ -162,9 +162,9 @@ func main() {
 	}()
 
 	go func() {
-		ch, err := etcd.KeepAlive(ctx, lease.ID)
+		ch, err := e.KeepAlive(ctx, lease.ID)
 		if err != nil {
-			log.Printf("Could not keepalive lease (%v)", err)
+			log.Printf("Could not keepalive lease: %v", err)
 			sig <- syscall.SIGTERM
 		}
 		for range ch {
@@ -175,24 +175,24 @@ func main() {
 
 	ipv4, err := myIP(4)
 	if err == nil {
-		_, err := etcd.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID))
+		_, err := e.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID))
 		if err != nil {
 			log.Fatalf("Failed to register IPv4 (%s)", err)
 		}
 		log.Printf("Registered IPv4: %s", ipv4)
 	} else {
-		log.Printf("Could not determine IPv4 (%v)", err)
+		log.Printf("Could not determine IPv4: %v", err)
 		sig <- syscall.SIGTERM
 	}
 	ipv6, err := myIP(6)
 	if err == nil {
-		_, err := etcd.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID))
+		_, err := e.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID))
 		if err != nil {
 			log.Fatalf("Failed to register IPv6 (%s)", err)
 		}
 		log.Printf("Registered IPv6: %s", ipv6)
 	} else {
-		log.Printf("Could not determine IPv6 (%v)", err)
+		log.Printf("Could not determine IPv6: %v", err)
 		sig <- syscall.SIGTERM
 	}
 
@@ -201,7 +201,7 @@ func main() {
 			if info.ServerName == "" {
 				return nil, errors.New("no server name provided")
 			}
-			resp, err := etcd.Get(info.Context(), "/c/"+info.ServerName)
+			resp, err := e.Get(info.Context(), "/c/"+info.ServerName)
 			if err != nil {
 				return nil, err
 			}
@@ -231,14 +231,14 @@ func main() {
 	defer func() {
 		err := tlsListener.Close()
 		if err != nil {
-			log.Printf("Could not close TLS listener (%v)", err)
+			log.Printf("Could not close TLS listener: %v", err)
 		}
 	}()
 
 	go func() {
 		err := httpServer.Serve(httpListener)
 		if err != nil {
-			log.Printf("Could not serve HTTP (%v)", err)
+			log.Printf("Could not serve HTTP: %v", err)
 			sig <- syscall.SIGTERM
 		}
 	}()
@@ -246,7 +246,7 @@ func main() {
 	go func() {
 		err := httpsServer.Serve(tlsListener)
 		if err != nil {
-			log.Printf("Could not serve HTTPS (%v)", err)
+			log.Printf("Could not serve HTTPS: %v", err)
 			sig <- syscall.SIGTERM
 		}
 	}()

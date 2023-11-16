@@ -60,11 +60,14 @@ func main() {
 	if err = model.CreateSite(ctx, etcd, &(model.Site{
 		Name:   "xmit.co",
 		TeamID: 0,
+		Settings: model.SiteSettings{
+			PublishInstantly: true,
+		},
 	})); err != nil {
 		log.Fatalf("Failed to create site (%s)", err)
 	}
 
-	if err = model.CreateDomain(ctx, etcd, &(model.Domain{
+	if err := model.CreateDomain(ctx, etcd, &(model.Domain{
 		Name:   "xmit.co",
 		TeamID: 0,
 		SiteID: 0,

@@ -64,27 +64,27 @@ func (s *server) handle(domain string, ch chan struct{}) {
 			sleep = 1 * time.Hour
 			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
-				log.Printf("Failed to get certs for %s (%v)", domain, err)
+				log.Printf("Failed to get certs for %s: %v", domain, err)
 			}
 			if len(kvs.Kvs) == 0 {
 				sleep, err = s.getCert(domain)
 				if err != nil {
-					log.Printf("Failed to get cert for %s (%v)", domain, err)
+					log.Printf("Failed to get cert for %s: %v", domain, err)
 				}
 			} else {
 				v := kvs.Kvs[0].Value
 				t := shared.CertPair{}
 				err = cbor.Unmarshal(v, &t)
 				if err != nil {
-					log.Printf("Failed to unmarshal cert for %s (%v)", domain, err)
+					log.Printf("Failed to unmarshal cert for %s: %v", domain, err)
 				}
 				pair, err := tls.X509KeyPair(t.Cert, t.Key)
 				if err != nil {
-					log.Fatalf("Failed to load cert for %s (%v)", domain, err)
+					log.Fatalf("Failed to load cert for %s: %v", domain, err)
 				}
 				cert, err := x509.ParseCertificate(pair.Certificate[0])
 				if err != nil {
-					log.Fatalf("Failed to parse cert for %s (%v)", domain, err)
+					log.Fatalf("Failed to parse cert for %s: %v", domain, err)
 				}
 				sleep = time.Until(cert.NotAfter) - 168*time.Hour
 			}
@@ -106,7 +106,7 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 	}
 	bytes, err := s.mode.Marshal(pair)
 	if err != nil {
-		log.Fatalf("Failed to marshal cert for %s (%v)", domain, err)
+		log.Fatalf("Failed to marshal cert for %s: %v", domain, err)
 	}
 	_, err = s.etcd.Put(s.ctx, "/c/"+domain, string(bytes))
 	if err != nil {
@@ -239,7 +239,7 @@ func main() {
 		<-watchCanStart
 		for ev := range ch {
 			if ev.Canceled {
-				log.Fatalf("Watch canceled (%v)", ev.Err())
+				log.Fatalf("Watch canceled: %v", ev.Err())
 			}
 			srv.react(ev.Events)
 			if ev.Created {
@@ -250,7 +250,7 @@ func main() {
 
 	kvs, err := etcd.Get(ctx, "/d/", etcdc.WithPrefix())
 	if err != nil {
-		log.Fatalf("Get failed (%v)", err)
+		log.Fatalf("Get failed: %v", err)
 	}
 	for kv := range kvs.Kvs {
 		srv.react([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})

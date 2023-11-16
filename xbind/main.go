@@ -100,7 +100,7 @@ func main() {
 		<-watchCanStart
 		for ev := range ch {
 			if ev.Canceled {
-				log.Printf("Watch canceled (%v)", ev.Err())
+				log.Printf("Watch canceled: %v", ev.Err())
 				sig <- syscall.SIGTERM
 			}
 			updatePool(ev.Events)
@@ -112,7 +112,7 @@ func main() {
 
 	kvs, err := etcd.Get(context.Background(), "/servers/", etcdc.WithPrefix())
 	if err != nil {
-		log.Fatalf("Get failed (%v)", err)
+		log.Fatalf("Get failed: %v", err)
 	}
 	for kv := range kvs.Kvs {
 		updatePool([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})

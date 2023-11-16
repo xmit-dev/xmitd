@@ -29,24 +29,24 @@ type Site struct {
 	ID       uint64           `cbor:"1,keyasint,omitempty"`
 	TeamID   uint64           `cbor:"2,keyasint,omitempty"`
 	Name     string           `cbor:"3,keyasint,omitempty"`
-	Settings *SiteSettings    `cbor:"4,keyasint,omitempty"`
+	Settings SiteSettings     `cbor:"4,keyasint,omitempty"`
 	Active   []*protocol.Hash `cbor:"5,keyasint,omitempty"`
 }
 
-// Upload is stored at /s/{SiteID}/r/{ID}
+// Upload is stored at /s/{SiteID}/u/{ID}
 type Upload struct {
-	ID     uint64           `cbor:"1,keyasint,omitempty"`
-	Bundle []*protocol.Hash `cbor:"2,keyasint,omitempty"`
-	At     uint64           `cbor:"3,keyasint,omitempty"`
-	By     uint64           `cbor:"4,keyasint,omitempty"`
+	ID     uint64        `cbor:"1,keyasint,omitempty"`
+	Bundle protocol.Hash `cbor:"2,keyasint,omitempty"`
+	At     time.Time     `cbor:"3,keyasint,omitempty"`
+	By     uint64        `cbor:"4,keyasint,omitempty"`
 }
 
 // Launch is stored at /s/{SiteID}/l/{ID}
 type Launch struct {
-	ID       uint64 `cbor:"1,keyasint,omitempty"`
-	UploadID uint64 `cbor:"2,keyasint,omitempty"`
-	At       uint64 `cbor:"3,keyasint,omitempty"`
-	By       uint64 `cbor:"4,keyasint,omitempty"`
+	ID       uint64    `cbor:"1,keyasint,omitempty"`
+	UploadID uint64    `cbor:"2,keyasint,omitempty"`
+	At       time.Time `cbor:"3,keyasint,omitempty"`
+	By       uint64    `cbor:"4,keyasint,omitempty"`
 }
 
 // Team is stored at /t/{ID}
@@ -56,7 +56,7 @@ type Team struct {
 	Sites           map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
 	Users           map[uint64]struct{} `cbor:"4,keyasint,omitempty"`
 	APIKeys         map[string]CredInfo `cbor:"5,keyasint,omitempty"`
-	DefaultSettings *SiteSettings       `cbor:"6,keyasint,omitempty"`
+	DefaultSettings SiteSettings        `cbor:"6,keyasint,omitempty"`
 }
 
 type UserCred struct {
@@ -111,44 +111,29 @@ type Challenge struct {
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/t/%d", id))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
 		return nil, 0, nil
 	}
 	var t Team
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &t); err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &t, kvs.Kvs[0].ModRevision, nil
-}
-
-func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/u/%d", id))
-	if err != nil {
-		return nil, err
-	}
-	if len(kvs.Kvs) == 0 {
-		return nil, nil
-	}
-	var u User
-	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &u); err != nil {
-		return nil, err
-	}
-	return &u, nil
 }
 
 func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d", id))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
 		return nil, nil
 	}
 	var s Site
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &s); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &s, nil
 }
@@ -156,29 +141,59 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, error) 
 func GetDomain(etcd *etcdc.Client, dom string) (*Domain, error) {
 	kvs, err := etcd.Get(context.Background(), fmt.Sprintf("/d/%s", dom))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
 		return nil, nil
 	}
 	var d Domain
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &d); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &d, nil
+}
+
+func GetLastUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Upload, error) {
+	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/u/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(res.Kvs) == 0 {
+		return nil, nil
+	}
+	var u Upload
+	if err := cbor.Unmarshal(res.Kvs[0].Value, &u); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &u, nil
+}
+
+func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, id uint64) (*Launch, error) {
+	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", id), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(res.Kvs) == 0 {
+		return nil, nil
+	}
+	var l Launch
+	if err := cbor.Unmarshal(res.Kvs[0].Value, &l); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &l, nil
 }
 
 func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyLookup, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", key))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
 		return nil, nil
 	}
 	var a APIKeyLookup
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &a); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &a, nil
 }
@@ -186,44 +201,83 @@ func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyL
 func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, key string, a *APIKeyLookup) error {
 	b, err := cbor.Marshal(a)
 	if err != nil {
-		return err
+		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/a/%s", key), string(b))
-	return err
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }
 
 func CreateUser(ctx context.Context, etcd *etcdc.Client, u *User) error {
 	b, err := cbor.Marshal(u)
 	if err != nil {
-		return err
+		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/u/%d", u.ID), string(b))
-	return err
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }
 
 func CreateTeam(ctx context.Context, etcd *etcdc.Client, t *Team) error {
 	b, err := cbor.Marshal(t)
 	if err != nil {
-		return err
+		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/t/%d", t.ID), string(b))
-	return err
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }
 
 func CreateSite(ctx context.Context, etcd *etcdc.Client, s *Site) error {
 	b, err := cbor.Marshal(s)
 	if err != nil {
-		return err
+		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d", s.ID), string(b))
-	return err
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }
 
 func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 	b, err := cbor.Marshal(d)
 	if err != nil {
-		return err
+		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/d/%s", d.Name), string(b))
-	return err
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+func CreateUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, u *Upload) error {
+	b, err := cbor.Marshal(u)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b))
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+func CreateLaunch(ctx context.Context, etcd *etcdc.Client, id uint64, l *Launch) error {
+	b, err := cbor.Marshal(l)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d/l/%d", id, l.ID), string(b))
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }

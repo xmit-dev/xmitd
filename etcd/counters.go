@@ -21,8 +21,8 @@ func IncAndGet(ctx context.Context, etcd *etcdc.Client, key string) (uint64, err
 			if err != nil {
 				return 0, err
 			}
-			next++
 		}
+		next++
 		b, err := cbor.Marshal(next)
 		if err != nil {
 			return 0, err
