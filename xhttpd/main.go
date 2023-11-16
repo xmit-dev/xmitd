@@ -36,6 +36,9 @@ type server struct {
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
+	w.Header().Add("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Add("X-Content-Type-Options", "nosniff")
+	w.Header().Add("Referrer-Policy", "no-referrer")
 	if r.Host == shared.OurDomain && strings.HasPrefix(r.URL.Path, "/api/") {
 		s.serveAPI(w, r)
 	} else {
