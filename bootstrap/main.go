@@ -53,6 +53,9 @@ func main() {
 		Users: map[uint64]struct{}{
 			0: {},
 		},
+		DefaultSettings: model.SiteSettings{
+			PublishInstantly: true,
+		},
 	})); err != nil {
 		log.Fatalf("Failed to create team (%s)", err)
 	}

@@ -155,7 +155,7 @@ func respondCBORZ(w http.ResponseWriter, v interface{}) error {
 	return cbor.NewEncoder(z).Encode(v)
 }
 
-func sendError(w http.ResponseWriter, err error) {
+func sendCLIError(w http.ResponseWriter, err error) {
 	var msg string
 	if err == nil {
 		msg = "unknown error"
@@ -169,7 +169,7 @@ func sendError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
+func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	dec, err := zstd.NewReader(r.Body)
 	if err != nil {
@@ -182,22 +182,22 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		var req protocol.BundleSuggestRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		teamID, err := s.findTeamID(dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(req.ID[:]))
 		if !s.store.Has(ctx, p) {
@@ -212,7 +212,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		missing, err := s.findMissingFromPath(ctx, p, site.ID)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 			Response: protocol.Response{
@@ -226,32 +226,32 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/cli/0/bundle":
 		var req protocol.BundleUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		teamID, err := s.findTeamID(dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
 		if err = s.store.Put(ctx, p, b); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		missing, err := s.findMissingFromBundle(ctx, b, site.ID)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.BundleUploadResponse{
 			Response: protocol.Response{
@@ -265,28 +265,28 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/cli/0/missing":
 		var req protocol.MissingUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		teamID, err := s.findTeamID(dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		for _, b := range req.Parts {
 			h := blake3.Sum256(b)
 			p := fmt.Sprintf("%d/p/%s", site.ID, base64.RawURLEncoding.EncodeToString(h[:]))
 			if err = s.store.Put(ctx, p, b); err != nil {
-				sendError(w, err)
+				sendCLIError(w, err)
 			}
 		}
 		if err = respondCBORZ(w, protocol.MissingUploadResponse{
@@ -299,27 +299,27 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/cli/0/finalize":
 		var req protocol.FinalizeUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		teamID, err := s.findTeamID(dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		uid, err := s.identifyAndVerifyKey(ctx, teamID, req.Key)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		msg, err := s.finalize(ctx, uid, teamID, site, req.ID)
 		if err != nil {
-			sendError(w, err)
+			sendCLIError(w, err)
 		}
 		if err = respondCBORZ(w, protocol.FinalizeUploadResponse{
 			Response: protocol.Response{
@@ -330,7 +330,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to respond: %v", err)
 		}
 	default:
-		w.WriteHeader(http.StatusNotFound)
+		http.NotFound(w, r)
 	}
 }
 

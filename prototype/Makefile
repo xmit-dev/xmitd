@@ -1,3 +1,3 @@
 .PHONY: deploy
 deploy:
-	xmit xmit.co
+	xmit demo.xmit.co

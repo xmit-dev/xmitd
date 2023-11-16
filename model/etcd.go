@@ -45,6 +45,7 @@ type Upload struct {
 	Bundle protocol.Hash `cbor:"2,keyasint,omitempty"`
 	At     time.Time     `cbor:"3,keyasint,omitempty"`
 	By     uint64        `cbor:"4,keyasint,omitempty"`
+	SiteID uint64        `cbor:"5,keyasint,omitempty"`
 }
 
 // Launch is stored at /s/{SiteID}/l/{ID}
@@ -53,6 +54,7 @@ type Launch struct {
 	UploadID uint64    `cbor:"2,keyasint,omitempty"`
 	At       time.Time `cbor:"3,keyasint,omitempty"`
 	By       uint64    `cbor:"4,keyasint,omitempty"`
+	SiteID   uint64    `cbor:"5,keyasint,omitempty"`
 }
 
 // Team is stored at /t/{ID}
@@ -92,7 +94,7 @@ const (
 	OwnedByTeam
 )
 
-// Session is stored at /S/{base64(hash(ID))}
+// Session is stored at /S/ID
 type Session struct {
 	ID   []byte  `cbor:"1,keyasint,omitempty"`
 	User *uint64 `cbor:"2,keyasint,omitempty"`
@@ -109,10 +111,10 @@ type UserCredentialLookup struct {
 	UserID uint64 `cbor:"1,keyasint,omitempty"`
 }
 
-// Challenge for webauthn is stored at /C/{base64(hash(payload))}
+// Challenge for webauthn is stored at /C/{payload}
 type Challenge struct {
-	Payload   [32]byte  `cbor:"1,keyasint,omitempty"`
-	ExpiresAt time.Time `cbor:"2,keyasint,omitempty"`
+	SessionID []byte `cbor:"1,keyasint,omitempty"`
+	Payload   string `cbor:"2,keyasint,omitempty"`
 }
 
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
@@ -359,6 +361,18 @@ func CreateLaunch(ctx context.Context, etcd *etcdc.Client, id uint64, l *Launch)
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d/l/%d", id, l.ID), string(b))
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c *Challenge) error {
+	b, err := cbor.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/C/%s", payload), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}

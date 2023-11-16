@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -39,11 +41,41 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Add("X-Content-Type-Options", "nosniff")
 	w.Header().Add("Referrer-Policy", "no-referrer")
-	if r.Host == shared.OurDomain && strings.HasPrefix(r.URL.Path, "/api/") {
-		s.serveAPI(w, r)
-	} else {
-		s.serveSite(w, r)
+	if r.Host == shared.OurDomain || strings.HasSuffix(r.Host, ".0."+shared.OurDomain) {
+		if strings.HasPrefix(r.URL.Path, "/api/cli/") {
+			s.serveCLI(w, r)
+			return
+		}
+		var session []byte
+		if sessionCookie, err := r.Cookie("s"); err == nil {
+			session, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
+			if err != nil {
+				log.Printf("Could not decode session: %v", err)
+			}
+		}
+		if len(session) == 0 {
+			session = make([]byte, 32)
+			if _, err := io.ReadFull(rand.Reader, session[:]); err != nil {
+				log.Printf("Could not generate session: %v", err)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:     "s",
+				Value:    base64.RawURLEncoding.EncodeToString(session),
+				Domain:   shared.OurDomain,
+				Secure:   true,
+				HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/web/") {
+			log.Print("Got web API request")
+			s.serveWebAPI(w, r, session)
+			return
+		}
 	}
+	s.serveSite(w, r)
 }
 
 func myIP(protocol int) (string, error) {
@@ -75,7 +107,7 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		kvs := resp.Kvs
 		if len(kvs) == 0 {
 			log.Printf("No challenge found")
-			w.WriteHeader(http.StatusNotFound)
+			http.NotFound(w, r)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
