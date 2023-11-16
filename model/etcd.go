@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"time"
@@ -18,9 +19,10 @@ const (
 
 // Domain is stored at /d/{Name}
 type Domain struct {
-	Name   string `cbor:"1,keyasint,omitempty"`
-	TeamID uint64 `cbor:"2,keyasint,omitempty"`
-	SiteID uint64 `cbor:"3,keyasint,omitempty"`
+	Name   string         `cbor:"1,keyasint,omitempty"`
+	TeamID uint64         `cbor:"2,keyasint,omitempty"`
+	SiteID uint64         `cbor:"3,keyasint,omitempty"`
+	Bundle *protocol.Hash `cbor:"4,keyasint,omitempty"`
 }
 
 type SiteSettings struct {
@@ -322,12 +324,28 @@ func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 	return nil
 }
 
-func CreateUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, u *Upload) error {
+func CreateUpload(ctx context.Context, etcd *etcdc.Client, teamID, siteID uint64, u *Upload) error {
 	b, err := cbor.Marshal(u)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b))
+	dom := Domain{
+		Name:   fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain),
+		TeamID: teamID,
+		SiteID: siteID,
+		Bundle: &(u.Bundle),
+	}
+	db, err := cbor.Marshal(dom)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	txn, err := etcd.Txn(ctx).If().
+		Then(etcdc.OpPut(fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b)),
+			etcdc.OpPut(fmt.Sprintf("/d/%s", dom.Name), string(db))).
+		Commit()
+	if !txn.Succeeded {
+		return fmt.Errorf("etcd txn failed: %v", err)
+	}
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}

@@ -38,17 +38,19 @@ type server struct {
 func (s *server) react(events []*etcdc.Event) {
 	s.Lock()
 	defer s.Unlock()
+	log.Printf("Reacting to %d events", len(events))
 	for _, ev := range events {
+		key := string(ev.Kv.Key)
 		if ev.Type == etcdc.EventTypeDelete {
-			if ch, ok := s.stopChs[string(ev.Kv.Key)]; ok {
+			if ch, ok := s.stopChs[key]; ok {
 				close(ch)
-				delete(s.stopChs, string(ev.Kv.Key))
+				delete(s.stopChs, key)
 			}
 		} else {
-			if _, ok := s.stopChs[string(ev.Kv.Key)]; !ok {
+			if _, ok := s.stopChs[key]; !ok {
 				ch := make(chan struct{})
-				s.stopChs[string(ev.Kv.Key)] = ch
-				go s.handle(strings.TrimPrefix(string(ev.Kv.Key), "/d/"), ch)
+				s.stopChs[key] = ch
+				go s.handle(strings.TrimPrefix(key, "/d/"), ch)
 			}
 		}
 	}
@@ -59,6 +61,7 @@ func (s *server) handle(domain string, ch chan struct{}) {
 	for {
 		select {
 		case <-ch:
+			log.Printf("Stopping handler for %s", domain)
 			return
 		case <-time.After(sleep):
 			sleep = 1 * time.Hour
@@ -229,7 +232,6 @@ func main() {
 	}
 
 	watchCanStart := make(chan struct{})
-	watchStarted := make(chan struct{})
 
 	go func() {
 		ch := etcd.Watch(ctx, "/d/",
@@ -242,9 +244,6 @@ func main() {
 				log.Fatalf("Watch canceled: %v", ev.Err())
 			}
 			srv.react(ev.Events)
-			if ev.Created {
-				watchStarted <- struct{}{}
-			}
 		}
 	}()
 

@@ -33,10 +33,15 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	bundles, err := model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
-	if err != nil {
-		internalError(w, err)
-		return
+	var bundles []protocol.Hash
+	if domain.Bundle != nil {
+		bundles = []protocol.Hash{*domain.Bundle}
+	} else {
+		bundles, err = model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
 	}
 	var nodes []*protocol.Node
 	for _, h := range bundles {
