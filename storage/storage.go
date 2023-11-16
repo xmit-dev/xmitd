@@ -6,6 +6,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bradfitz/gomemcache/memcache"
+	"github.com/xmit-co/xmit.co/shared"
 	"io"
 	"os"
 )
@@ -131,7 +132,7 @@ func New(cache *memcache.Client) (Storage, error) {
 		cache: cache,
 		underlying: &Wasabi{
 			client: client,
-			bucket: "xmit",
+			bucket: shared.OurDomain,
 		},
 	}, nil
 }
