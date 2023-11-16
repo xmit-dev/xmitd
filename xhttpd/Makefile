@@ -1,5 +1,5 @@
 
-xhttpd: api.go main.go
+xhttpd: api.go main.go sites.go
 	GOOS=linux GOARCH=arm64 go build -o xhttpd .
 
 .PHONY: deploy

@@ -82,7 +82,7 @@ func (s server) identifyAndVerifyKey(ctx context.Context, teamID uint64, key str
 }
 
 func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) (*model.Site, error) {
-	domain, err := model.GetDomain(s.etcd, dom)
+	domain, err := model.GetDomain(ctx, s.etcd, dom)
 	if err != nil {
 		return nil, fmt.Errorf("could not look up domain %s: %v", dom, err)
 	}

@@ -8,6 +8,7 @@ require (
 	github.com/dgraph-io/ristretto v0.1.1
 	github.com/fxamacker/cbor/v2 v2.5.0
 	github.com/go-acme/lego/v4 v4.14.2
+	github.com/google/uuid v1.3.1
 	github.com/klauspost/compress v1.17.2
 	github.com/miekg/dns v1.1.56
 	github.com/redis/go-redis/v9 v9.3.0

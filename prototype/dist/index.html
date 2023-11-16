@@ -59,7 +59,7 @@
               challenge: new TextEncoder().encode("hello"),
               rp: {
                 name: "xmit.co",
-                id: "pcarrier.com",
+                id: "xmit.co",
               },
               user: {
                 id,
@@ -78,7 +78,7 @@
           .then((cred) => {
             console.log(cred.id, cred.response.attestationObject);
             if (window.location.hash !== "#debug")
-              window.location.href = "/xmit.co/landed.html";
+              window.location.href = "landed.html";
           })
           .catch((err) => console.log(err))
           .finally(() => (entering = false));
@@ -99,7 +99,7 @@
               cred.response.signature,
             );
             if (window.location.hash !== "#debug")
-              window.location.href = "/xmit.co/landed.html";
+              window.location.href = "landed.html";
           })
           .catch((err) => console.log(err));
       }

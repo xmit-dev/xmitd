@@ -34,13 +34,10 @@ type server struct {
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
-	if r.Host == shared.OurDomain {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			s.serveAPI(w, r)
-		} else {
-			w.Header().Add("Location", "https://pcarrier.com/xmit.co"+r.URL.Path)
-			w.WriteHeader(http.StatusPermanentRedirect)
-		}
+	if r.Host == shared.OurDomain && strings.HasPrefix(r.URL.Path, "/api/") {
+		s.serveAPI(w, r)
+	} else {
+		s.serveSite(w, r)
 	}
 }
 
@@ -210,8 +207,7 @@ func main() {
 				return nil, fmt.Errorf("no certificate found for %s", info.ServerName)
 			}
 			t := shared.CertPair{}
-			err = cbor.Unmarshal(kvs[0].Value, &t)
-			if err != nil {
+			if err = cbor.Unmarshal(kvs[0].Value, &t); err != nil {
 				return nil, err
 			}
 			pair, err := tls.X509KeyPair(t.Cert, t.Key)
@@ -236,16 +232,14 @@ func main() {
 	}()
 
 	go func() {
-		err := httpServer.Serve(httpListener)
-		if err != nil {
+		if err := httpServer.Serve(httpListener); err != nil {
 			log.Printf("Could not serve HTTP: %v", err)
 			sig <- syscall.SIGTERM
 		}
 	}()
 
 	go func() {
-		err := httpsServer.Serve(tlsListener)
-		if err != nil {
+		if err := httpsServer.Serve(tlsListener); err != nil {
 			log.Printf("Could not serve HTTPS: %v", err)
 			sig <- syscall.SIGTERM
 		}

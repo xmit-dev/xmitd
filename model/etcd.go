@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+const (
+	BundleLookbackCount = 5
+	BundleLookbackTime  = -10 * time.Minute
+)
+
 // ACME challenge is stored at /A/key -> token
 
 // Domain is stored at /d/{Name}
@@ -26,11 +31,10 @@ type SiteSettings struct {
 
 // Site is stored at /s/{ID}
 type Site struct {
-	ID       uint64           `cbor:"1,keyasint,omitempty"`
-	TeamID   uint64           `cbor:"2,keyasint,omitempty"`
-	Name     string           `cbor:"3,keyasint,omitempty"`
-	Settings SiteSettings     `cbor:"4,keyasint,omitempty"`
-	Active   []*protocol.Hash `cbor:"5,keyasint,omitempty"`
+	ID       uint64       `cbor:"1,keyasint,omitempty"`
+	TeamID   uint64       `cbor:"2,keyasint,omitempty"`
+	Name     string       `cbor:"3,keyasint,omitempty"`
+	Settings SiteSettings `cbor:"4,keyasint,omitempty"`
 }
 
 // Upload is stored at /s/{SiteID}/u/{ID}
@@ -138,8 +142,8 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, error) 
 	return &s, nil
 }
 
-func GetDomain(etcd *etcdc.Client, dom string) (*Domain, error) {
-	kvs, err := etcd.Get(context.Background(), fmt.Sprintf("/d/%s", dom))
+func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -151,6 +155,21 @@ func GetDomain(etcd *etcdc.Client, dom string) (*Domain, error) {
 		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &d, nil
+}
+
+func GetUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, id uint64) (*Upload, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/u/%d", siteID, id))
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	var u Upload
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &u); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &u, nil
 }
 
 func GetLastUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Upload, error) {
@@ -181,6 +200,51 @@ func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, id uint64) (*Launch,
 		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &l, nil
+}
+
+func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([]protocol.Hash, error) {
+	now := time.Now()
+	limit := now.Add(BundleLookbackTime)
+
+	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(BundleLookbackCount))
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+
+	var uploads []uint64
+	seenUploads := make(map[uint64]struct{})
+	for _, kv := range res.Kvs {
+		var l Launch
+		if err := cbor.Unmarshal(kv.Value, &l); err != nil {
+			return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+
+		if _, ok := seenUploads[l.UploadID]; !ok {
+			seenUploads[l.UploadID] = struct{}{}
+			uploads = append(uploads, l.UploadID)
+		}
+
+		if l.At.Before(limit) {
+			break
+		}
+	}
+
+	var bundles []protocol.Hash
+	seenBundles := make(map[protocol.Hash]struct{})
+	for _, id := range uploads {
+		upload, err := GetUpload(ctx, etcd, siteID, id)
+		if err != nil {
+			return nil, fmt.Errorf("get upload failed: %v", err)
+		}
+		if upload == nil {
+			continue
+		}
+		if _, ok := seenBundles[upload.Bundle]; !ok {
+			seenBundles[upload.Bundle] = struct{}{}
+			bundles = append(bundles, upload.Bundle)
+		}
+	}
+	return bundles, nil
 }
 
 func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyLookup, error) {
