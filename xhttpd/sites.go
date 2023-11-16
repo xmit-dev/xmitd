@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"fmt"
+	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 	"github.com/xmit-co/xmit.co/model"
@@ -13,6 +16,11 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+type CachedGzip struct {
+	Skipped bool   `cbor:"1,keyasint,omitempty"`
+	Data    []byte `cbor:"2,keyasint,omitempty"`
+}
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -51,18 +59,100 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if contentType := mime.TypeByExtension(filepath.Ext(name)); contentType != "" {
+	contentType := mime.TypeByExtension(filepath.Ext(name))
+	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
-	b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(hash[:])))
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	if _, err = w.Write(b); err != nil {
-		log.Printf("Failed to write response: %s", err)
+
+	skipGzip := false
+
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		c, err := s.cache.Get("z" + base64.RawURLEncoding.EncodeToString(hash[:]))
+		if err == nil {
+			var cached CachedGzip
+			if err := cbor.Unmarshal(c.Value, &cached); err != nil {
+				internalError(w, err)
+				return
+			}
+			if !cached.Skipped {
+				w.Header().Set("Content-Encoding", "gzip")
+				if _, err = w.Write(cached.Data); err != nil {
+					log.Printf("Failed to write response: %s", err)
+				}
+				return
+			}
+			skipGzip = true
+		}
+
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(hash[:])))
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		var compressed bytes.Buffer
+
+		if skipGzip {
+			if _, err = w.Write(b); err != nil {
+				log.Printf("Failed to write response: %s", err)
+			}
+			return
+		}
+
+		zw := gzip.NewWriter(&compressed)
+		if _, err = zw.Write(b); err != nil {
+			internalError(w, err)
+			return
+		}
+		if err = zw.Close(); err != nil {
+			internalError(w, err)
+			return
+		}
+
+		if len(compressed.Bytes()) < len(b) {
+			w.Header().Set("Content-Encoding", "gzip")
+			if _, err = w.Write(compressed.Bytes()); err != nil {
+				log.Printf("Failed to write response: %s", err)
+			}
+			cached := CachedGzip{
+				Data: compressed.Bytes(),
+			}
+			cb, err := cbor.Marshal(cached)
+			if err != nil {
+				log.Printf("Failed to marshal cached gzip: %s", err)
+			} else {
+				_ = s.cache.Set(&memcache.Item{
+					Key:   "z" + base64.RawURLEncoding.EncodeToString(hash[:]),
+					Value: cb,
+				})
+			}
+			return
+		}
+		if _, err = w.Write(b); err != nil {
+			log.Printf("Failed to write response: %s", err)
+		}
+		cached := CachedGzip{
+			Skipped: true,
+		}
+		cb, err := cbor.Marshal(cached)
+		if err != nil {
+			log.Printf("Failed to marshal cached gzip: %s", err)
+		} else {
+			_ = s.cache.Set(&memcache.Item{
+				Key:   "z" + base64.RawURLEncoding.EncodeToString(hash[:]),
+				Value: cb,
+			})
+		}
+	} else {
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(hash[:])))
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if _, err = w.Write(b); err != nil {
+			log.Printf("Failed to write response: %s", err)
+		}
 	}
 }
 

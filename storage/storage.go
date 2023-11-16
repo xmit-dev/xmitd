@@ -5,7 +5,7 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/dgraph-io/ristretto"
+	"github.com/bradfitz/gomemcache/memcache"
 	"io"
 	"os"
 )
@@ -22,46 +22,60 @@ type Wasabi struct {
 	bucket string
 }
 
-type Ristretto struct {
-	hasCache   *ristretto.Cache
-	cache      *ristretto.Cache
+type Memcache struct {
+	cache      *memcache.Client
 	underlying Storage
 }
 
-func (r Ristretto) Has(ctx context.Context, key string) bool {
-	if _, found := r.hasCache.Get(key); found {
+func (r Memcache) Has(ctx context.Context, key string) bool {
+	if _, err := r.cache.Get("@" + key); err == nil {
 		return true
 	}
 	has := r.underlying.Has(ctx, key)
 	if has {
-		r.hasCache.Set(key, struct{}{}, 1)
+		_ = r.cache.Set(&memcache.Item{
+			Key:   "@" + key,
+			Value: []byte{},
+		})
 	}
 	return has
 }
 
-func (r Ristretto) Get(ctx context.Context, key string) ([]byte, error) {
-	if cached, found := r.cache.Get(key); found {
-		return cached.([]byte), nil
+func (r Memcache) Get(ctx context.Context, key string) ([]byte, error) {
+	if cached, err := r.cache.Get("r" + key); err == nil {
+		return cached.Value, nil
 	}
 	value, err := r.underlying.Get(ctx, key)
 	if err != nil {
 		return nil, err
 	}
-	r.hasCache.Set(key, struct{}{}, 1)
-	r.cache.Set(key, value, int64(len(value)))
+	_ = r.cache.Set(&memcache.Item{
+		Key:   "@" + key,
+		Value: []byte{},
+	})
+	_ = r.cache.Set(&memcache.Item{
+		Key:   "r" + key,
+		Value: value,
+	})
 	return value, nil
 }
 
-func (r Ristretto) Put(ctx context.Context, key string, value []byte) error {
+func (r Memcache) Put(ctx context.Context, key string, value []byte) error {
 	err := r.underlying.Put(ctx, key, value)
 	if err == nil {
-		r.hasCache.Set(key, struct{}{}, 1)
-		r.cache.Set(key, value, int64(len(value)))
+		_ = r.cache.Set(&memcache.Item{
+			Key:   "@" + key,
+			Value: []byte{},
+		})
+		_ = r.cache.Set(&memcache.Item{
+			Key:   "r" + key,
+			Value: value,
+		})
 	}
 	return err
 }
 
-func (r Ristretto) Delete(ctx context.Context, key string) error {
+func (r Memcache) Delete(ctx context.Context, key string) error {
 	return r.underlying.Delete(ctx, key)
 }
 
@@ -104,7 +118,7 @@ func (w *Wasabi) Delete(ctx context.Context, key string) error {
 	return err
 }
 
-func New() (Storage, error) {
+func New(cache *memcache.Client) (Storage, error) {
 	endpoint := "https://" + os.Getenv("STORAGE_HOST")
 	creds := credentials.NewStaticCredentialsProvider(os.Getenv("STORAGE_ACCESS_KEY"), os.Getenv("STORAGE_SECRET_KEY"), "")
 	client := s3.New(s3.Options{
@@ -113,25 +127,8 @@ func New() (Storage, error) {
 		Region:       os.Getenv("STORAGE_REGION"),
 		UsePathStyle: true,
 	}, func(o *s3.Options) {})
-	cache, err := ristretto.NewCache(&ristretto.Config{
-		NumCounters: 1e7,
-		MaxCost:     1 << 30,
-		BufferItems: 64,
-	})
-	if err != nil {
-		return nil, err
-	}
-	hasCache, err := ristretto.NewCache(&ristretto.Config{
-		NumCounters: 1e7,
-		MaxCost:     1 << 28,
-		BufferItems: 64,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &Ristretto{
-		cache:    cache,
-		hasCache: hasCache,
+	return &Memcache{
+		cache: cache,
 		underlying: &Wasabi{
 			client: client,
 			bucket: "xmit",

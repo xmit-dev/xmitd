@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/xmit-co/xmit.co/storage"
 	"log"
 	"os"
@@ -14,7 +15,9 @@ func main() {
 	}
 
 	ctx := context.Background()
-	store, err := storage.New()
+
+	cache := memcache.New("127.0.0.1:11211")
+	store, err := storage.New(cache)
 	if err != nil {
 		log.Fatal(err)
 	}

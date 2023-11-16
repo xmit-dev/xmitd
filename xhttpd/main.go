@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
@@ -29,6 +30,7 @@ var (
 
 type server struct {
 	etcd  *etcdc.Client
+	cache *memcache.Client
 	store storage.Storage
 }
 
@@ -103,13 +105,15 @@ func main() {
 		_ = e.Close()
 	}()
 
-	store, err := storage.New()
+	cache := memcache.New("127.0.0.1:11211")
+	store, err := storage.New(cache)
 	if err != nil {
 		log.Fatalf("Failed to create storage (%s)", err)
 	}
 
 	srv := server{
 		etcd:  e,
+		cache: cache,
 		store: store,
 	}
 
