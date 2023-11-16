@@ -66,10 +66,22 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
+	b64hash := base64.RawURLEncoding.EncodeToString(hash[:])
+	etag := fmt.Sprintf("\"%s\"", b64hash)
+	w.Header().Set("ETag", etag)
+
+	matches := strings.Split(r.Header.Get("If-None-Match"), ", ")
+	for _, match := range matches {
+		if match == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+
 	skipGzip := false
 
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		c, err := s.cache.Get("z" + base64.RawURLEncoding.EncodeToString(hash[:]))
+		c, err := s.cache.Get("z" + b64hash)
 		if err == nil {
 			var cached CachedGzip
 			if err := cbor.Unmarshal(c.Value, &cached); err != nil {
@@ -86,7 +98,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			skipGzip = true
 		}
 
-		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(hash[:])))
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash))
 		if err != nil {
 			internalError(w, err)
 			return
@@ -123,7 +135,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 				log.Printf("Failed to marshal cached gzip: %s", err)
 			} else {
 				_ = s.cache.Set(&memcache.Item{
-					Key:   "z" + base64.RawURLEncoding.EncodeToString(hash[:]),
+					Key:   "z" + b64hash,
 					Value: cb,
 				})
 			}
@@ -140,12 +152,12 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to marshal cached gzip: %s", err)
 		} else {
 			_ = s.cache.Set(&memcache.Item{
-				Key:   "z" + base64.RawURLEncoding.EncodeToString(hash[:]),
+				Key:   "z" + b64hash,
 				Value: cb,
 			})
 		}
 	} else {
-		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(hash[:])))
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash))
 		if err != nil {
 			internalError(w, err)
 			return
