@@ -1,5 +1,5 @@
 .PHONY: deploy
-deploy: retcdis
+deploy:
 	GOOS=linux GOARCH=arm64 go build -o retcdis .
 	rsync -aP retcdis xmit0: && ssh xmit0 'bash -c "install retcdis /usr/local/bin/retcdis && systemctl restart retcdis"'
 	rsync -aP retcdis xmit1: && ssh xmit1 'bash -c "install retcdis /usr/local/bin/retcdis && systemctl restart retcdis"'

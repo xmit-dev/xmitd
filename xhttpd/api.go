@@ -10,6 +10,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
+	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -316,7 +317,7 @@ func (s server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendError(w, err)
 		}
-		msg, err := s.finalize(ctx, uid, site, req.ID)
+		msg, err := s.finalize(ctx, uid, teamID, site, req.ID)
 		if err != nil {
 			sendError(w, err)
 		}
@@ -374,7 +375,7 @@ func sanitize(domain string) (s string, e error) {
 }
 
 // Create upload, maybe create launch
-func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash) (string, error) {
+func (s server) finalize(ctx context.Context, uid, teamID uint64, site *model.Site, bundle protocol.Hash) (string, error) {
 	now := time.Now()
 
 	var uploadID uint64
@@ -390,7 +391,7 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		if err != nil {
 			return "", fmt.Errorf("could not allocate upload: %v", err)
 		}
-		if err = model.CreateUpload(ctx, s.etcd, site.ID, &model.Upload{
+		if err = model.CreateUpload(ctx, s.etcd, teamID, site.ID, &model.Upload{
 			ID:     uploadID,
 			Bundle: bundle,
 			At:     now,
@@ -427,7 +428,9 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 	}
 
 	if uploaded {
-		return fmt.Sprintf("📤 Upload #%d complete!", uploadID), nil
+		return fmt.Sprintf("📤 Upload #%d complete, visible at https://%d.%d.%s",
+			uploadID, uploadID, site.ID, shared.OurDomain), nil
 	}
-	return fmt.Sprintf("💤 Already latest upload (#%d)", uploadID), nil
+	return fmt.Sprintf("💤 Already latest upload (#%d), visible at https://%d.%d.%s",
+		uploadID, uploadID, site.ID, shared.OurDomain), nil
 }
