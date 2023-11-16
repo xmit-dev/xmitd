@@ -53,6 +53,8 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if contentType := mime.TypeByExtension(filepath.Ext(name)); contentType != "" {
 		w.Header().Set("Content-Type", contentType)
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 	b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(hash[:])))
 	if err != nil {
@@ -67,10 +69,12 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 func findAssetInNodes(nodes []*protocol.Node, path []string) (*protocol.Hash, string) {
 search:
 	for _, candidate := range nodes {
+		var lastPart string
 		for _, part := range path {
 			if part == "" {
 				continue
 			}
+			lastPart = part
 			if child, ok := candidate.Children[part]; ok {
 				candidate = child
 			} else {
@@ -82,7 +86,7 @@ search:
 				return index.Hash, "index.html"
 			}
 		}
-		return candidate.Hash, ""
+		return candidate.Hash, lastPart
 	}
 	return nil, ""
 }
