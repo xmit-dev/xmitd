@@ -10,6 +10,7 @@
     <style>
       html,
       body {
+        overscroll-behavior: none;
         display: flex;
         min-height: 100vh;
         flex-direction: column;
@@ -77,8 +78,7 @@
           })
           .then((cred) => {
             console.log(cred.id, cred.response.attestationObject);
-            if (window.location.hash !== "#debug")
-              window.location.href = "landed.html";
+            window.location.href = "landed.html";
           })
           .catch((err) => console.log(err))
           .finally(() => (entering = false));
@@ -98,8 +98,7 @@
               new TextDecoder().decode(cred.response.clientDataJSON),
               cred.response.signature,
             );
-            if (window.location.hash !== "#debug")
-              window.location.href = "landed.html";
+            window.location.href = "landed.html";
           })
           .catch((err) => console.log(err));
       }
