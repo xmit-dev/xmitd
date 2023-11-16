@@ -162,7 +162,9 @@ func main() {
 		if err != nil {
 			log.Printf("Failed to revoke lease (%s)", err)
 		}
-		time.Sleep(shared.ShutdownDelay)
+		if shared.SafeShutdown {
+			time.Sleep(shared.ShutdownDelay)
+		}
 	}()
 
 	go func() {
