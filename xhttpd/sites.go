@@ -61,6 +61,9 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	path := strings.Split(r.URL.Path, "/")
 	hash, name := findAssetInNodes(nodes, path)
 	if hash == nil {
+		hash, name = findAssetInNodes(nodes, []string{"200.html"})
+	}
+	if hash == nil {
 		http.NotFound(w, r)
 		return
 	}

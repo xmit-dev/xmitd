@@ -37,7 +37,7 @@ export function Header({
       <h1>🛰 xmit — launch fast</h1>
       <div>
         <Link activeClassName="header-active" href="/">
-          🚪log in
+          🚪 log in
         </Link>
         <Link activeClassName="header-active" href="/docs">
           📚 docs

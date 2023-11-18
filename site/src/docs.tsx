@@ -37,7 +37,7 @@ export function Docs({
           <a href="https://github.com/xmit-co/xmit/releases/latest">
             latest release
           </a>
-          and place the <code>xmit</code> binary in your <code>PATH</code>.
+          , place the <code>xmit</code> binary in your <code>PATH</code>.
         </p>
         <h2>📇 Configure DNS</h2>
         <p>
