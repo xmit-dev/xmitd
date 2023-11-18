@@ -4,6 +4,7 @@ import basicSsl from "@vitejs/plugin-basic-ssl";
 
 export default defineConfig({
   plugins: [preact(), basicSsl()],
+  assetsInclude: ["**/*.md"],
   server: {
     proxy: {
       "/api/web": {

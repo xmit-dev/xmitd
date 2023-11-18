@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
@@ -96,8 +97,7 @@ const (
 
 // Session is stored at /S/ID
 type Session struct {
-	ID   []byte  `cbor:"1,keyasint,omitempty"`
-	User *uint64 `cbor:"2,keyasint,omitempty"`
+	UserID *uint64 `cbor:"1,keyasint,omitempty"`
 }
 
 // APIKeyLookup is stored at /a/{key}
@@ -373,6 +373,21 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	_, err = etcd.Put(ctx, fmt.Sprintf("/C/%s", payload), string(b))
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, userID *uint64) error {
+	session := Session{
+		UserID: userID,
+	}
+	b, err := cbor.Marshal(session)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID)), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}

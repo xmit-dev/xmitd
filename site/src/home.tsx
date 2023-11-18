@@ -22,6 +22,7 @@ export function Home({
       <p>
         <button onClick={() => enroll(sendUpdate)}>🤗 first time</button>
         <button onClick={() => signin(sendUpdate)}>🧐 returning</button>
+        <br />
         <button onClick={() => route("/docs")}>📚 docs</button>
       </p>
     </div>

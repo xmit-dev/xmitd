@@ -6,12 +6,18 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"log"
 	"net/http"
 	"nhooyr.io/websocket"
 )
+
+type session struct {
+	ps        *redis.PubSub
+	sessionID []byte
+}
 
 type WSMessage struct {
 	Loaded  bool               `cbor:"1,keyasint,omitempty"` // Connection fully initialized (eg initial state sent). Send it once.
@@ -48,7 +54,7 @@ func sendWSError(ctx context.Context, c *websocket.Conn, message string) error {
 	})
 }
 
-func (s server) serveWS(w http.ResponseWriter, r *http.Request, session []byte) {
+func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte) {
 	ctx := r.Context()
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionContextTakeover,
@@ -94,7 +100,11 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, session []byte) 
 				return
 			}
 		}
-		log.Printf("Got message: %v", m)
+		if m.Errors != nil {
+			for _, e := range m.Errors {
+				log.Printf("Error from client: %v", e.Message)
+			}
+		}
 	}
 }
 
