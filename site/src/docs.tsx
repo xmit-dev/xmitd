@@ -2,6 +2,7 @@ import { Header } from "./header.tsx";
 import { State } from "./app.tsx";
 
 export function Docs({
+  state,
   sendUpdate,
 }: {
   state: State;
@@ -10,8 +11,8 @@ export function Docs({
 }) {
   return (
     <div class="with-header">
-      <Header sendUpdate={sendUpdate} />
-      <div class="body">
+      <Header state={state} sendUpdate={sendUpdate} />
+      <div class="body docs">
         <h2>
           📥 Install <code>xmit</code>
         </h2>

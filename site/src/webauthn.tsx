@@ -46,7 +46,6 @@ export async function signin(sendUpdate: (key: string, value: any) => void) {
     return;
   }
   const challenge = await challengeResp.text();
-  console.log("Challenge", challenge);
   const creds = (await navigator.credentials.get({
     publicKey: {
       rpId: window.location.hostname,

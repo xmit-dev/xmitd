@@ -92,3 +92,9 @@ div.body {
     padding: 0 1em;
     margin: 0 auto;
 }
+
+div.body.docs {
+    background-color: #111;
+    border-radius: 1em;
+    padding: 1em;
+}

@@ -12,7 +12,6 @@ export function Admin({
   sendUpdate: (key: string, value: any) => void;
 }) {
   const session = state.kv.get("session");
-
   if (
     (session === undefined || session.get(1) === undefined) &&
     getCurrentUrl() !== "/"
@@ -23,7 +22,7 @@ export function Admin({
 
   return (
     <div class="with-header">
-      <Header sendUpdate={sendUpdate} />
+      <Header state={state} sendUpdate={sendUpdate} />
       {path}
     </div>
   );

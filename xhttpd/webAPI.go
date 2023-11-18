@@ -12,11 +12,19 @@ import (
 	"log"
 	"net/http"
 	"nhooyr.io/websocket"
+	"strings"
 )
+
+type sessionState struct {
+	subs        map[string]struct{}
+	psubs       map[string]struct{}
+	transferred map[string][]byte
+}
 
 type session struct {
 	ps        *redis.PubSub
 	sessionID []byte
+	state     sessionState
 }
 
 type WSMessage struct {
@@ -71,12 +79,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 		_ = c.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
-	if err = send(ctx, c, &WSMessage{
-		Loaded: true,
-	}); err != nil {
-		log.Printf("Error sending error: %v", err)
-		return
-	}
+	go s.synchronizeSession(ctx, c, sessionID)
 
 	for {
 		t, b, err := c.Read(ctx)
@@ -108,13 +111,36 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 	}
 }
 
+func follow(key string, value []byte, keys map[string]struct{}, prefixes map[string]struct{}) error {
+	keys[key] = struct{}{}
+	if strings.HasPrefix(key, "/t/") {
+		var t model.Team
+		if err := cbor.Unmarshal(value, &t); err != nil {
+			return fmt.Errorf("couldn't unmarshal team: %w", err)
+		}
+		for siteID := range t.Sites {
+			keys[fmt.Sprintf("/s/%d", siteID)] = struct{}{}
+			prefixes[fmt.Sprintf("/s/%d/", siteID)] = struct{}{}
+		}
+		for userID := range t.Users {
+			keys[fmt.Sprintf("/u/%d", userID)] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func (s server) synchronizeSession(ctx context.Context, c *websocket.Conn, sessionID []byte) {
+	// FIXME
+	// Traverse session->user->teams->{sites->{uploads,launches}}, (un)subscribing as needed
+}
+
 func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request, sessionID []byte) {
 	var rnd [32]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		internalError(w, err)
 		return
 	}
-	payload := base64.URLEncoding.EncodeToString(rnd[:])
+	payload := base64.RawURLEncoding.EncodeToString(rnd[:])
 	model.CreateChallenge(r.Context(), s.etcd, payload, &model.Challenge{
 		SessionID: sessionID,
 		Payload:   payload,
