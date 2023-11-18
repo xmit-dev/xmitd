@@ -84,11 +84,11 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if hash == nil && cfg.FourOFour != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"))
-		if hash == nil {
-			http.NotFound(w, r)
-			return
-		}
 		w.WriteHeader(http.StatusNotFound)
+	}
+	if hash == nil {
+		http.NotFound(w, r)
+		return
 	}
 	contentType := mime.TypeByExtension(filepath.Ext(name))
 	if contentType != "" {
