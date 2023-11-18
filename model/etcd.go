@@ -74,9 +74,10 @@ type UserCred struct {
 }
 
 type CredInfo struct {
-	Name      string    `cbor:"1,keyasint,omitempty"`
-	CreatedAt time.Time `cbor:"2,keyasint,omitempty"`
-	UpdatedAt time.Time `cbor:"3,keyasint,omitempty"`
+	Name              string    `cbor:"1,keyasint,omitempty"`
+	CreatedAt         time.Time `cbor:"2,keyasint,omitempty"`
+	UpdatedAt         time.Time `cbor:"3,keyasint,omitempty"`
+	CreatingSessionID []byte    `cbor:"4,keyasint,omitempty"`
 }
 
 // User is stored at /u/{ID}
