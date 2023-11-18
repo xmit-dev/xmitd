@@ -112,7 +112,7 @@ type UserCredentialLookup struct {
 	UserID uint64 `cbor:"1,keyasint,omitempty"`
 }
 
-// Challenge for webauthn is stored at /C/{payload}
+// Challenge for webauthn is stored at /h/{payload}
 type Challenge struct {
 	SessionID []byte `cbor:"1,keyasint,omitempty"`
 	Payload   string `cbor:"2,keyasint,omitempty"`
@@ -373,7 +373,7 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/C/%s", payload), string(b))
+	_, err = etcd.Put(ctx, fmt.Sprintf("/h/%s", payload), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
