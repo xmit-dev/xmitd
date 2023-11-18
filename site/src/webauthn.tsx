@@ -30,7 +30,13 @@ export async function enroll(sendUpdate: (key: string, value: any) => void) {
   const id = creds.id;
   const response = creds.response as AuthenticatorAttestationResponse;
   const attestationObject = response.attestationObject;
-  sendUpdate("enroll", { id, attestationObject });
+  sendUpdate(
+    "enroll",
+    new Map<number, any>([
+      [1, id],
+      [2, attestationObject],
+    ]),
+  );
 }
 
 export async function signin(sendUpdate: (key: string, value: any) => void) {
@@ -56,11 +62,13 @@ export async function signin(sendUpdate: (key: string, value: any) => void) {
   const clientDataJSON = response.clientDataJSON;
   const authenticatorData = response.authenticatorData;
   const signature = response.signature;
-  sendUpdate("signin", {
-    challenge,
-    id,
-    clientDataJSON,
-    authenticatorData,
-    signature,
-  });
+  sendUpdate(
+    "signin",
+    new Map<number, any>([
+      [1, id],
+      [2, clientDataJSON],
+      [3, authenticatorData],
+      [4, signature],
+    ]),
+  );
 }

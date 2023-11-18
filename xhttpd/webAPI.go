@@ -94,7 +94,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, session []byte) 
 				return
 			}
 		}
-		log.Printf("Got message: %+v", m)
+		log.Printf("Got message: %v", m)
 	}
 }
 
