@@ -8,6 +8,7 @@ import (
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit/protocol"
 	"log"
@@ -20,6 +21,11 @@ import (
 type CachedGzip struct {
 	Skipped bool   `cbor:"1,keyasint,omitempty"`
 	Data    []byte `cbor:"2,keyasint,omitempty"`
+}
+
+type XmitTOML struct {
+	Fallback  string `toml:"fallback"`
+	FourOFour string `toml:"404"`
 }
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
@@ -58,14 +64,31 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes = append(nodes, &node)
 	}
+	cfg := XmitTOML{}
+	cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"})
+	if cfgHash != nil {
+		cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])))
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if err := toml.Unmarshal(cfgBytes, &cfg); err != nil {
+			internalError(w, err)
+			return
+		}
+	}
 	path := strings.Split(r.URL.Path, "/")
 	hash, name := findAssetInNodes(nodes, path)
-	if hash == nil {
-		hash, name = findAssetInNodes(nodes, []string{"200.html"})
+	if hash == nil && cfg.Fallback != "" {
+		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"))
 	}
-	if hash == nil {
-		http.NotFound(w, r)
-		return
+	if hash == nil && cfg.FourOFour != "" {
+		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"))
+		if hash == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
 	}
 	contentType := mime.TypeByExtension(filepath.Ext(name))
 	if contentType != "" {

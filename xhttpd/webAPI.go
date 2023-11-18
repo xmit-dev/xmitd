@@ -6,26 +6,24 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"log"
 	"net/http"
 	"nhooyr.io/websocket"
-	"strings"
 )
 
-type sessionState struct {
-	subs        map[string]struct{}
-	psubs       map[string]struct{}
-	transferred map[string][]byte
-}
-
-type session struct {
-	ps        *redis.PubSub
-	sessionID []byte
-	state     sessionState
-}
+//type sessionState struct {
+//	subs        map[string]struct{}
+//	psubs       map[string]struct{}
+//	transferred map[string][]byte
+//}
+//
+//type session struct {
+//	ps        *redis.PubSub
+//	sessionID []byte
+//	state     sessionState
+//}
 
 type WSMessage struct {
 	Loaded  bool               `cbor:"1,keyasint,omitempty"` // Connection fully initialized (eg initial state sent). Send it once.
@@ -109,24 +107,6 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 			}
 		}
 	}
-}
-
-func follow(key string, value []byte, keys map[string]struct{}, prefixes map[string]struct{}) error {
-	keys[key] = struct{}{}
-	if strings.HasPrefix(key, "/t/") {
-		var t model.Team
-		if err := cbor.Unmarshal(value, &t); err != nil {
-			return fmt.Errorf("couldn't unmarshal team: %w", err)
-		}
-		for siteID := range t.Sites {
-			keys[fmt.Sprintf("/s/%d", siteID)] = struct{}{}
-			prefixes[fmt.Sprintf("/s/%d/", siteID)] = struct{}{}
-		}
-		for userID := range t.Users {
-			keys[fmt.Sprintf("/u/%d", userID)] = struct{}{}
-		}
-	}
-	return nil
 }
 
 func (s server) synchronizeSession(ctx context.Context, c *websocket.Conn, sessionID []byte) {

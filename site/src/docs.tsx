@@ -54,8 +54,8 @@ export function Docs({
           with <code>xmit set-key</code>.
         </p>
         <p>
-          In automation, create an API key for your team and set the environment
-          variable <code>XMIT_KEY</code>.
+          In shared environments like automation, create an API key for your
+          team and set the environment variable <code>XMIT_KEY</code>.
         </p>
         <h2>📇 Configure DNS</h2>
         <p>Assuming your team number is 42:</p>
@@ -68,6 +68,12 @@ export function Docs({
             If you use a CDN, create a <code>TXT "xmit=42"</code>.
           </li>
         </ul>
+        <h2>Deploying Single Page Applications (Vite)</h2>
+        <p>
+          Create in the root directory (<code>public</code> for Vite) a file
+          called <code>xmit.toml</code> with the following content:
+        </p>
+        <pre>fallback = "index.html"</pre>
       </div>
     </div>
   );
