@@ -2,7 +2,6 @@ import { Header } from "./header.tsx";
 import { State } from "./app.tsx";
 
 export function Docs({
-  path,
   sendUpdate,
 }: {
   state: State;

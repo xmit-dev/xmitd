@@ -21,9 +21,8 @@ export function Home({
       <h1>🛰 xmit — launch fast</h1>
       <p>
         <button onClick={() => enroll(sendUpdate)}>🤗 first time</button>
-        <button onClick={() => signin(sendUpdate)}>🧐 returning</button>
-        <br />
         <button onClick={() => route("/docs")}>📚 docs</button>
+        <button onClick={() => signin(sendUpdate)}>🧐 returning</button>
       </p>
     </div>
   );

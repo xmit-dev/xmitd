@@ -1,11 +1,10 @@
 import "./app.css";
-import Router, { getCurrentUrl, route } from "preact-router";
+import Router, { getCurrentUrl } from "preact-router";
 import { Decoder, Encoder } from "cbor-x";
 import { signal } from "@preact/signals";
 import Sockette from "sockette";
 import { Admin } from "./admin.tsx";
 import { Docs } from "./docs.tsx";
-import { Install } from "./install.tsx";
 import { Home } from "./home.tsx";
 
 const CBOROptions = {
@@ -22,7 +21,7 @@ export interface State {
   errors: string[];
 }
 
-const ready = signal(false);
+const connected = signal(false);
 const state = signal<State>({
   ready: false,
   kv: new Map(),
@@ -55,7 +54,7 @@ function ingestMessage(state: State, msg: Map<number, any>): State {
 
 const socket = new Sockette(`wss://${window.location.host}/api/web/socket`, {
   onreconnect: () => {
-    ready.value = false;
+    connected.value = false;
   },
   onerror: (e) => console.log(e),
   onmessage: async (e) => {
@@ -73,7 +72,7 @@ function sendUpdate(key: string, value: any) {
 }
 
 export function App() {
-  if (!ready) {
+  if (!connected) {
     return <em>Loading…</em>;
   }
 
