@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"log"
@@ -13,17 +14,28 @@ import (
 	"nhooyr.io/websocket"
 )
 
-//type sessionState struct {
-//	subs        map[string]struct{}
-//	psubs       map[string]struct{}
-//	transferred map[string][]byte
-//}
-//
-//type session struct {
-//	ps        *redis.PubSub
-//	sessionID []byte
-//	state     sessionState
-//}
+type sessionState struct {
+	subs        map[string]struct{}
+	psubs       map[string]struct{}
+	transferred map[string][]byte
+}
+
+type session struct {
+	ps        *redis.PubSub
+	sessionID []byte
+	state     sessionState
+}
+
+func createSession(id []byte) *session {
+	return &session{
+		sessionID: id,
+		state: sessionState{
+			subs:        make(map[string]struct{}),
+			psubs:       make(map[string]struct{}),
+			transferred: make(map[string][]byte),
+		},
+	}
+}
 
 type WSMessage struct {
 	Loaded  bool               `cbor:"1,keyasint,omitempty"` // Connection fully initialized (eg initial state sent). Send it once.
@@ -77,7 +89,10 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 		_ = c.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
-	go s.synchronizeSession(ctx, c, sessionID)
+	session := createSession(sessionID)
+	startedCh := make(chan struct{})
+	go s.synchronizeSession(ctx, c, session, startedCh)
+	<-startedCh
 
 	for {
 		t, b, err := c.Read(ctx)
@@ -106,12 +121,16 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 				log.Printf("Error from client: %v", e.Message)
 			}
 		}
+		if m.Updates != nil {
+			// TODO
+		}
 	}
 }
 
-func (s server) synchronizeSession(ctx context.Context, c *websocket.Conn, sessionID []byte) {
+func (s server) synchronizeSession(ctx context.Context, c *websocket.Conn, session *session, startedCh chan<- struct{}) {
 	// FIXME
 	// Traverse session->user->teams->{sites->{uploads,launches}}, (un)subscribing as needed
+	startedCh <- struct{}{}
 }
 
 func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request, sessionID []byte) {
@@ -121,10 +140,12 @@ func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request
 		return
 	}
 	payload := base64.RawURLEncoding.EncodeToString(rnd[:])
-	model.CreateChallenge(r.Context(), s.etcd, payload, &model.Challenge{
+	if err := model.CreateChallenge(r.Context(), s.etcd, payload, &model.Challenge{
 		SessionID: sessionID,
 		Payload:   payload,
-	})
+	}); err != nil {
+		internalError(w, err)
+	}
 	if _, err := w.Write(rnd[:]); err != nil {
 		log.Printf("Error writing challenge: %v", err)
 	}
