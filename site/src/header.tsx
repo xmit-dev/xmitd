@@ -9,9 +9,6 @@ export function Header({
     <div class="header">
       <h1>🛰 xmit — launch fast</h1>
       <div>
-        <Link activeClassName="header-active" href="/install">
-          📥 install
-        </Link>
         <Link activeClassName="header-active" href="/admin">
           🛠 admin
         </Link>

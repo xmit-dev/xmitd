@@ -13,14 +13,16 @@ export function Home({
   const session = state.kv.get("session");
   if (session !== undefined && session.get(1) !== undefined) {
     route("/admin");
+    return <></>;
   }
 
   return (
     <div class="home">
       <h1>🛰 xmit — launch fast</h1>
       <p>
-        <button onClick={() => enroll(sendUpdate)}>first time</button>
-        <button onClick={() => signin(sendUpdate)}>returning</button>
+        <button onClick={() => enroll(sendUpdate)}>🤗 first time</button>
+        <button onClick={() => signin(sendUpdate)}>🧐 returning</button>
+        <button onClick={() => route("/docs")}>📚 docs</button>
       </p>
     </div>
   );

@@ -1,5 +1,5 @@
 import "./app.css";
-import Router, { route } from "preact-router";
+import Router, { getCurrentUrl, route } from "preact-router";
 import { Decoder, Encoder } from "cbor-x";
 import { signal } from "@preact/signals";
 import Sockette from "sockette";
@@ -77,16 +77,12 @@ export function App() {
     return <em>Loading…</em>;
   }
 
-  const session = state.value.kv.get("session");
-  if (session === undefined || session.get(1) === undefined) {
-    route("/");
-  }
+  console.log(getCurrentUrl());
 
   return (
     <Router>
       <Home state={state.value} sendUpdate={sendUpdate} path="/" />
-      <Install state={state.value} sendUpdate={sendUpdate} path="/install" />
-      <Admin state={state.value} sendUpdate={sendUpdate} path="/" />
+      <Admin state={state.value} sendUpdate={sendUpdate} path="/admin" />
       <Docs state={state.value} sendUpdate={sendUpdate} path="/docs" />
     </Router>
   );
