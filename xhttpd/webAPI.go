@@ -129,7 +129,8 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 
 func (s server) synchronizeSession(ctx context.Context, c *websocket.Conn, session *session, startedCh chan<- struct{}) {
 	// FIXME
-	// Traverse session->user->teams->{sites->{uploads,launches}}, (un)subscribing as needed
+	// Traverse session->user->teams->{users,sites->{uploads,launches}}, (un)subscribing as needed
+	// Watch: redis SUB("/u/1") PSUB("/u/1/*")
 	startedCh <- struct{}{}
 }
 

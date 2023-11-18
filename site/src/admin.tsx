@@ -12,10 +12,7 @@ export function Admin({
   sendUpdate: (key: string, value: any) => void;
 }) {
   const session = state.kv.get("session");
-  if (
-    (session === undefined || session.get(1) === undefined) &&
-    getCurrentUrl() !== "/"
-  ) {
+  if (session === undefined || session.get(1) === undefined) {
     route("/");
     return <></>;
   }
