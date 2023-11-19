@@ -22,7 +22,7 @@ export interface State {
   sock?: Sockette;
 }
 
-const state = signal<State>({
+export const state = signal<State>({
   ready: false,
   kv: new Map(),
   errors: [],
@@ -52,7 +52,7 @@ function ingestMessage(state: State, msg: Map<number, any>): State {
   return { ready, kv, errors };
 }
 
-function connect() {
+export function connect() {
   const previous = state.value.sock;
   if (previous !== undefined) {
     previous.close();
@@ -72,15 +72,22 @@ function connect() {
 
 connect();
 
-function disconnect() {
+export function disconnect() {
   const sock = state.value.sock;
   if (sock === undefined) {
     return;
   }
+  console.log("disconnecting");
   sock.close();
+  state.value = {
+    ...state.value,
+    ready: false,
+    kv: new Map(),
+    sock: undefined,
+  };
 }
 
-function sendUpdate(key: string, value: any) {
+export function sendUpdate(key: string, value: any) {
   const vbytes = value === undefined ? undefined : encoder.encode(value);
   const updates = new Map([[key, vbytes]]);
   const msg = new Map([[2, updates]]);
@@ -96,14 +103,9 @@ function sendUpdate(key: string, value: any) {
 export function App() {
   return (
     <Router>
-      <Home state={state.value} connect={connect} path="/" />
-      <Admin
-        state={state.value}
-        sendUpdate={sendUpdate}
-        disconnect={disconnect}
-        path="/admin"
-      />
-      <Docs state={state.value} disconnect={disconnect} path="/docs" />
+      <Home path="/" />
+      <Admin path="/admin" />
+      <Docs path="/docs" />
     </Router>
   );
 }

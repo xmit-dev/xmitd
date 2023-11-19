@@ -1,17 +1,9 @@
 import { Header } from "./header.tsx";
-import { State } from "./app.tsx";
 
-export function Docs({
-  state,
-  disconnect,
-}: {
-  state: State;
-  path: string;
-  disconnect: () => void;
-}) {
+export function Docs({}: { path: string }) {
   return (
     <div class="with-header">
-      <Header state={state} disconnect={disconnect} />
+      <Header />
       <div class="body docs">
         <h2>
           📥 Install <code>xmit</code>

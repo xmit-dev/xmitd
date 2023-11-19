@@ -1,15 +1,9 @@
 import { Link } from "preact-router/match";
-import { State } from "./app.tsx";
+import { disconnect, state } from "./app.tsx";
 import { signout } from "./webauthn.tsx";
 
-export function Header({
-  state,
-  disconnect,
-}: {
-  state: State;
-  disconnect: () => void;
-}) {
-  const session = state.kv.get("session");
+export function Header() {
+  const session = state.value.kv.get("session");
   let loggedIn = false;
   if (session !== undefined && session.get(1) !== undefined) {
     loggedIn = true;
