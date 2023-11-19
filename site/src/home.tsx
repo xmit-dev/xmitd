@@ -3,11 +3,11 @@ import { route } from "preact-router";
 import { enroll, signin } from "./webauthn.tsx";
 
 export function Home({
+  connect,
   state,
-  sendUpdate,
 }: {
+  connect: () => void;
   state: State;
-  sendUpdate: (key: string, value: any) => void;
   path: string;
 }) {
   const session = state.kv.get("session");
@@ -20,9 +20,13 @@ export function Home({
     <div class="home">
       <h1>🛰 xmit — launch fast</h1>
       <p>
-        <button onClick={() => enroll(sendUpdate)}>🤗 first time</button>
         <button onClick={() => route("/docs")}>📚 docs</button>
-        <button onClick={() => signin(sendUpdate)}>🧐 returning</button>
+        <button onClick={() => enroll().then(connect).catch(console.log)}>
+          🤗 first time
+        </button>
+        <button onClick={() => signin().then(connect).catch(console.log)}>
+          🧐 returning
+        </button>
       </p>
     </div>
   );

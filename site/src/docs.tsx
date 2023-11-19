@@ -3,15 +3,15 @@ import { State } from "./app.tsx";
 
 export function Docs({
   state,
-  sendUpdate,
+  disconnect,
 }: {
   state: State;
   path: string;
-  sendUpdate: (key: string, value: any) => void;
+  disconnect: () => void;
 }) {
   return (
     <div class="with-header">
-      <Header state={state} sendUpdate={sendUpdate} />
+      <Header state={state} disconnect={disconnect} />
       <div class="body docs">
         <h2>
           📥 Install <code>xmit</code>
@@ -68,7 +68,7 @@ export function Docs({
             If you use a CDN, create a <code>TXT "xmit=42"</code>.
           </li>
         </ul>
-        <h2>⚙️ Configure a Single Page Application</h2>
+        <h2>⚙ Single Page Application</h2>
         <p>
           Create in the root directory (<code>public</code> for Vite) a file
           called <code>xmit.toml</code> with the following content:

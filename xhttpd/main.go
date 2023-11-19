@@ -2,14 +2,13 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -31,9 +30,10 @@ var (
 )
 
 type server struct {
-	etcd  *etcdc.Client
-	cache *memcache.Client
 	store storage.Storage
+	etcd  *etcdc.Client
+	redis *redis.Client
+	cache *memcache.Client
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,32 +46,8 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.serveCLI(w, r)
 			return
 		}
-		var session []byte
-		if sessionCookie, err := r.Cookie("s"); err == nil {
-			session, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
-			if err != nil {
-				log.Printf("Could not decode session: %v", err)
-			}
-		}
-		if len(session) == 0 {
-			session = make([]byte, 32)
-			if _, err := io.ReadFull(rand.Reader, session[:]); err != nil {
-				log.Printf("Could not generate session: %v", err)
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-				return
-			}
-			http.SetCookie(w, &http.Cookie{
-				Name:     "s",
-				Value:    base64.RawURLEncoding.EncodeToString(session),
-				Domain:   shared.OurDomain,
-				Secure:   true,
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-			})
-		}
 		if strings.HasPrefix(r.URL.Path, "/api/web/") {
-			log.Print("Got web API request")
-			s.serveWebAPI(w, r, session)
+			s.serveWebAPI(w, r)
 			return
 		}
 	}
@@ -147,9 +123,10 @@ func main() {
 	}
 
 	srv := server{
-		etcd:  e,
-		cache: cache,
 		store: store,
+		etcd:  e,
+		redis: redis.NewClient(&redis.Options{}),
+		cache: cache,
 	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/auth"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -68,25 +69,19 @@ type Team struct {
 	DefaultSettings SiteSettings        `cbor:"6,keyasint,omitempty"`
 }
 
-type UserCred struct {
-	ID string `cbor:"1,keyasint,omitempty"`
-	Pk string `cbor:"2,keyasint,omitempty"`
-}
-
 type CredInfo struct {
 	Name              string    `cbor:"1,keyasint,omitempty"`
 	CreatedAt         time.Time `cbor:"2,keyasint,omitempty"`
-	UpdatedAt         time.Time `cbor:"3,keyasint,omitempty"`
 	CreatingSessionID []byte    `cbor:"4,keyasint,omitempty"`
 }
 
 // User is stored at /u/{ID}
 type User struct {
-	ID      uint64                `cbor:"1,keyasint,omitempty"`
-	Name    string                `cbor:"2,keyasint,omitempty"`
-	Teams   map[uint64]struct{}   `cbor:"3,keyasint,omitempty"`
-	APIKeys map[string]CredInfo   `cbor:"4,keyasint,omitempty"`
-	Creds   map[UserCred]CredInfo `cbor:"5,keyasint,omitempty"`
+	ID      uint64              `cbor:"1,keyasint,omitempty"`
+	Name    string              `cbor:"2,keyasint,omitempty"`
+	Teams   map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
+	APIKeys map[string]CredInfo `cbor:"4,keyasint,omitempty"`
+	Creds   map[string]CredInfo `cbor:"5,keyasint,omitempty"`
 }
 
 type APIKeyType uint8
@@ -98,7 +93,7 @@ const (
 
 // Session is stored at /S/ID
 type Session struct {
-	UserID *uint64 `cbor:"1,keyasint,omitempty"`
+	UserID uint64 `cbor:"1,keyasint,omitempty"`
 }
 
 // APIKeyLookup is stored at /a/{key}
@@ -107,15 +102,49 @@ type APIKeyLookup struct {
 	Owner uint64     `cbor:"2,keyasint,omitempty"`
 }
 
-// UserCredentialLookup is stored at /c/{id}
-type UserCredentialLookup struct {
-	UserID uint64 `cbor:"1,keyasint,omitempty"`
+// Enrollment is stored at /e/{id}
+type Enrollment struct {
+	UserID     uint64          `cbor:"1,keyasint,omitempty"`
+	Enrollment auth.Enrollment `cbor:"2,keyasint,omitempty"`
 }
 
 // Challenge for webauthn is stored at /h/{payload}
 type Challenge struct {
 	SessionID []byte `cbor:"1,keyasint,omitempty"`
 	Payload   string `cbor:"2,keyasint,omitempty"`
+}
+
+func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, *[]byte, error) {
+	if len(id) == 0 {
+		return nil, nil, nil
+	}
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(id)))
+	if err != nil {
+		return nil, nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil, nil
+	}
+	var s Session
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &s); err != nil {
+		return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &s, &kvs.Kvs[0].Value, nil
+}
+
+func GetUser(ctx context.Context, etcd *etcdc.Client, userID uint64) (*User, int64, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/u/%d", userID))
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var u User
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &u); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &u, kvs.Kvs[0].ModRevision, nil
 }
 
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
@@ -380,10 +409,7 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 	return nil
 }
 
-func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, userID *uint64) error {
-	session := Session{
-		UserID: userID,
-	}
+func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, session *Session) error {
 	b, err := cbor.Marshal(session)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
@@ -391,6 +417,52 @@ func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, us
 	_, err = etcd.Put(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID)), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+func InsertCredential(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionID []byte, enrollment auth.Enrollment) error {
+	for {
+		user, userModID, err := GetUser(ctx, etcd, userID)
+		if err != nil {
+			return err
+		}
+		if user == nil {
+			return fmt.Errorf("user %d not found", userID)
+		}
+		if user.Creds == nil {
+			user.Creds = make(map[string]CredInfo)
+		}
+		user.Creds[enrollment.ID] = CredInfo{
+			Name:              enrollment.ID,
+			CreatedAt:         time.Now(),
+			CreatingSessionID: sessionID,
+		}
+		ub, err := cbor.Marshal(user)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		cred := Enrollment{
+			UserID:     userID,
+			Enrollment: enrollment,
+		}
+		cb, err := cbor.Marshal(cred)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := etcd.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", userModID)).
+			Then(
+				etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
+				etcdc.OpPut(fmt.Sprintf("/e/%s", enrollment.ID), string(cb)),
+			).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
 	}
 	return nil
 }

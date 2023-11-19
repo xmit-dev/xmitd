@@ -1,7 +1,9 @@
+import { encoder } from "./app.tsx";
+
 const userName = "anonymous";
 const userID = new TextEncoder().encode(userName);
 
-export async function enroll(sendUpdate: (key: string, value: any) => void) {
+export async function enroll() {
   const creds = (await navigator.credentials.create({
     publicKey: {
       challenge: new Uint8Array(),
@@ -30,16 +32,21 @@ export async function enroll(sendUpdate: (key: string, value: any) => void) {
   const id = creds.id;
   const response = creds.response as AuthenticatorAttestationResponse;
   const attestationObject = response.attestationObject;
-  sendUpdate(
-    "enroll",
-    new Map<number, any>([
-      [1, id],
-      [2, attestationObject],
-    ]),
-  );
+  const resp = await fetch("/api/web/authn/enroll", {
+    method: "POST",
+    body: encoder.encode(
+      new Map<number, any>([
+        [1, id],
+        [2, attestationObject],
+      ]),
+    ),
+  });
+  if (resp.status != 200) {
+    throw new Error(`Could not enroll: ${resp.statusText}`);
+  }
 }
 
-export async function signin(sendUpdate: (key: string, value: any) => void) {
+export async function signin() {
   const challengeResp = await fetch("/api/web/authn/challenge");
   if (challengeResp.status != 200) {
     window.alert(`Could not get challenge: ${challengeResp.statusText}`);
@@ -61,13 +68,25 @@ export async function signin(sendUpdate: (key: string, value: any) => void) {
   const clientDataJSON = response.clientDataJSON;
   const authenticatorData = response.authenticatorData;
   const signature = response.signature;
-  sendUpdate(
-    "signin",
-    new Map<number, any>([
-      [1, id],
-      [2, clientDataJSON],
-      [3, authenticatorData],
-      [4, signature],
-    ]),
-  );
+  const resp = await fetch("/api/web/authn/signin", {
+    method: "POST",
+    body: encoder.encode(
+      new Map<number, any>([
+        [1, id],
+        [2, clientDataJSON],
+        [3, authenticatorData],
+        [4, signature],
+      ]),
+    ),
+  });
+  if (resp.status != 200) {
+    throw new Error(`Could not sign in: ${resp.statusText}`);
+  }
+}
+
+export async function signout() {
+  const resp = await fetch("/api/web/authn/signout");
+  if (resp.status != 200) {
+    throw new Error(`Could not sign out: ${resp.statusText}`);
+  }
 }

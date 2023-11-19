@@ -1,12 +1,13 @@
 import { Link } from "preact-router/match";
 import { State } from "./app.tsx";
+import { signout } from "./webauthn.tsx";
 
 export function Header({
   state,
-  sendUpdate,
+  disconnect,
 }: {
   state: State;
-  sendUpdate: (key: string, value: any) => void;
+  disconnect: () => void;
 }) {
   const session = state.kv.get("session");
   let loggedIn = false;
@@ -25,9 +26,7 @@ export function Header({
           <Link activeClassName="header-active" href="/docs">
             📚 docs
           </Link>
-          <Link onClick={() => sendUpdate("logout", undefined)}>
-            🔓 log out
-          </Link>
+          <Link onClick={() => signout().then(disconnect)}>🔓 sign out</Link>
         </div>
       </div>
     );
@@ -36,11 +35,11 @@ export function Header({
     <div class="header">
       <h1>🛰 xmit — launch fast</h1>
       <div>
-        <Link activeClassName="header-active" href="/">
-          🚪 log in
-        </Link>
         <Link activeClassName="header-active" href="/docs">
           📚 docs
+        </Link>
+        <Link activeClassName="header-active" href="/">
+          🚪 enter
         </Link>
       </div>
     </div>

@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/xmit-co/xmit.co/auth"
+	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
+	"io"
 	"log"
 	"net/http"
 	"nhooyr.io/websocket"
@@ -20,15 +24,17 @@ type sessionState struct {
 	transferred map[string][]byte
 }
 
-type session struct {
-	ps        *redis.PubSub
+type connection struct {
 	sessionID []byte
+	ps        *redis.PubSub
 	state     sessionState
 }
 
-func createSession(id []byte) *session {
-	return &session{
+func (s server) createConnection(ctx context.Context, id []byte) *connection {
+	ps := s.redis.Subscribe(ctx)
+	return &connection{
 		sessionID: id,
+		ps:        ps,
 		state: sessionState{
 			subs:        make(map[string]struct{}),
 			psubs:       make(map[string]struct{}),
@@ -47,10 +53,25 @@ type WSError struct {
 	Message string `cbor:"1,keyasint"`
 }
 
-func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
+	var sessionID []byte
+	if sessionCookie, err := r.Cookie("s"); err == nil {
+		sessionID, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
+		if err != nil {
+			log.Printf("Could not decode session: %v", err)
+		}
+	}
 	switch r.URL.Path {
 	case "/api/web/authn/challenge":
 		s.serveWebAPIAuthnChallenge(w, r, sessionID)
+	case "/api/web/authn/enroll":
+		s.serveWebAPIEnrollment(w, r, sessionID)
+	case "/api/web/authn/signin":
+		// FIXME
+		http.NotFound(w, r)
+	case "/api/web/authn/signout":
+		// FIXME
+		http.NotFound(w, r)
 	case "/api/web/socket":
 		s.serveWS(w, r, sessionID)
 	default:
@@ -89,9 +110,9 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 		_ = c.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
-	session := createSession(sessionID)
+	connection := s.createConnection(ctx, sessionID)
 	startedCh := make(chan struct{})
-	go s.synchronizeSession(ctx, c, session, startedCh)
+	go s.synchronizeConnection(ctx, c, connection, startedCh)
 	<-startedCh
 
 	for {
@@ -122,16 +143,101 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 			}
 		}
 		if m.Updates != nil {
-			// TODO
+			s.HandleUpdates(ctx, c, connection, m.Updates)
 		}
 	}
 }
 
-func (s server) synchronizeSession(ctx context.Context, c *websocket.Conn, session *session, startedCh chan<- struct{}) {
+func (s server) serveWebAPIEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+	bytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	var e auth.Enrollment
+	if err := cbor.Unmarshal(bytes, &e); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if session == nil {
+		userID, err := etcd.IncAndGet(r.Context(), s.etcd, "/C/u")
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if err := model.CreateUser(r.Context(), s.etcd, &model.User{
+			ID: userID,
+		}); err != nil {
+			internalError(w, err)
+		}
+		sessionID = make([]byte, 32)
+		if _, err := io.ReadFull(rand.Reader, sessionID[:]); err != nil {
+			internalError(w, err)
+			return
+		}
+		session = &model.Session{
+			UserID: userID,
+		}
+		if err := model.UpsertSession(r.Context(), s.etcd, sessionID, session); err != nil {
+			internalError(w, err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     "s",
+			Value:    base64.RawURLEncoding.EncodeToString(sessionID),
+			Domain:   shared.OurDomain,
+			Path:     "/",
+			Secure:   true,
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
+	if err := model.InsertCredential(r.Context(), s.etcd, session.UserID, sessionID, e); err != nil {
+		internalError(w, err)
+		return
+	}
+}
+
+func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, connection *connection, startedCh chan<- struct{}) {
 	// FIXME
-	// Traverse session->user->teams->{users,sites->{uploads,launches}}, (un)subscribing as needed
+	// Traverse connection->user->teams->{users,sites->{uploads,launches}}, (un)subscribing as needed
 	// Watch: redis SUB("/u/1") PSUB("/u/1/*")
+	// For now:
+	// expose the session as 'session' key
+	sessionKey := fmt.Sprintf("/s/%s", base64.RawURLEncoding.EncodeToString(connection.sessionID))
+	err := connection.ps.Subscribe(ctx, sessionKey)
+	if err != nil {
+		log.Printf("Error subscribing to session: %v", err)
+		_ = c.Close(websocket.StatusInternalError, err.Error())
+	}
+	_, sessionBytes, err := model.GetSession(ctx, s.etcd, connection.sessionID)
+	if err != nil {
+		log.Printf("Error getting session: %v", err)
+		_ = c.Close(websocket.StatusInternalError, err.Error())
+	}
+
+	if err := send(ctx, c, &WSMessage{
+		Loaded: true,
+		Updates: map[string]*[]byte{
+			"session": sessionBytes,
+		},
+	}); err != nil {
+		log.Printf("Error sending initial state: %v", err)
+		_ = c.Close(websocket.StatusInternalError, err.Error())
+	}
 	startedCh <- struct{}{}
+	for msg := range connection.ps.Channel() {
+		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, msg.Payload)
+	}
 }
 
 func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request, sessionID []byte) {
@@ -149,5 +255,16 @@ func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request
 	}
 	if _, err := w.Write(rnd[:]); err != nil {
 		log.Printf("Error writing challenge: %v", err)
+	}
+}
+
+func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *connection, updates map[string]*[]byte) {
+	sessionID := base64.RawURLEncoding.EncodeToString(session.sessionID)
+	for k, v := range updates {
+		if v == nil {
+			log.Printf("%s DELETE %s", sessionID, k)
+		} else {
+			log.Printf("%s UPDATE %s = %v", sessionID, k, hex.EncodeToString(*v))
+		}
 	}
 }

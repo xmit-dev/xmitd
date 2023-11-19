@@ -1,5 +1,5 @@
 import "./app.css";
-import Router, { getCurrentUrl } from "preact-router";
+import Router from "preact-router";
 import { Decoder, Encoder } from "cbor-x";
 import { signal } from "@preact/signals";
 import Sockette from "sockette";
@@ -11,14 +11,15 @@ const CBOROptions = {
   useRecords: false,
   mapsAsObjects: false,
 };
-const encoder = new Encoder(CBOROptions);
+export const encoder = new Encoder(CBOROptions);
 
-const decoder = new Decoder(CBOROptions);
+export const decoder = new Decoder(CBOROptions);
 
 export interface State {
   ready: boolean;
   kv: Map<string, any>;
   errors: string[];
+  sock?: Sockette;
 }
 
 const connected = signal(false);
@@ -52,37 +53,58 @@ function ingestMessage(state: State, msg: Map<number, any>): State {
   return { ready, kv, errors };
 }
 
-const socket = new Sockette(`wss://${window.location.host}/api/web/socket`, {
-  onreconnect: () => {
-    connected.value = false;
-  },
-  onerror: (e) => console.log(e),
-  onmessage: async (e) => {
-    const msg = decoder.decode(new Uint8Array(await e.data.arrayBuffer()));
-    state.value = ingestMessage(state.value, msg);
-  },
-});
+function connect() {
+  const previous = state.value.sock;
+  if (previous !== undefined) {
+    previous.close();
+  }
+  const sock = new Sockette(`wss://${window.location.host}/api/web/socket`, {
+    onreconnect: () => {
+      connected.value = false;
+    },
+    onerror: (e) => console.log(e),
+    onmessage: async (e) => {
+      const msg = decoder.decode(new Uint8Array(await e.data.arrayBuffer()));
+      state.value = ingestMessage(state.value, msg);
+    },
+  });
+  state.value = { ...state.value, sock };
+}
+
+connect();
+
+function disconnect() {
+  const sock = state.value.sock;
+  if (sock === undefined) {
+    return;
+  }
+  sock.close();
+}
 
 function sendUpdate(key: string, value: any) {
   const vbytes = value === undefined ? undefined : encoder.encode(value);
   const updates = new Map([[key, vbytes]]);
   const msg = new Map([[2, updates]]);
   const payload = encoder.encode(msg);
-  socket.send(payload);
+  const sock = state.value.sock;
+  if (sock === undefined) {
+    console.log("socket not ready");
+    return;
+  }
+  sock.send(payload);
 }
 
 export function App() {
-  if (!connected) {
-    return <em>Loading…</em>;
-  }
-
-  console.log(getCurrentUrl());
-
   return (
     <Router>
-      <Home state={state.value} sendUpdate={sendUpdate} path="/" />
-      <Admin state={state.value} sendUpdate={sendUpdate} path="/admin" />
-      <Docs state={state.value} sendUpdate={sendUpdate} path="/docs" />
+      <Home state={state.value} connect={connect} path="/" />
+      <Admin
+        state={state.value}
+        sendUpdate={sendUpdate}
+        disconnect={disconnect}
+        path="/admin"
+      />
+      <Docs state={state.value} disconnect={disconnect} path="/docs" />
     </Router>
   );
 }

@@ -56,14 +56,6 @@ div.home {
   justify-content: center;
 }
 
-div.home {
-  text-align: center;
-}
-
-div.home button {
-  padding: 0.5em;
-}
-
 h2 {
   font-size: 150%;
 }
