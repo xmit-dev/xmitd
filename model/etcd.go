@@ -421,6 +421,14 @@ func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, se
 	return nil
 }
 
+func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte) error {
+	_, err := etcd.Delete(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID)))
+	if err != nil {
+		return fmt.Errorf("etcd delete failed: %v", err)
+	}
+	return nil
+}
+
 func InsertCredential(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionID []byte, enrollment auth.Enrollment) error {
 	for {
 		user, userModID, err := GetUser(ctx, etcd, userID)

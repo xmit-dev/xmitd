@@ -63,17 +63,20 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/web/authn/challenge":
-		s.serveWebAPIAuthnChallenge(w, r, sessionID)
+		s.serveWebAuthnChallenge(w, r, sessionID)
+		break
 	case "/api/web/authn/enroll":
-		s.serveWebAPIEnrollment(w, r, sessionID)
+		s.serveAPIEnrollment(w, r, sessionID)
+		break
 	case "/api/web/authn/signin":
 		// FIXME
 		http.NotFound(w, r)
 	case "/api/web/authn/signout":
-		// FIXME
-		http.NotFound(w, r)
+		s.serveSignout(w, r, sessionID)
+		break
 	case "/api/web/socket":
 		s.serveWS(w, r, sessionID)
+		break
 	default:
 		http.NotFound(w, r)
 	}
@@ -148,7 +151,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 	}
 }
 
-func (s server) serveWebAPIEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveAPIEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
 	bytes, err := io.ReadAll(r.Body)
 	if err != nil {
 		internalError(w, err)
@@ -240,7 +243,18 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	}
 }
 
-func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *connection, updates map[string]*[]byte) {
+	sessionID := base64.RawURLEncoding.EncodeToString(session.sessionID)
+	for k, v := range updates {
+		if v == nil {
+			log.Printf("%s DELETE %s", sessionID, k)
+		} else {
+			log.Printf("%s UPDATE %s = %v", sessionID, k, hex.EncodeToString(*v))
+		}
+	}
+}
+
+func (s server) serveWebAuthnChallenge(w http.ResponseWriter, r *http.Request, sessionID []byte) {
 	var rnd [32]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		internalError(w, err)
@@ -258,13 +272,21 @@ func (s server) serveWebAPIAuthnChallenge(w http.ResponseWriter, r *http.Request
 	}
 }
 
-func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *connection, updates map[string]*[]byte) {
-	sessionID := base64.RawURLEncoding.EncodeToString(session.sessionID)
-	for k, v := range updates {
-		if v == nil {
-			log.Printf("%s DELETE %s", sessionID, k)
-		} else {
-			log.Printf("%s UPDATE %s = %v", sessionID, k, hex.EncodeToString(*v))
-		}
+func (s server) serveSignout(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+	if len(sessionID) == 0 {
+		return
 	}
+	if err := model.DeleteSession(r.Context(), s.etcd, sessionID); err != nil {
+		internalError(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "s",
+		Domain:   shared.OurDomain,
+		Path:     "/",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
 }
