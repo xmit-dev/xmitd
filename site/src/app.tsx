@@ -22,7 +22,6 @@ export interface State {
   sock?: Sockette;
 }
 
-const connected = signal(false);
 const state = signal<State>({
   ready: false,
   kv: new Map(),
@@ -60,7 +59,7 @@ function connect() {
   }
   const sock = new Sockette(`wss://${window.location.host}/api/web/socket`, {
     onreconnect: () => {
-      connected.value = false;
+      state.value = { ...state.value, ready: false, kv: new Map() };
     },
     onerror: (e) => console.log(e),
     onmessage: async (e) => {
@@ -68,7 +67,7 @@ function connect() {
       state.value = ingestMessage(state.value, msg);
     },
   });
-  state.value = { ...state.value, sock };
+  state.value = { ...state.value, ready: false, kv: new Map(), sock };
 }
 
 connect();
