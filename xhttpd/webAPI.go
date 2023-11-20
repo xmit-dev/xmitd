@@ -63,7 +63,7 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/web/authn/challenge":
-		s.serveWebAuthnChallenge(w, r, sessionID)
+		s.serveWebAuthnChallenge(w, r)
 	case "/api/web/authn/enroll":
 		s.serveEnrollment(w, r, sessionID)
 	case "/api/web/authn/signin":
@@ -152,7 +152,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	var e auth.Enrollment
+	var e model.Enrollment
 	if err := cbor.Unmarshal(bytes, &e); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -195,24 +195,25 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 			SameSite: http.SameSiteStrictMode,
 		})
 	}
-	if err := model.InsertCredential(r.Context(), s.etcd, session.UserID, sessionID, e); err != nil {
+	if err := model.InsertEnrollment(r.Context(), s.etcd, session.UserID, sessionID, e); err != nil {
 		internalError(w, err)
 		return
 	}
+	w.WriteHeader(http.StatusOK)
 }
 
-func (s server) serveSignin(w http.ResponseWriter, r *http.Request, id []byte) {
+func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []byte) {
 	bytes, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	var signin auth.Signin
-	if err = cbor.Unmarshal(bytes, &s); err != nil {
+	var signIn model.Signin
+	if err = cbor.Unmarshal(bytes, &signIn); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, _, err := model.GetSession(r.Context(), s.etcd, id)
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -221,7 +222,33 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, id []byte) {
 		http.Error(w, "already signed in", http.StatusBadRequest)
 		return
 	}
-	log.Printf("Received sign in %v", signin)
+	userID, err := auth.VerifySignIn(r.Context(), s.etcd, signIn)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	sessionID = make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, sessionID[:]); err != nil {
+		internalError(w, err)
+		return
+	}
+	session = &model.Session{
+		UserID: userID,
+	}
+	if err := model.UpsertSession(r.Context(), s.etcd, sessionID, session); err != nil {
+		internalError(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "s",
+		Value:    base64.RawURLEncoding.EncodeToString(sessionID),
+		Domain:   shared.OurDomain,
+		Path:     "/",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, connection *connection, startedCh chan<- struct{}) {
@@ -268,7 +295,7 @@ func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *con
 	}
 }
 
-func (s server) serveWebAuthnChallenge(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveWebAuthnChallenge(w http.ResponseWriter, r *http.Request) {
 	var rnd [32]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		internalError(w, err)
@@ -276,8 +303,7 @@ func (s server) serveWebAuthnChallenge(w http.ResponseWriter, r *http.Request, s
 	}
 	payload := base64.RawURLEncoding.EncodeToString(rnd[:])
 	if err := model.CreateChallenge(r.Context(), s.etcd, payload, &model.Challenge{
-		SessionID: sessionID,
-		Payload:   payload,
+		Payload: payload,
 	}); err != nil {
 		internalError(w, err)
 	}

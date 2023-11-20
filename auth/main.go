@@ -1,33 +1,21 @@
 package auth
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/fxamacker/webauthn"
+	"github.com/xmit-co/xmit.co/model"
+	"github.com/xmit-co/xmit.co/shared"
+	etcdc "go.etcd.io/etcd/client/v3"
 )
 
-type Enrollment struct {
-	ID                string `cbor:"1,keyasint"`
-	AttestationObject []byte `cbor:"2,keyasint"`
-}
-
-type AttestationObject struct {
-	AuthnData []byte          `cbor:"authData"`
-	Fmt       string          `cbor:"fmt"`
-	AttStmt   cbor.RawMessage `cbor:"attStmt"`
-}
-
-type Signin struct {
-	ID                string `cbor:"1,keyasint"`
-	ClientJSONData    []byte `cbor:"2,keyasint"`
-	AuthenticatorData []byte `cbor:"3,keyasint"`
-	Signature         []byte `cbor:"4,keyasint"`
-}
-
-func ExtractCredsFromEnrollment(e *Enrollment) (string, *webauthn.Credential, error) {
-	ao := AttestationObject{}
+func ExtractCredsFromEnrollment(e *model.Enrollment) (string, *webauthn.Credential, error) {
+	ao := model.AttestationObject{}
 	if err := cbor.Unmarshal(e.AttestationObject, &ao); err != nil {
 		return "", nil, fmt.Errorf("could not unmarshal attestation object: %v", err)
 	}
@@ -45,4 +33,63 @@ func ExtractCredsFromEnrollment(e *Enrollment) (string, *webauthn.Credential, er
 		return "", nil, fmt.Errorf("could not parse credential: %v", err)
 	}
 	return e.ID, cred, nil
+}
+
+func VerifySignIn(ctx context.Context, etcd *etcdc.Client, in model.Signin) (uint64, error) {
+	authEnrollment, err := model.GetAuthenticatedEnrollment(ctx, etcd, in.ID)
+	if err != nil {
+		return 0, err
+	}
+	if authEnrollment == nil {
+		return 0, errors.New("authenticated enrollment not found")
+	}
+	id, creds, err := ExtractCredsFromEnrollment(&authEnrollment.Enrollment)
+	if err != nil {
+		return 0, err
+	}
+	if id != in.ID {
+		return 0, errors.New("invalid enrollment")
+	}
+	if err = verifyForChallengeAndOrigin(ctx, etcd, in.ClientJSONData); err != nil {
+		return 0, err
+	}
+
+	cdHash := sha256.Sum256(in.ClientJSONData)
+	message := make([]byte, len(in.AuthenticatorData)+len(cdHash))
+	copy(message, in.AuthenticatorData)
+	copy(message[len(in.AuthenticatorData):], cdHash[:])
+	if err := creds.Verify(message, in.Signature); err != nil {
+		return 0, fmt.Errorf("could not verify credential: %v", err)
+	}
+	return authEnrollment.UserID, nil
+}
+
+type ClientJSONData struct {
+	Type      string `json:"type"`
+	Challenge string `json:"challenge"`
+	Origin    string `json:"origin"`
+}
+
+func verifyForChallengeAndOrigin(ctx context.Context, etcd *etcdc.Client, bytes []byte) error {
+	var clientJSONData ClientJSONData
+	if err := json.Unmarshal(bytes, &clientJSONData); err != nil {
+		return fmt.Errorf("could not unmarshal client JSON data: %v", err)
+	}
+	if clientJSONData.Type != "webauthn.get" {
+		return errors.New("invalid type")
+	}
+	if clientJSONData.Origin != "https://"+shared.OurDomain {
+		return errors.New("invalid origin")
+	}
+	challenge, err := model.GetAndDeleteChallenge(ctx, etcd, clientJSONData.Challenge)
+	if err != nil {
+		return fmt.Errorf("could not get challenge: %v", err)
+	}
+	if challenge == nil {
+		return errors.New("challenge not found")
+	}
+	if challenge.Payload != clientJSONData.Challenge {
+		return errors.New("invalid challenge")
+	}
+	return nil
 }

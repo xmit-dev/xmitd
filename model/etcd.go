@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
-	"github.com/xmit-co/xmit.co/auth"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -18,6 +17,24 @@ const (
 )
 
 // ACME challenge is stored at /A/key -> token
+
+type Enrollment struct {
+	ID                string `cbor:"1,keyasint"`
+	AttestationObject []byte `cbor:"2,keyasint"`
+}
+
+type AttestationObject struct {
+	AuthnData []byte          `cbor:"authData"`
+	Fmt       string          `cbor:"fmt"`
+	AttStmt   cbor.RawMessage `cbor:"attStmt"`
+}
+
+type Signin struct {
+	ID                string `cbor:"1,keyasint"`
+	ClientJSONData    []byte `cbor:"2,keyasint"`
+	AuthenticatorData []byte `cbor:"3,keyasint"`
+	Signature         []byte `cbor:"4,keyasint"`
+}
 
 // Domain is stored at /d/{Name}
 type Domain struct {
@@ -102,16 +119,49 @@ type APIKeyLookup struct {
 	Owner uint64     `cbor:"2,keyasint,omitempty"`
 }
 
-// Enrollment is stored at /e/{id}
-type Enrollment struct {
-	UserID     uint64          `cbor:"1,keyasint,omitempty"`
-	Enrollment auth.Enrollment `cbor:"2,keyasint,omitempty"`
+// AuthenticatedEnrollment is stored at /e/{id}
+type AuthenticatedEnrollment struct {
+	UserID     uint64     `cbor:"1,keyasint,omitempty"`
+	Enrollment Enrollment `cbor:"2,keyasint,omitempty"`
 }
 
 // Challenge for webauthn is stored at /h/{payload}
 type Challenge struct {
-	SessionID []byte `cbor:"1,keyasint,omitempty"`
-	Payload   string `cbor:"2,keyasint,omitempty"`
+	Payload string `cbor:"1,keyasint,omitempty"`
+}
+
+func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge string) (*Challenge, error) {
+	k := fmt.Sprintf("/h/%s", challenge)
+	kvs, err := etcd.Get(ctx, k)
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	if _, err = etcd.Delete(ctx, k); err != nil {
+		return nil, fmt.Errorf("etcd delete failed: %v", err)
+	}
+	var c Challenge
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &c); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &c, nil
+}
+
+func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id string) (*AuthenticatedEnrollment, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/e/%s", id))
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	var e AuthenticatedEnrollment
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &e); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &e, nil
 }
 
 func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, *[]byte, error) {
@@ -429,7 +479,7 @@ func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte) er
 	return nil
 }
 
-func InsertCredential(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionID []byte, enrollment auth.Enrollment) error {
+func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionID []byte, enrollment Enrollment) error {
 	for {
 		user, userModID, err := GetUser(ctx, etcd, userID)
 		if err != nil {
@@ -450,7 +500,7 @@ func InsertCredential(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		cred := Enrollment{
+		cred := AuthenticatedEnrollment{
 			UserID:     userID,
 			Enrollment: enrollment,
 		}
