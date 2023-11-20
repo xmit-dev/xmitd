@@ -64,19 +64,14 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/web/authn/challenge":
 		s.serveWebAuthnChallenge(w, r, sessionID)
-		break
 	case "/api/web/authn/enroll":
-		s.serveAPIEnrollment(w, r, sessionID)
-		break
+		s.serveEnrollment(w, r, sessionID)
 	case "/api/web/authn/signin":
-		// FIXME
-		http.NotFound(w, r)
+		s.serveSignin(w, r, sessionID)
 	case "/api/web/authn/signout":
 		s.serveSignout(w, r, sessionID)
-		break
 	case "/api/web/socket":
 		s.serveWS(w, r, sessionID)
-		break
 	default:
 		http.NotFound(w, r)
 	}
@@ -151,18 +146,14 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 	}
 }
 
-func (s server) serveAPIEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
 	bytes, err := io.ReadAll(r.Body)
 	if err != nil {
-		internalError(w, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	var e auth.Enrollment
 	if err := cbor.Unmarshal(bytes, &e); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -208,6 +199,29 @@ func (s server) serveAPIEnrollment(w http.ResponseWriter, r *http.Request, sessi
 		internalError(w, err)
 		return
 	}
+}
+
+func (s server) serveSignin(w http.ResponseWriter, r *http.Request, id []byte) {
+	bytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var signin auth.Signin
+	if err = cbor.Unmarshal(bytes, &s); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	session, _, err := model.GetSession(r.Context(), s.etcd, id)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if session != nil {
+		http.Error(w, "already signed in", http.StatusBadRequest)
+		return
+	}
+	log.Printf("Received sign in %v", signin)
 }
 
 func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, connection *connection, startedCh chan<- struct{}) {

@@ -19,6 +19,13 @@ type AttestationObject struct {
 	AttStmt   cbor.RawMessage `cbor:"attStmt"`
 }
 
+type Signin struct {
+	ID                string `cbor:"1,keyasint"`
+	ClientJSONData    []byte `cbor:"2,keyasint"`
+	AuthenticatorData []byte `cbor:"3,keyasint"`
+	Signature         []byte `cbor:"4,keyasint"`
+}
+
 func ExtractCredsFromEnrollment(e *Enrollment) (string, *webauthn.Credential, error) {
 	ao := AttestationObject{}
 	if err := cbor.Unmarshal(e.AttestationObject, &ao); err != nil {
