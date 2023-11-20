@@ -188,7 +188,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 		http.SetCookie(w, &http.Cookie{
 			Name:     "s",
 			Value:    base64.RawURLEncoding.EncodeToString(sessionID),
-			Domain:   shared.OurDomain,
+			Domain:   r.Host,
 			Path:     "/",
 			Secure:   true,
 			HttpOnly: true,
@@ -242,7 +242,7 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 	http.SetCookie(w, &http.Cookie{
 		Name:     "s",
 		Value:    base64.RawURLEncoding.EncodeToString(sessionID),
-		Domain:   shared.OurDomain,
+		Domain:   r.Host,
 		Path:     "/",
 		Secure:   true,
 		HttpOnly: true,
@@ -322,7 +322,7 @@ func (s server) serveSignout(w http.ResponseWriter, r *http.Request, sessionID [
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "s",
-		Domain:   shared.OurDomain,
+		Domain:   r.Host,
 		Path:     "/",
 		Secure:   true,
 		HttpOnly: true,

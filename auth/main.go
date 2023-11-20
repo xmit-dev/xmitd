@@ -78,7 +78,7 @@ func verifyForChallengeAndOrigin(ctx context.Context, etcd *etcdc.Client, bytes 
 	if clientJSONData.Type != "webauthn.get" {
 		return errors.New("invalid type")
 	}
-	if clientJSONData.Origin != "https://"+shared.OurDomain {
+	if clientJSONData.Origin != "https://"+shared.OurDomain && clientJSONData.Origin != "https://localhost:5173" {
 		return errors.New("invalid origin")
 	}
 	challenge, err := model.GetAndDeleteChallenge(ctx, etcd, clientJSONData.Challenge)
