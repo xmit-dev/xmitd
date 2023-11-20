@@ -77,8 +77,12 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	path := strings.Split(r.URL.Path, "/")
-	hash, name := findAssetInNodes(nodes, path)
+	var hash *protocol.Hash
+	var name string
+	p := strings.Trim(r.URL.Path, "/")
+	if p != "xmit.toml" {
+		hash, name = findAssetInNodes(nodes, strings.Split(p, "/"))
+	}
 	if hash == nil && cfg.Fallback != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"))
 	}
