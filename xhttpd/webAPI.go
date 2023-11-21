@@ -302,6 +302,7 @@ func (s server) HandleUpdates(ctx context.Context, conn *websocket.Conn, session
 			case nil:
 				// create a team
 				_ = sendWSError(ctx, conn, "team creation not implemented")
+				continue
 			default:
 				// join a team
 				var inviteCode string
@@ -310,10 +311,23 @@ func (s server) HandleUpdates(ctx context.Context, conn *websocket.Conn, session
 				} else {
 					_ = sendWSError(ctx, conn, fmt.Sprintf("could not find invite code %s", inviteCode))
 				}
+				continue
 			}
 		default:
-			_ = sendWSError(ctx, conn, fmt.Sprintf("unknown key %v", u.Key))
+			if parts, ok := u.Key.([]interface{}); ok {
+				if len(parts) > 1 {
+					switch parts[0] {
+					case "u":
+						// user
+						if uid, ok := parts[1].(uint64); ok {
+							_ = sendWSError(ctx, conn, fmt.Sprintf("would mutate user %d (%v)", uid, parts))
+							continue
+						}
+					}
+				}
+			}
 		}
+		_ = sendWSError(ctx, conn, fmt.Sprintf("unknown key %v", u.Key))
 	}
 }
 
