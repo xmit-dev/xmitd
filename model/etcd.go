@@ -166,22 +166,22 @@ func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id stri
 	return &e, nil
 }
 
-func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, *[]byte, error) {
+func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, error) {
 	if len(id) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(id)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("etcd read failed: %v", err)
+		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	var s Session
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &s); err != nil {
-		return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
-	return &s, &kvs.Kvs[0].Value, nil
+	return &s, nil
 }
 
 func GetUser(ctx context.Context, etcd *etcdc.Client, userID uint64) (*User, int64, error) {

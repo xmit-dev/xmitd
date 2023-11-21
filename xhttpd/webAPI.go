@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
@@ -46,7 +45,7 @@ func (s server) createConnection(ctx context.Context, id []byte) *connection {
 type Update struct {
 	_     struct{}    `cbor:",toarray"`
 	Key   interface{} `cbor:"1,keyasint,omitempty"`
-	Value *[]byte     `cbor:"2,keyasint,omitempty"`
+	Value interface{} `cbor:"2,keyasint,omitempty"`
 }
 
 type WSMessage struct {
@@ -163,7 +162,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	session, err := model.GetSession(r.Context(), s.etcd, sessionID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -219,7 +218,7 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	session, err := model.GetSession(r.Context(), s.etcd, sessionID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -269,7 +268,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		log.Printf("Error subscribing to session: %v", err)
 		_ = c.Close(websocket.StatusInternalError, err.Error())
 	}
-	_, sessionBytes, err := model.GetSession(ctx, s.etcd, connection.sessionID)
+	session, err := model.GetSession(ctx, s.etcd, connection.sessionID)
 	if err != nil {
 		log.Printf("Error getting session: %v", err)
 		_ = c.Close(websocket.StatusInternalError, err.Error())
@@ -278,7 +277,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	if err := send(ctx, c, &WSMessage{
 		Loaded: true,
 		Updates: []Update{
-			{Key: "s", Value: sessionBytes},
+			{Key: "s", Value: session},
 		},
 	}); err != nil {
 		log.Printf("Error sending initial state: %v", err)
@@ -296,7 +295,7 @@ func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *con
 		if u.Value == nil {
 			log.Printf("%s DELETE %v", sessionID, u.Key)
 		} else {
-			log.Printf("%s UPDATE %v = %v", sessionID, u.Key, hex.EncodeToString(*u.Value))
+			log.Printf("%s UPDATE %v = %v", sessionID, u.Key, u.Value)
 		}
 	}
 }
