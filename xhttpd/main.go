@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
@@ -139,6 +141,11 @@ func main() {
 		log.Fatalf("Could not listen for HTTPS: %v", err)
 	}
 
+	udpListener, err := net.ListenPacket("udp", ":"+strconv.Itoa(*httpsPort))
+	if err != nil {
+		log.Fatalf("Could not listen for QUIC: %v", err)
+	}
+
 	defer func() {
 		err := httpsListener.Close()
 		if err != nil {
@@ -151,6 +158,10 @@ func main() {
 	}
 
 	httpsServer := &http.Server{
+		Handler: srv,
+	}
+
+	http3Server := &http3.Server{
 		Handler: srv,
 	}
 
@@ -189,24 +200,12 @@ func main() {
 	}()
 
 	ipv4, err := myIP(4)
-	if err == nil {
-		_, err := e.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID))
-		if err != nil {
-			log.Fatalf("Failed to register IPv4 (%s)", err)
-		}
-		log.Printf("Registered IPv4: %s", ipv4)
-	} else {
+	if err != nil {
 		log.Printf("Could not determine IPv4: %v", err)
 		sig <- syscall.SIGTERM
 	}
 	ipv6, err := myIP(6)
-	if err == nil {
-		_, err := e.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID))
-		if err != nil {
-			log.Fatalf("Failed to register IPv6 (%s)", err)
-		}
-		log.Printf("Registered IPv6: %s", ipv6)
-	} else {
+	if err != nil {
 		log.Printf("Could not determine IPv6: %v", err)
 		sig <- syscall.SIGTERM
 	}
@@ -235,17 +234,37 @@ func main() {
 			return &pair, nil
 		},
 		NextProtos: []string{
+			"h3",
 			"h2",
 			"http/1.1",
 		},
 	}
 
 	tlsListener := tls.NewListener(httpsListener, c)
-
 	defer func() {
 		err := tlsListener.Close()
 		if err != nil {
 			log.Printf("Could not close TLS listener: %v", err)
+		}
+	}()
+
+	quicListener, err := quic.Listen(udpListener, c, &quic.Config{})
+	if err != nil {
+		log.Fatalf("Could not listen for QUIC: %v", err)
+	}
+
+	go func() {
+		for {
+			ln, err := quicListener.Accept(ctx)
+			if err != nil {
+				log.Printf("Could not accept QUIC: %v", err)
+				sig <- syscall.SIGTERM
+			}
+			go func() {
+				if err := http3Server.ServeQUICConn(ln); err != nil {
+					log.Printf("Could not serve QUIC: %v", err)
+				}
+			}()
 		}
 	}()
 
@@ -262,6 +281,15 @@ func main() {
 			sig <- syscall.SIGTERM
 		}
 	}()
+
+	if _, err = e.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID)); err != nil {
+		log.Fatalf("Failed to register IPv4 (%s)", err)
+	}
+	log.Printf("Registered IPv4: %s", ipv4)
+	if _, err = e.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID)); err != nil {
+		log.Fatalf("Failed to register IPv6 (%s)", err)
+	}
+	log.Printf("Registered IPv6: %s", ipv6)
 
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	s := <-sig

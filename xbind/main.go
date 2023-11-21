@@ -56,6 +56,17 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 			Expire:  600,
 			Minttl:  600,
 		})
+	} else if r.Question[0].Qtype == dns.TypeHTTPS {
+		m.Answer = append(m.Answer, &dns.HTTPS{
+			SVCB: dns.SVCB{
+				Hdr:      dns.RR_Header{Name: name, Rrtype: dns.TypeHTTPS, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+				Priority: 1,
+				Target:   ".",
+				Value: []dns.SVCBKeyValue{
+					&dns.SVCBAlpn{Alpn: []string{"h3"}},
+				},
+			},
+		})
 	} else {
 		pool.RLock()
 		for k := range pool.Servers {
