@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
@@ -295,13 +294,25 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	}
 }
 
-func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *connection, updates []Update) {
-	sessionID := base64.RawURLEncoding.EncodeToString(session.sessionID)
+func (s server) HandleUpdates(ctx context.Context, conn *websocket.Conn, session *connection, updates []Update) {
 	for _, u := range updates {
-		if u.Value == nil {
-			log.Printf("%s DELETE %v", sessionID, u.Key)
-		} else {
-			log.Printf("%s UPDATE %v = %s", sessionID, u.Key, hex.EncodeToString(*u.Value))
+		switch u.Key {
+		case "j":
+			switch u.Value {
+			case nil:
+				// create a team
+				_ = sendWSError(ctx, conn, "team creation not implemented")
+			default:
+				// join a team
+				var inviteCode string
+				if err := cbor.Unmarshal(*u.Value, &inviteCode); err != nil {
+					_ = sendWSError(ctx, conn, "could not parse invite code")
+				} else {
+					_ = sendWSError(ctx, conn, fmt.Sprintf("could not find invite code %s", inviteCode))
+				}
+			}
+		default:
+			_ = sendWSError(ctx, conn, fmt.Sprintf("unknown key %v", u.Key))
 		}
 	}
 }
