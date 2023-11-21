@@ -44,9 +44,7 @@ func main() {
 			for _, event := range ev.Events {
 				key := string(event.Kv.Key)
 				var val model.RedisValue
-				if event.Type == etcdc.EventTypeDelete {
-					val = nil
-				} else {
+				if event.Type == etcdc.EventTypePut {
 					val = &event.Kv.Value
 				}
 				payload, err := cbor.Marshal(val)
