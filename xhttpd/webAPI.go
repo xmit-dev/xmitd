@@ -54,7 +54,7 @@ func (c connection) handleUpdate(path string, value *[]byte) {
 		if err := c.send(&WSMessage{
 			Loaded: true,
 			Updates: []Update{
-				{Key: "s", Value: value},
+				{Key: "S", Value: value},
 			},
 		}); err != nil {
 			log.Printf("Error sending initial state: %v", err)
