@@ -272,7 +272,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	if err := send(ctx, c, &WSMessage{
 		Loaded: true,
 		Updates: map[string]*[]byte{
-			"session": sessionBytes,
+			"s": sessionBytes,
 		},
 	}); err != nil {
 		log.Printf("Error sending initial state: %v", err)
