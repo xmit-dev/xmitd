@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
@@ -33,7 +35,6 @@ func main() {
 	for {
 		ch := etcd.Watch(ctx, "",
 			etcdc.WithPrefix(),
-			etcdc.WithKeysOnly(),
 			etcdc.WithRev(rev))
 		for ev := range ch {
 			if ev.Canceled {
@@ -42,7 +43,17 @@ func main() {
 			rev = ev.Header.Revision
 			for _, event := range ev.Events {
 				key := string(event.Kv.Key)
-				if res := client.Publish(ctx, key, event.Type.String()); res.Err() != nil {
+				var val model.RedisValue
+				if event.Type == etcdc.EventTypeDelete {
+					val = nil
+				} else {
+					val = &event.Kv.Value
+				}
+				payload, err := cbor.Marshal(val)
+				if err != nil {
+					log.Fatalf("Failed to marshal: %v", err)
+				}
+				if res := client.Publish(ctx, key, string(payload)); res.Err() != nil {
 					log.Fatalf("Failed to publish: %s", res.Err())
 				}
 			}

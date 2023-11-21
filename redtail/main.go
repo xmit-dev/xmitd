@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
+	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/xmit-co/xmit.co/model"
 	"log"
 )
 
@@ -27,6 +30,15 @@ func main() {
 	}()
 
 	for msg := range subscriber.Channel() {
-		log.Println(msg.Channel, msg.Payload)
+		payload := []byte(msg.Payload)
+		var v model.RedisValue
+		if err := cbor.Unmarshal(payload, &v); err != nil {
+			log.Fatalf("Could not unmarshal: %v", err)
+		}
+		if v == nil {
+			log.Println(msg.Channel, "DELETE")
+		} else {
+			log.Println(msg.Channel, hex.EncodeToString(*v))
+		}
 	}
 }
