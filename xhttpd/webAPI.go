@@ -15,6 +15,7 @@ import (
 	"log"
 	"net/http"
 	"nhooyr.io/websocket"
+	"strings"
 )
 
 type sessionState struct {
@@ -24,14 +25,20 @@ type sessionState struct {
 }
 
 type connection struct {
+	server    *server
+	ws        *websocket.Conn
+	ctx       context.Context
 	sessionID []byte
 	ps        *redis.PubSub
 	state     sessionState
 }
 
-func (s server) createConnection(ctx context.Context, id []byte) *connection {
+func (s server) createConnection(ctx context.Context, ws *websocket.Conn, id []byte) *connection {
 	ps := s.redis.Subscribe(ctx)
 	return &connection{
+		server:    &s,
+		ctx:       ctx,
+		ws:        ws,
 		sessionID: id,
 		ps:        ps,
 		state: sessionState{
@@ -39,6 +46,20 @@ func (s server) createConnection(ctx context.Context, id []byte) *connection {
 			psubs:       make(map[string]struct{}),
 			transferred: make(map[string][]byte),
 		},
+	}
+}
+
+func (c connection) handleUpdate(path string, value *[]byte) {
+	if strings.HasPrefix(path, "/S/") {
+		if err := c.send(&WSMessage{
+			Loaded: true,
+			Updates: []Update{
+				{Key: "s", Value: value},
+			},
+		}); err != nil {
+			log.Printf("Error sending initial state: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
 	}
 }
 
@@ -82,16 +103,16 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func send(ctx context.Context, c *websocket.Conn, m *WSMessage) error {
+func (c connection) send(m *WSMessage) error {
 	b, err := cbor.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("could not marshal message: %w", err)
 	}
-	return c.Write(ctx, websocket.MessageBinary, b)
+	return c.ws.Write(c.ctx, websocket.MessageBinary, b)
 }
 
-func sendWSError(ctx context.Context, c *websocket.Conn, message string) error {
-	return send(ctx, c, &WSMessage{
+func (c connection) sendWSError(message string) error {
+	return c.send(&WSMessage{
 		Errors: []WSError{{Message: message}},
 	})
 }
@@ -113,7 +134,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 		_ = c.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
-	connection := s.createConnection(ctx, sessionID)
+	connection := s.createConnection(ctx, c, sessionID)
 	startedCh := make(chan struct{})
 	go s.synchronizeConnection(ctx, c, connection, startedCh)
 	<-startedCh
@@ -128,14 +149,14 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 			return
 		}
 		if t == websocket.MessageText {
-			if err = sendWSError(ctx, c, "expected binary message"); err != nil {
+			if err = connection.sendWSError("expected binary message"); err != nil {
 				log.Printf("Error sending error: %v", err)
 				return
 			}
 		}
 		var m WSMessage
 		if err := cbor.Unmarshal(b, &m); err != nil {
-			if err = sendWSError(ctx, c, "couldn't parse message"); err != nil {
+			if err = connection.sendWSError("couldn't parse message"); err != nil {
 				log.Printf("Error sending error: %v", err)
 				return
 			}
@@ -146,7 +167,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 			}
 		}
 		if len(m.Updates) > 0 {
-			s.HandleUpdates(ctx, c, connection, m.Updates)
+			connection.handleClientUpdates(m.Updates)
 		}
 	}
 }
@@ -262,12 +283,14 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	// Watch: redis SUB("/u/1") PSUB("/u/1/*")
 	// For now:
 	// expose the session as 'session' key
-	sessionKey := fmt.Sprintf("/s/%s", base64.RawURLEncoding.EncodeToString(connection.sessionID))
+
+	sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(connection.sessionID))
 	err := connection.ps.Subscribe(ctx, sessionKey)
 	if err != nil {
 		log.Printf("Error subscribing to session: %v", err)
 		_ = c.Close(websocket.StatusInternalError, err.Error())
 	}
+
 	session, err := model.GetSession(ctx, s.etcd, connection.sessionID)
 	if err != nil {
 		log.Printf("Error getting session: %v", err)
@@ -279,37 +302,37 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		log.Printf("Error marshaling session: %v", err)
 		_ = c.Close(websocket.StatusInternalError, err.Error())
 	}
-	if err := send(ctx, c, &WSMessage{
-		Loaded: true,
-		Updates: []Update{
-			{Key: "s", Value: &sessionB},
-		},
-	}); err != nil {
-		log.Printf("Error sending initial state: %v", err)
-		_ = c.Close(websocket.StatusInternalError, err.Error())
-	}
+	connection.handleUpdate(sessionKey, &sessionB)
+
 	startedCh <- struct{}{}
 	for msg := range connection.ps.Channel() {
+		var value model.RedisValue
+		if err = cbor.Unmarshal([]byte(msg.Payload), &value); err != nil {
+			log.Printf("Error unmarshaling message: %v", err)
+			_ = c.Close(websocket.StatusInternalError, err.Error())
+		}
+		connection.handleUpdate(msg.Channel, value)
+
 		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, msg.Payload)
 	}
 }
 
-func (s server) HandleUpdates(ctx context.Context, conn *websocket.Conn, session *connection, updates []Update) {
+func (c connection) handleClientUpdates(updates []Update) {
 	for _, u := range updates {
 		switch u.Key {
 		case "j":
 			switch u.Value {
 			case nil:
 				// create a team
-				_ = sendWSError(ctx, conn, "team creation not implemented")
+				_ = c.sendWSError("team creation not implemented")
 				continue
 			default:
 				// join a team
 				var inviteCode string
 				if err := cbor.Unmarshal(*u.Value, &inviteCode); err != nil {
-					_ = sendWSError(ctx, conn, "could not parse invite code")
+					_ = c.sendWSError("could not parse invite code")
 				} else {
-					_ = sendWSError(ctx, conn, fmt.Sprintf("could not find invite code %s", inviteCode))
+					_ = c.sendWSError(fmt.Sprintf("could not find invite code %s", inviteCode))
 				}
 				continue
 			}
@@ -320,14 +343,14 @@ func (s server) HandleUpdates(ctx context.Context, conn *websocket.Conn, session
 					case "u":
 						// user
 						if uid, ok := parts[1].(uint64); ok {
-							_ = sendWSError(ctx, conn, fmt.Sprintf("would mutate user %d (%v)", uid, parts))
+							_ = c.sendWSError(fmt.Sprintf("would mutate user %d (%v)", uid, parts))
 							continue
 						}
 					}
 				}
 			}
 		}
-		_ = sendWSError(ctx, conn, fmt.Sprintf("unknown key %v", u.Key))
+		_ = c.sendWSError(fmt.Sprintf("unknown key %v", u.Key))
 	}
 }
 
