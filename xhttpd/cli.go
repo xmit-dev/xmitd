@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
+	"github.com/likexian/doh-go/dns"
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
@@ -16,36 +17,41 @@ import (
 	etcdc "go.etcd.io/etcd/client/v3"
 	"golang.org/x/net/idna"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
 
-func (s server) findTeamID(domain string) (uint64, error) {
+func (s server) findTeamID(ctx context.Context, domain string) (uint64, error) {
 	parts := strings.Split(domain, ".")
 	for i := 0; i < len(parts)-1; i++ {
 		suffix := strings.Join(parts[i:], ".")
-		cname, err := net.LookupCNAME(suffix)
+		cname, err := s.doh.Query(ctx, dns.Domain(suffix), dns.TypeCNAME)
 		if err != nil {
 			return 0, fmt.Errorf("could not look up %s CNAME: %v", suffix, err)
 		}
-		if strings.HasSuffix(cname, ".xmit.co.") {
-			teamID, err := strconv.ParseUint(strings.TrimSuffix(cname, ".xmit.co."), 10, 64)
-			if err == nil {
-				return teamID, nil
+		for _, rec := range cname.Answer {
+			if rec.Type == 0x10 {
+				if rec.Type == 0x5 {
+					if strings.HasSuffix(rec.Data, ".xmit.co.") {
+						teamID, err := strconv.ParseUint(strings.TrimSuffix(rec.Data, ".xmit.co."), 10, 64)
+						if err == nil {
+							return teamID, nil
+						}
+					}
+				}
 			}
 		}
-		txt, err := net.LookupTXT(suffix)
+		txt, err := s.doh.Query(ctx, dns.Domain(suffix), dns.TypeTXT)
 		if err != nil {
 			return 0, fmt.Errorf("could not look up %s TXT: %v", suffix, err)
 		}
-		for _, r := range txt {
-			if strings.HasPrefix(r, "xmit=") {
-				teamID, err := strconv.ParseUint(strings.TrimPrefix(r, "xmit="), 10, 64)
+		for _, rec := range txt.Answer {
+			if strings.HasPrefix(rec.Data, "xmit=") {
+				teamID, err := strconv.ParseUint(strings.TrimPrefix(rec.Data, "xmit="), 10, 64)
 				if err != nil {
-					return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", r, suffix, err)
+					return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", rec.Data, suffix, err)
 				}
 				return teamID, nil
 			}
@@ -188,7 +194,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendCLIError(w, err)
 		}
-		teamID, err := s.findTeamID(dom)
+		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
 		}
@@ -232,7 +238,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendCLIError(w, err)
 		}
-		teamID, err := s.findTeamID(dom)
+		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
 		}
@@ -271,7 +277,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendCLIError(w, err)
 		}
-		teamID, err := s.findTeamID(dom)
+		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
 		}
@@ -305,7 +311,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			sendCLIError(w, err)
 		}
-		teamID, err := s.findTeamID(dom)
+		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
 		}

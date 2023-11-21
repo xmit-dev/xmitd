@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/likexian/doh-go"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
@@ -36,6 +37,7 @@ type server struct {
 	etcd  *etcdc.Client
 	redis *redis.Client
 	cache *memcache.Client
+	doh   *doh.DoH
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -124,11 +126,14 @@ func main() {
 		log.Fatalf("Failed to create storage (%s)", err)
 	}
 
+	doh := doh.Use(doh.CloudflareProvider, doh.GoogleProvider)
+
 	srv := server{
 		store: store,
 		etcd:  e,
 		redis: redis.NewClient(&redis.Options{}),
 		cache: cache,
+		doh:   doh,
 	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
