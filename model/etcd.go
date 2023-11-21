@@ -99,6 +99,8 @@ type User struct {
 	Teams   map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
 	APIKeys map[string]CredInfo `cbor:"4,keyasint,omitempty"`
 	Creds   map[string]CredInfo `cbor:"5,keyasint,omitempty"`
+	Phone   string              `cbor:"6,keyasint,omitempty"`
+	Email   string              `cbor:"7,keyasint,omitempty"`
 }
 
 type APIKeyType uint8
@@ -480,7 +482,16 @@ func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte) er
 }
 
 func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionID []byte, enrollment Enrollment) error {
+	userKey := fmt.Sprintf("/u/%d", userID)
+	enrollmentKey := fmt.Sprintf("/e/%s", enrollment.ID)
 	for {
+		existingEnrollment, err := GetAuthenticatedEnrollment(ctx, etcd, enrollment.ID)
+		if err != nil {
+			return fmt.Errorf("get existing enrollment failed: %v", err)
+		}
+		if existingEnrollment != nil {
+			return fmt.Errorf("enrollment %s already exists", enrollment.ID)
+		}
 		user, userModID, err := GetUser(ctx, etcd, userID)
 		if err != nil {
 			return err
@@ -509,10 +520,11 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 		txnr, err := etcd.Txn(ctx).
-			If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", userModID)).
+			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", userModID),
+				etcdc.Compare(etcdc.ModRevision(enrollmentKey), "=", 0)).
 			Then(
-				etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
-				etcdc.OpPut(fmt.Sprintf("/e/%s", enrollment.ID), string(cb)),
+				etcdc.OpPut(userKey, string(ub)),
+				etcdc.OpPut(enrollmentKey, string(cb)),
 			).
 			Commit()
 		if err != nil {
