@@ -98,7 +98,7 @@ type User struct {
 	Name    string              `cbor:"2,keyasint,omitempty"`
 	Teams   map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
 	APIKeys map[string]CredInfo `cbor:"4,keyasint,omitempty"`
-	Creds   map[string]CredInfo `cbor:"5,keyasint,omitempty"`
+	WebKeys map[string]CredInfo `cbor:"5,keyasint,omitempty"`
 	Phone   string              `cbor:"6,keyasint,omitempty"`
 	Email   string              `cbor:"7,keyasint,omitempty"`
 }
@@ -499,10 +499,10 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 		if user == nil {
 			return fmt.Errorf("user %d not found", userID)
 		}
-		if user.Creds == nil {
-			user.Creds = make(map[string]CredInfo)
+		if user.WebKeys == nil {
+			user.WebKeys = make(map[string]CredInfo)
 		}
-		user.Creds[enrollment.ID] = CredInfo{
+		user.WebKeys[enrollment.ID] = CredInfo{
 			Name:              enrollment.ID,
 			CreatedAt:         time.Now(),
 			CreatingSessionID: sessionID,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
@@ -300,7 +301,7 @@ func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *con
 		if u.Value == nil {
 			log.Printf("%s DELETE %v", sessionID, u.Key)
 		} else {
-			log.Printf("%s UPDATE %v = %v", sessionID, u.Key, u.Value)
+			log.Printf("%s UPDATE %v = %s", sessionID, u.Key, hex.EncodeToString(*u.Value))
 		}
 	}
 }
