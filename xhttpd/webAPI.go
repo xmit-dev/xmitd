@@ -43,10 +43,16 @@ func (s server) createConnection(ctx context.Context, id []byte) *connection {
 	}
 }
 
+type Update struct {
+	_     struct{}    `cbor:",toarray"`
+	Key   interface{} `cbor:"1,keyasint,omitempty"`
+	Value *[]byte     `cbor:"2,keyasint,omitempty"`
+}
+
 type WSMessage struct {
-	Loaded  bool               `cbor:"1,keyasint,omitempty"` // Connection fully initialized (eg initial state sent). Send it once.
-	Updates map[string]*[]byte `cbor:"2,keyasint,omitempty"`
-	Errors  []WSError          `cbor:"3,keyasint,omitempty"`
+	Loaded  bool      `cbor:"1,keyasint,omitempty"` // Connection fully initialized (eg initial state sent). Send it once.
+	Updates []Update  `cbor:"2,keyasint,omitempty"`
+	Errors  []WSError `cbor:"3,keyasint,omitempty"`
 }
 
 type WSError struct {
@@ -140,7 +146,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 				log.Printf("Error from client: %v", e.Message)
 			}
 		}
-		if m.Updates != nil {
+		if len(m.Updates) > 0 {
 			s.HandleUpdates(ctx, c, connection, m.Updates)
 		}
 	}
@@ -271,8 +277,8 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 
 	if err := send(ctx, c, &WSMessage{
 		Loaded: true,
-		Updates: map[string]*[]byte{
-			"s": sessionBytes,
+		Updates: []Update{
+			{Key: "s", Value: sessionBytes},
 		},
 	}); err != nil {
 		log.Printf("Error sending initial state: %v", err)
@@ -284,13 +290,13 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	}
 }
 
-func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *connection, updates map[string]*[]byte) {
+func (s server) HandleUpdates(_ context.Context, _ *websocket.Conn, session *connection, updates []Update) {
 	sessionID := base64.RawURLEncoding.EncodeToString(session.sessionID)
-	for k, v := range updates {
-		if v == nil {
-			log.Printf("%s DELETE %s", sessionID, k)
+	for _, u := range updates {
+		if u.Value == nil {
+			log.Printf("%s DELETE %v", sessionID, u.Key)
 		} else {
-			log.Printf("%s UPDATE %s = %v", sessionID, k, hex.EncodeToString(*v))
+			log.Printf("%s UPDATE %v = %v", sessionID, u.Key, hex.EncodeToString(*u.Value))
 		}
 	}
 }
