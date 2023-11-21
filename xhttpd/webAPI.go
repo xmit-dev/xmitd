@@ -45,7 +45,7 @@ func (s server) createConnection(ctx context.Context, id []byte) *connection {
 type Update struct {
 	_     struct{}    `cbor:",toarray"`
 	Key   interface{} `cbor:"1,keyasint,omitempty"`
-	Value interface{} `cbor:"2,keyasint,omitempty"`
+	Value *[]byte     `cbor:"2,keyasint,omitempty"`
 }
 
 type WSMessage struct {
@@ -274,10 +274,15 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		_ = c.Close(websocket.StatusInternalError, err.Error())
 	}
 
+	sessionB, err := cbor.Marshal(session)
+	if err != nil {
+		log.Printf("Error marshaling session: %v", err)
+		_ = c.Close(websocket.StatusInternalError, err.Error())
+	}
 	if err := send(ctx, c, &WSMessage{
 		Loaded: true,
 		Updates: []Update{
-			{Key: "s", Value: session},
+			{Key: "s", Value: &sessionB},
 		},
 	}); err != nil {
 		log.Printf("Error sending initial state: %v", err)
