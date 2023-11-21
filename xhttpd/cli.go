@@ -32,14 +32,11 @@ func (s server) findTeamID(ctx context.Context, domain string) (uint64, error) {
 			return 0, fmt.Errorf("could not look up %s CNAME: %v", suffix, err)
 		}
 		for _, rec := range cname.Answer {
-			if rec.Type == 0x10 {
-				if rec.Type == 0x5 {
-					if strings.HasSuffix(rec.Data, ".xmit.co.") {
-						teamID, err := strconv.ParseUint(strings.TrimSuffix(rec.Data, ".xmit.co."), 10, 64)
-						if err == nil {
-							return teamID, nil
-						}
-					}
+			data := rec.Data
+			if strings.HasSuffix(data, ".xmit.co.") {
+				teamID, err := strconv.ParseUint(strings.TrimSuffix(data, ".xmit.co."), 10, 64)
+				if err == nil {
+					return teamID, nil
 				}
 			}
 		}
@@ -48,10 +45,11 @@ func (s server) findTeamID(ctx context.Context, domain string) (uint64, error) {
 			return 0, fmt.Errorf("could not look up %s TXT: %v", suffix, err)
 		}
 		for _, rec := range txt.Answer {
-			if strings.HasPrefix(rec.Data, "xmit=") {
-				teamID, err := strconv.ParseUint(strings.TrimPrefix(rec.Data, "xmit="), 10, 64)
+			data := strings.Trim(rec.Data, `"`)
+			if strings.HasPrefix(data, "xmit=") {
+				teamID, err := strconv.ParseUint(strings.TrimPrefix(data, "xmit="), 10, 64)
 				if err != nil {
-					return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", rec.Data, suffix, err)
+					return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", data, suffix, err)
 				}
 				return teamID, nil
 			}
