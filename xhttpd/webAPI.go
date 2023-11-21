@@ -43,9 +43,9 @@ func (s server) createConnection(ctx context.Context, id []byte) *connection {
 }
 
 type Update struct {
-	_     struct{}    `cbor:",toarray"`
-	Key   interface{} `cbor:"1,keyasint,omitempty"`
-	Value *[]byte     `cbor:"2,keyasint,omitempty"`
+	_     struct{} `cbor:",toarray"`
+	Key   interface{}
+	Value *[]byte
 }
 
 type WSMessage struct {
