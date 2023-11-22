@@ -8,16 +8,12 @@ import (
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
-	"time"
 )
 
 func main() {
 	ctx := context.Background()
 
-	etcd, err := etcdc.New(etcdc.Config{
-		Endpoints:   shared.EtcdEndpoints,
-		DialTimeout: 5 * time.Second,
-	})
+	etcd, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}

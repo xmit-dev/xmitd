@@ -162,10 +162,7 @@ func main() {
 		log.Fatalf("Failed to get hostname (%s)", err)
 	}
 
-	etcd, err := etcdc.New(etcdc.Config{
-		Endpoints:   shared.EtcdEndpoints,
-		DialTimeout: 5 * time.Second,
-	})
+	etcd, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}

@@ -109,10 +109,7 @@ func main() {
 
 	flag.Parse()
 
-	e, err := etcdc.New(etcdc.Config{
-		Endpoints:   shared.EtcdEndpoints,
-		DialTimeout: 5 * time.Second,
-	})
+	e, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}

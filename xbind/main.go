@@ -95,10 +95,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 func main() {
 	sig := make(chan os.Signal, 1)
 
-	etcd, err := etcdc.New(etcdc.Config{
-		Endpoints:   shared.EtcdEndpoints,
-		DialTimeout: 5 * time.Second,
-	})
+	etcd, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
 		log.Fatalf("Failed to dial etcd (%s)", err)
 	}

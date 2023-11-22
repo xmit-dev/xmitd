@@ -16,7 +16,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.1.0
 	github.com/quic-go/quic-go v0.40.0
 	github.com/redis/go-redis/v9 v9.3.0
-	github.com/xmit-co/xmit v0.1.6
+	github.com/xmit-co/xmit v0.1.8
 	github.com/zeebo/blake3 v0.2.3
 	go.etcd.io/etcd/client/v3 v3.5.10
 	golang.org/x/net v0.18.0
