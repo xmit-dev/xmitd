@@ -324,15 +324,15 @@ func (c connection) handleClientUpdates(updates []Update) {
 			switch u.Value {
 			case nil:
 				// create a team
-				_ = c.sendWSError("team creation not implemented")
+				_ = c.sendWSError("No team creation yet")
 				continue
 			default:
 				// join a team
 				var inviteCode string
 				if err := cbor.Unmarshal(*u.Value, &inviteCode); err != nil {
-					_ = c.sendWSError("could not parse invite code")
+					_ = c.sendWSError("Could not parse invite code")
 				} else {
-					_ = c.sendWSError(fmt.Sprintf("could not find invite code %s", inviteCode))
+					_ = c.sendWSError(fmt.Sprintf("Could not find invite code %s", inviteCode))
 				}
 				continue
 			}
@@ -343,14 +343,14 @@ func (c connection) handleClientUpdates(updates []Update) {
 					case "u":
 						// user
 						if uid, ok := parts[1].(uint64); ok {
-							_ = c.sendWSError(fmt.Sprintf("would mutate user %d (%v)", uid, parts))
+							_ = c.sendWSError(fmt.Sprintf("Mutation for user #%d (%v) not available yet", uid, parts))
 							continue
 						}
 					}
 				}
 			}
 		}
-		_ = c.sendWSError(fmt.Sprintf("unknown key %v", u.Key))
+		_ = c.sendWSError(fmt.Sprintf("Unknown mutation key %v", u.Key))
 	}
 }
 
