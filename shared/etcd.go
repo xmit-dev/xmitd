@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	EtcdEndpoints = []string{"https://xmit0i.srv.us:2379", "https://xmit1i.srv.us:2379", "https://xmit2i.srv.us:2379"}
+	EtcdEndpoints = []string{"https://127.0.0.1:2379"}
 )
 
 func init() {
