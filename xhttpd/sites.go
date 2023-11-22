@@ -11,11 +11,16 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit/protocol"
+	"go.opentelemetry.io/otel"
 	"log"
 	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
+)
+
+var (
+	siteTracer = otel.Tracer("site")
 )
 
 type CachedGzip struct {
@@ -29,16 +34,23 @@ type XmitTOML struct {
 }
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	domain, err := model.GetDomain(ctx, s.etcd, r.Host)
+	ctx, span := siteTracer.Start(r.Context(), "site")
+	defer span.End()
+
+	ictx, ispan := siteTracer.Start(ctx, "domain")
+	domain, err := model.GetDomain(ictx, s.etcd, r.Host)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
+	ispan.End()
+
 	if domain == nil {
 		http.NotFound(w, r)
 		return
 	}
+
+	ictx, ispan = siteTracer.Start(ctx, "bundles")
 	var bundles []protocol.Hash
 	if domain.Bundle != nil {
 		bundles = []protocol.Hash{*domain.Bundle}
@@ -49,6 +61,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
 	var nodes []*protocol.Node
 	for _, h := range bundles {
 		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(h[:]))
@@ -64,6 +77,8 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes = append(nodes, &node)
 	}
+	ispan.End()
+
 	cfg := XmitTOML{}
 	cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"})
 	if cfgHash != nil {

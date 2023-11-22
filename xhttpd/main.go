@@ -12,9 +12,11 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
+	"github.com/xmit-co/xmit.co/otel"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"io"
 	"log"
 	"net"
@@ -33,11 +35,11 @@ var (
 )
 
 type server struct {
-	store storage.Storage
-	etcd  *etcdc.Client
-	redis *redis.Client
-	cache *memcache.Client
-	doh   *doh.DoH
+	store  storage.Storage
+	etcd   *etcdc.Client
+	redis  *redis.Client
+	cache  *memcache.Client
+	solver *doh.DoH
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +111,16 @@ func main() {
 
 	flag.Parse()
 
+	otelShutdown, err := otel.SetupOTelSDK(ctx, "xhttpd")
+	if err != nil {
+		return
+	}
+	defer func() {
+		if err := otelShutdown(ctx); err != nil {
+			log.Printf("Failed to shutdown OTel: %v", err)
+		}
+	}()
+
 	e, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
 		log.Fatalf("Failed to dial etcd (%s)", err)
@@ -123,14 +135,14 @@ func main() {
 		log.Fatalf("Failed to create storage (%s)", err)
 	}
 
-	doh := doh.Use(doh.CloudflareProvider, doh.GoogleProvider)
+	solver := doh.Use(doh.CloudflareProvider, doh.GoogleProvider)
 
 	srv := server{
-		store: store,
-		etcd:  e,
-		redis: redis.NewClient(&redis.Options{}),
-		cache: cache,
-		doh:   doh,
+		store:  store,
+		etcd:   e,
+		redis:  redis.NewClient(&redis.Options{}),
+		cache:  cache,
+		solver: solver,
 	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
@@ -156,15 +168,15 @@ func main() {
 	}()
 
 	httpServer := &http.Server{
-		Handler: httpHandler{etcd: e},
+		Handler: otelhttp.NewHandler(httpHandler{etcd: e}, "http"),
 	}
 
 	httpsServer := &http.Server{
-		Handler: srv,
+		Handler: otelhttp.NewHandler(srv, "https"),
 	}
 
 	http3Server := &http3.Server{
-		Handler: srv,
+		Handler: otelhttp.NewHandler(srv, "h3"),
 	}
 
 	defer func() {

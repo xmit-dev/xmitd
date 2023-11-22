@@ -11,11 +11,16 @@ import (
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
+	"go.opentelemetry.io/otel"
 	"io"
 	"log"
 	"net/http"
 	"nhooyr.io/websocket"
 	"strings"
+)
+
+var (
+	wsTracer = otel.Tracer("ws")
 )
 
 type sessionState struct {
@@ -118,7 +123,9 @@ func (c connection) sendWSError(message string) error {
 }
 
 func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte) {
-	ctx := r.Context()
+	ctx, span := wsTracer.Start(r.Context(), "ws")
+	defer span.End()
+
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionContextTakeover,
 		OriginPatterns: []string{

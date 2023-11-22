@@ -27,7 +27,7 @@ func (s server) findTeamID(ctx context.Context, domain string) (uint64, error) {
 	parts := strings.Split(domain, ".")
 	for i := 0; i < len(parts)-1; i++ {
 		suffix := strings.Join(parts[i:], ".")
-		cname, err := s.doh.Query(ctx, dns.Domain(suffix), dns.TypeCNAME)
+		cname, err := s.solver.Query(ctx, dns.Domain(suffix), dns.TypeCNAME)
 		if err != nil {
 			return 0, fmt.Errorf("could not look up %s CNAME: %v", suffix, err)
 		}
@@ -40,7 +40,7 @@ func (s server) findTeamID(ctx context.Context, domain string) (uint64, error) {
 				}
 			}
 		}
-		txt, err := s.doh.Query(ctx, dns.Domain(suffix), dns.TypeTXT)
+		txt, err := s.solver.Query(ctx, dns.Domain(suffix), dns.TypeTXT)
 		if err != nil {
 			return 0, fmt.Errorf("could not look up %s TXT: %v", suffix, err)
 		}
