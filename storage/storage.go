@@ -7,8 +7,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/xmit-co/xmit.co/shared"
+	"go.opentelemetry.io/otel"
 	"io"
 	"os"
+)
+
+var (
+	memcacheTracer = otel.Tracer("memcache")
+	wasabiTracer   = otel.Tracer("wasabi")
 )
 
 type Storage interface {
@@ -29,10 +35,12 @@ type Memcache struct {
 }
 
 func (r Memcache) Has(ctx context.Context, key string) bool {
+	c, span := memcacheTracer.Start(ctx, "has")
+	defer span.End()
 	if _, err := r.cache.Get("@" + key); err == nil {
 		return true
 	}
-	has := r.underlying.Has(ctx, key)
+	has := r.underlying.Has(c, key)
 	if has {
 		_ = r.cache.Set(&memcache.Item{
 			Key:   "@" + key,
@@ -43,10 +51,12 @@ func (r Memcache) Has(ctx context.Context, key string) bool {
 }
 
 func (r Memcache) Get(ctx context.Context, key string) ([]byte, error) {
+	c, span := memcacheTracer.Start(ctx, "get")
+	defer span.End()
 	if cached, err := r.cache.Get("r" + key); err == nil {
 		return cached.Value, nil
 	}
-	value, err := r.underlying.Get(ctx, key)
+	value, err := r.underlying.Get(c, key)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +72,9 @@ func (r Memcache) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (r Memcache) Put(ctx context.Context, key string, value []byte) error {
-	err := r.underlying.Put(ctx, key, value)
+	c, span := memcacheTracer.Start(ctx, "put")
+	defer span.End()
+	err := r.underlying.Put(c, key, value)
 	if err == nil {
 		_ = r.cache.Set(&memcache.Item{
 			Key:   "@" + key,
@@ -77,11 +89,15 @@ func (r Memcache) Put(ctx context.Context, key string, value []byte) error {
 }
 
 func (r Memcache) Delete(ctx context.Context, key string) error {
-	return r.underlying.Delete(ctx, key)
+	c, span := memcacheTracer.Start(ctx, "delete")
+	defer span.End()
+	return r.underlying.Delete(c, key)
 }
 
 func (w *Wasabi) Has(ctx context.Context, key string) bool {
-	_, err := w.client.HeadObject(ctx, &s3.HeadObjectInput{
+	c, span := wasabiTracer.Start(ctx, "has")
+	defer span.End()
+	_, err := w.client.HeadObject(c, &s3.HeadObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
 	})
@@ -89,7 +105,9 @@ func (w *Wasabi) Has(ctx context.Context, key string) bool {
 }
 
 func (w *Wasabi) Get(ctx context.Context, key string) ([]byte, error) {
-	res, err := w.client.GetObject(ctx, &s3.GetObjectInput{
+	c, span := wasabiTracer.Start(ctx, "get")
+	defer span.End()
+	res, err := w.client.GetObject(c, &s3.GetObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
 	})
@@ -103,7 +121,9 @@ func (w *Wasabi) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (w *Wasabi) Put(ctx context.Context, key string, value []byte) error {
-	_, err := w.client.PutObject(ctx, &s3.PutObjectInput{
+	c, span := wasabiTracer.Start(ctx, "put")
+	defer span.End()
+	_, err := w.client.PutObject(c, &s3.PutObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
 		Body:   bytes.NewReader(value),
@@ -112,7 +132,9 @@ func (w *Wasabi) Put(ctx context.Context, key string, value []byte) error {
 }
 
 func (w *Wasabi) Delete(ctx context.Context, key string) error {
-	_, err := w.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+	c, span := wasabiTracer.Start(ctx, "delete")
+	defer span.End()
+	_, err := w.client.DeleteObject(c, &s3.DeleteObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
 	})

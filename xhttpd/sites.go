@@ -55,17 +55,19 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	if domain.Bundle != nil {
 		bundles = []protocol.Hash{*domain.Bundle}
 	} else {
-		bundles, err = model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
+		bundles, err = model.GetActiveBundles(ictx, s.etcd, domain.SiteID)
 		if err != nil {
 			internalError(w, err)
 			return
 		}
 	}
+	ispan.End()
 
+	ictx, ispan = siteTracer.Start(ctx, "nodes")
 	var nodes []*protocol.Node
 	for _, h := range bundles {
 		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(h[:]))
-		b, err := s.store.Get(ctx, p)
+		b, err := s.store.Get(ictx, p)
 		if err != nil {
 			internalError(w, err)
 			return

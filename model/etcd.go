@@ -245,8 +245,9 @@ func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, er
 	return &d, nil
 }
 
+// GetUpload uses serializable read for performance
 func GetUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, id uint64) (*Upload, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/u/%d", siteID, id))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/u/%d", siteID, id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
