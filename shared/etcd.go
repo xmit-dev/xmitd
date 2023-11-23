@@ -43,8 +43,7 @@ func init() {
 	}
 
 	EtcdConfig = etcdc.Config{
-		Endpoints:        EtcdEndpoints,
-		AutoSyncInterval: 10 * time.Second,
+		Endpoints: EtcdEndpoints,
 		TLS: &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      ca,
