@@ -63,7 +63,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 				Priority: 1,
 				Target:   ".",
 				Value: []dns.SVCBKeyValue{
-					&dns.SVCBAlpn{Alpn: []string{"h2", "h3"}},
+					&dns.SVCBAlpn{Alpn: []string{"h3", "h2", "http/1.1"}},
 				},
 			},
 		})
