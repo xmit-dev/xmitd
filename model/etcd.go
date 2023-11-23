@@ -229,8 +229,9 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, error) 
 	return &s, nil
 }
 
+// GetDomain uses serializable read for performance
 func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -289,11 +290,12 @@ func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, id uint64) (*Launch,
 	return &l, nil
 }
 
+// GetActiveBundles uses serializable reads for performance
 func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([]protocol.Hash, error) {
 	now := time.Now()
 	limit := now.Add(BundleLookbackTime)
 
-	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(BundleLookbackCount))
+	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(BundleLookbackCount), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
