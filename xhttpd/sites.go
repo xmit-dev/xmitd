@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var (
@@ -142,9 +143,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			}
 			if !cached.Skipped {
 				w.Header().Set("Content-Encoding", "gzip")
-				if _, err = w.Write(cached.Data); err != nil {
-					log.Printf("Failed to write response: %s", err)
-				}
+				http.ServeContent(w, r, name, time.Now(), bytes.NewReader(cached.Data))
 				return
 			}
 			skipGzip = true
@@ -158,9 +157,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		var compressed bytes.Buffer
 
 		if skipGzip {
-			if _, err = w.Write(b); err != nil {
-				log.Printf("Failed to write response: %s", err)
-			}
+			http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 			return
 		}
 
@@ -176,9 +173,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 		if len(compressed.Bytes()) < len(b) {
 			w.Header().Set("Content-Encoding", "gzip")
-			if _, err = w.Write(compressed.Bytes()); err != nil {
-				log.Printf("Failed to write response: %s", err)
-			}
+			http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Bytes()))
 			cached := CachedGzip{
 				Data: compressed.Bytes(),
 			}
@@ -193,9 +188,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if _, err = w.Write(b); err != nil {
-			log.Printf("Failed to write response: %s", err)
-		}
+		http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 		cached := CachedGzip{
 			Skipped: true,
 		}
@@ -214,9 +207,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			internalError(w, err)
 			return
 		}
-		if _, err = w.Write(b); err != nil {
-			log.Printf("Failed to write response: %s", err)
-		}
+		http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 	}
 }
 
