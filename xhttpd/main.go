@@ -17,6 +17,8 @@ import (
 	"github.com/xmit-co/xmit.co/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"io"
 	"log"
 	"net"
@@ -43,6 +45,12 @@ type server struct {
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	span := trace.SpanFromContext(r.Context())
+	path := r.URL.Path
+	span.SetAttributes(
+		attribute.KeyValue{Key: "url.path", Value: attribute.StringValue(path)},
+	)
+
 	w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
 	w.Header().Add("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Add("X-Content-Type-Options", "nosniff")
@@ -78,7 +86,12 @@ type httpHandler struct {
 }
 
 func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	span := trace.SpanFromContext(r.Context())
 	path := r.URL.Path
+	span.SetAttributes(
+		attribute.KeyValue{Key: "url.path", Value: attribute.StringValue(path)},
+	)
+
 	if strings.HasPrefix(path, "/.well-known/acme-challenge/") {
 		token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
 		resp, err := h.etcd.Get(r.Context(), "/A/"+string(r.Host)+"/"+token)
