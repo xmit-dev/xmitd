@@ -101,6 +101,9 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	if p != "xmit.toml" {
 		hash, name = findAssetInNodes(nodes, strings.Split(p, "/"))
 	}
+	if hash == nil {
+		hash, name = findAssetInNodes(nodes, strings.Split(p+".html", "/"))
+	}
 	if hash == nil && cfg.Fallback != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"))
 	}
