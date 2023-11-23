@@ -5,7 +5,6 @@ import (
 	"crypto/x509"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"os"
 	"strings"
@@ -21,7 +20,6 @@ func init() {
 	if s, ok := os.LookupEnv("XMIT_ETCD"); ok {
 		EtcdEndpoints = strings.Split(s, ",")
 	}
-	logCfg := zap.NewDevelopmentConfig()
 
 	certPEM, err := os.ReadFile("/etc/ssl/etcd/cert.pem")
 	if err != nil {
@@ -52,7 +50,6 @@ func init() {
 			RootCAs:      ca,
 		},
 		DialTimeout: 5 * time.Second,
-		LogConfig:   &logCfg,
 		DialOptions: []grpc.DialOption{
 			grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 		},
