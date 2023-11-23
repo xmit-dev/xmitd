@@ -20,7 +20,8 @@ import (
 )
 
 var (
-	wsTracer = otel.Tracer("ws")
+	wsTracer  = otel.Tracer("ws")
+	cliTracer = otel.Tracer("cli")
 )
 
 type sessionState struct {

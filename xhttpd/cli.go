@@ -174,7 +174,9 @@ func sendCLIError(w http.ResponseWriter, err error) {
 }
 
 func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, span := cliTracer.Start(r.Context(), "cli")
+	defer span.End()
+
 	dec, err := zstd.NewReader(r.Body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -183,6 +185,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 	defer dec.Close()
 	switch r.URL.Path {
 	case "/api/cli/0/suggest":
+		span.SetName("suggest")
 		var req protocol.BundleSuggestRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
@@ -228,6 +231,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/bundle":
+		span.SetName("bundle")
 		var req protocol.BundleUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			sendCLIError(w, err)
@@ -267,6 +271,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/missing":
+		span.SetName("missing")
 		var req protocol.MissingUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			sendCLIError(w, err)
@@ -301,6 +306,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/finalize":
+		span.SetName("finalize")
 		var req protocol.FinalizeUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			sendCLIError(w, err)
