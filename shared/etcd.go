@@ -4,7 +4,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	etcdc "go.etcd.io/etcd/client/v3"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 	"os"
 	"strings"
 	"time"
@@ -43,12 +45,16 @@ func init() {
 	}
 
 	EtcdConfig = etcdc.Config{
-		Endpoints: EtcdEndpoints,
+		Endpoints:        EtcdEndpoints,
+		AutoSyncInterval: 10 * time.Second,
 		TLS: &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      ca,
 		},
 		DialTimeout: 5 * time.Second,
 		LogConfig:   &logCfg,
+		DialOptions: []grpc.DialOption{
+			grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
+		},
 	}
 }
