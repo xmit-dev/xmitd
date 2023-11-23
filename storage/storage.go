@@ -3,10 +3,12 @@ package storage
 import (
 	"bytes"
 	"context"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/xmit-co/xmit.co/shared"
 	"io"
+	"os"
 )
 
 type Storage interface {
@@ -118,10 +120,12 @@ func (w *Wasabi) Delete(ctx context.Context, key string) error {
 }
 
 func New(cache *memcache.Client) (Storage, error) {
-	endpoint := "http://localhost:8333"
+	endpoint := "http://127.0.0.1:9000"
+	creds := credentials.NewStaticCredentialsProvider(os.Getenv("STORAGE_ACCESS_KEY"), os.Getenv("STORAGE_SECRET_KEY"), "")
 	client := s3.New(s3.Options{
 		BaseEndpoint: &endpoint,
 		UsePathStyle: true,
+		Credentials:  creds,
 	}, func(o *s3.Options) {})
 	return &Memcache{
 		cache: cache,
