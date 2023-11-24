@@ -17,7 +17,7 @@ import (
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
-	"log"
+	"go.uber.org/zap"
 	"os"
 	"os/signal"
 	"strings"
@@ -38,7 +38,7 @@ type server struct {
 func (s *server) react(events []*etcdc.Event) {
 	s.Lock()
 	defer s.Unlock()
-	log.Printf("Reacting to %d events", len(events))
+	shared.Logger.Info("Reacting to events", zap.Int("count", len(events)))
 	for _, ev := range events {
 		key := string(ev.Kv.Key)
 		if ev.Type == etcdc.EventTypeDelete {
@@ -61,33 +61,32 @@ func (s *server) handle(domain string, ch chan struct{}) {
 	for {
 		select {
 		case <-ch:
-			log.Printf("Stopping handler for %s", domain)
 			return
 		case <-time.After(sleep):
 			sleep = 1 * time.Hour
 			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
-				log.Printf("Failed to get certs for %s: %v", domain, err)
+				shared.Logger.Error("Failed to get certs", zap.String("domain", domain), zap.Error(err))
 			}
 			if len(kvs.Kvs) == 0 {
 				sleep, err = s.getCert(domain)
 				if err != nil {
-					log.Printf("Failed to get cert for %s: %v", domain, err)
+					shared.Logger.Warn("Failed to get cert", zap.String("domain", domain), zap.Error(err))
 				}
 			} else {
 				v := kvs.Kvs[0].Value
 				t := shared.CertPair{}
 				err = cbor.Unmarshal(v, &t)
 				if err != nil {
-					log.Printf("Failed to unmarshal cert for %s: %v", domain, err)
+					shared.Logger.Error("Failed to unmarshal cert", zap.String("domain", domain), zap.Error(err))
 				}
 				pair, err := tls.X509KeyPair(t.Cert, t.Key)
 				if err != nil {
-					log.Fatalf("Failed to load cert for %s: %v", domain, err)
+					shared.Logger.Fatal("Failed to load cert", zap.String("domain", domain), zap.Error(err))
 				}
 				cert, err := x509.ParseCertificate(pair.Certificate[0])
 				if err != nil {
-					log.Fatalf("Failed to parse cert for %s: %v", domain, err)
+					shared.Logger.Fatal("Failed to parse cert", zap.String("domain", domain), zap.Error(err))
 				}
 				sleep = time.Until(cert.NotAfter) - 168*time.Hour
 			}
@@ -109,7 +108,7 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 	}
 	bytes, err := s.mode.Marshal(pair)
 	if err != nil {
-		log.Fatalf("Failed to marshal cert for %s: %v", domain, err)
+		shared.Logger.Fatal("Failed to marshal cert", zap.String("domain", domain), zap.Error(err))
 	}
 	_, err = s.etcd.Put(s.ctx, "/c/"+domain, string(bytes))
 	if err != nil {
@@ -159,12 +158,12 @@ func main() {
 
 	hostname, err := os.Hostname()
 	if err != nil {
-		log.Fatalf("Failed to get hostname (%s)", err)
+		shared.Logger.Fatal("Failed to get hostname", zap.Error(err))
 	}
 
 	etcd, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
-		log.Fatalf("Failed to dial etcd (%s)", err)
+		shared.Logger.Fatal("Failed to dial etcd", zap.Error(err))
 	}
 	defer func() {
 		_ = etcd.Close()
@@ -172,7 +171,7 @@ func main() {
 
 	s, err := concurrency.NewSession(etcd)
 	if err != nil {
-		log.Fatalf("Failed to create concurrency session (%s)", err)
+		shared.Logger.Fatal("Failed to create concurrency session", zap.Error(err))
 	}
 	defer func() {
 		_ = s.Close()
@@ -180,7 +179,7 @@ func main() {
 
 	e := concurrency.NewElection(s, "/xcertsd")
 	if err := e.Campaign(ctx, hostname); err != nil {
-		log.Fatalf("Failed to campaign for election (%s)", err)
+		shared.Logger.Fatal("Failed to campaign for election", zap.Error(err))
 	}
 
 	defer func() {
@@ -189,7 +188,7 @@ func main() {
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		log.Fatal(err)
+		shared.Logger.Fatal("Failed to generate key", zap.Error(err))
 	}
 
 	user := User{
@@ -201,23 +200,23 @@ func main() {
 
 	client, err := lego.NewClient(cfg)
 	if err != nil {
-		log.Fatal(err)
+		shared.Logger.Fatal("Failed to create lego client", zap.Error(err))
 	}
 
 	err = client.Challenge.SetHTTP01Provider(&EtcdProvider{etcd})
 	if err != nil {
-		log.Fatal(err)
+		shared.Logger.Fatal("Failed to set HTTP01 provider", zap.Error(err))
 	}
 
 	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 	if err != nil {
-		log.Fatal(err)
+		shared.Logger.Fatal("Failed to register", zap.Error(err))
 	}
 	user.Registration = reg
 
 	mode, err := cbor.CanonicalEncOptions().EncMode()
 	if err != nil {
-		log.Fatalf("Failed to create enc mode (%s)", err)
+		shared.Logger.Fatal("Failed to create enc mode", zap.Error(err))
 	}
 
 	srv := &server{
@@ -238,7 +237,7 @@ func main() {
 		<-watchCanStart
 		for ev := range ch {
 			if ev.Canceled {
-				log.Fatalf("Watch canceled: %v", ev.Err())
+				shared.Logger.Fatal("Watch canceled", zap.Error(ev.Err()))
 			}
 			srv.react(ev.Events)
 		}
@@ -246,7 +245,7 @@ func main() {
 
 	kvs, err := etcd.Get(ctx, "/d/", etcdc.WithPrefix())
 	if err != nil {
-		log.Fatalf("Get failed: %v", err)
+		shared.Logger.Fatal("Initial get failed", zap.Error(err))
 	}
 	for kv := range kvs.Kvs {
 		srv.react([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})
@@ -256,5 +255,5 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	si := <-sig
-	log.Printf("Received signal %v", si)
+	shared.Logger.Info("Received signal", zap.String("signal", si.String()))
 }

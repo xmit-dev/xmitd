@@ -10,9 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/xmit-co/xmit.co/model"
+	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	"go.opentelemetry.io/otel"
-	"log"
+	"go.uber.org/zap"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -37,6 +38,7 @@ type XmitTOML struct {
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ctx, span := siteTracer.Start(r.Context(), "site")
 	defer span.End()
+	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path))
 
 	ictx, ispan := siteTracer.Start(ctx, "domain")
 	domain, err := model.GetDomain(ictx, s.etcd, r.Host)
@@ -182,7 +184,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			}
 			cb, err := cbor.Marshal(cached)
 			if err != nil {
-				log.Printf("Failed to marshal cached gzip: %s", err)
+				shared.Logger.Error("Failed to marshal cached gzip", zap.Error(err))
 			} else {
 				_ = s.cache.Set(&memcache.Item{
 					Key:   "z" + b64hash,
@@ -197,7 +199,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 		cb, err := cbor.Marshal(cached)
 		if err != nil {
-			log.Printf("Failed to marshal cached gzip: %s", err)
+			shared.Logger.Error("Failed to marshal cached gzip", zap.Error(err))
 		} else {
 			_ = s.cache.Set(&memcache.Item{
 				Key:   "z" + b64hash,
@@ -241,6 +243,6 @@ search:
 
 func internalError(w http.ResponseWriter, err error) {
 	u := uuid.New()
-	log.Printf("Internal error %v: %v", u, err)
+	shared.Logger.Warn("Internal error", zap.Error(err), zap.String("uuid", u.String()))
 	http.Error(w, fmt.Sprintf("Internal error (%v)", u), http.StatusInternalServerError)
 }

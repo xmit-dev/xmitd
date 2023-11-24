@@ -52,5 +52,6 @@ func init() {
 		DialOptions: []grpc.DialOption{
 			grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 		},
+		Logger: Logger,
 	}
 }

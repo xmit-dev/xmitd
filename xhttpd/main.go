@@ -12,7 +12,6 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
-	"github.com/xmit-co/xmit.co/otel"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -126,9 +125,9 @@ func main() {
 
 	flag.Parse()
 
-	otelShutdown, err := otel.SetupOTelSDK(ctx, "xhttpd")
+	otelShutdown, err := shared.SetupOTelSDK(ctx, "xhttpd")
 	if err != nil {
-		return
+		log.Fatalf("Failed to setup OTel (%s)", err)
 	}
 	defer func() {
 		if err := otelShutdown(ctx); err != nil {
