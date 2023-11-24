@@ -91,8 +91,11 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 	if err != nil {
 		return nil, fmt.Errorf("could not look up domain %s: %v", dom, err)
 	}
-	if domain != nil && domain.TeamID == teamID {
-		return model.GetSite(ctx, s.etcd, domain.SiteID)
+	if domain != nil {
+		if domain.TeamID == teamID {
+			return model.GetSite(ctx, s.etcd, domain.SiteID)
+		}
+		return nil, fmt.Errorf("domain %s is already owned by another team", dom)
 	}
 	siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
 	if err != nil {
@@ -131,7 +134,9 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 			return nil, fmt.Errorf("could not marshal team: %v", err)
 		}
 		resp, err := s.etcd.Txn(ctx).
-			If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", teamRev)).
+			If(
+				etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", teamRev),
+				etcdc.Compare(etcdc.ModRevision("/d/"+dom), "=", 0)).
 			Then(
 				etcdc.OpPut("/d/"+dom, string(domainBytes)),
 				etcdc.OpPut(fmt.Sprintf("/s/%d", siteID), string(siteBytes)),
