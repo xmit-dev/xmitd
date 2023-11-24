@@ -182,16 +182,18 @@ func main() {
 		}
 	}()
 
+	httpHandler := otelhttp.NewHandler(httpHandler{etcd: e}, "http", otelhttp.WithPublicEndpoint(), otelhttp.WithMessageEvents(otelhttp.ReadEvents, otelhttp.WriteEvents))
 	httpServer := &http.Server{
-		Handler: otelhttp.NewHandler(httpHandler{etcd: e}, "http"),
+		Handler: httpHandler,
 	}
 
+	httpsHandler := otelhttp.NewHandler(srv, "https", otelhttp.WithPublicEndpoint(), otelhttp.WithMessageEvents(otelhttp.ReadEvents, otelhttp.WriteEvents))
 	httpsServer := &http.Server{
-		Handler: otelhttp.NewHandler(srv, "https"),
+		Handler: httpsHandler,
 	}
 
 	http3Server := &http3.Server{
-		Handler: otelhttp.NewHandler(srv, "h3"),
+		Handler: httpsHandler,
 	}
 
 	defer func() {
