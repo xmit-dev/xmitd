@@ -99,6 +99,8 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	var hash *protocol.Hash
 	var name string
+	status := http.StatusOK
+
 	p := strings.Trim(r.URL.Path, "/")
 	if p != "xmit.toml" {
 		hash, name = findAssetInNodes(nodes, strings.Split(p, "/"))
@@ -111,7 +113,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if hash == nil && cfg.FourOFour != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"))
-		w.WriteHeader(http.StatusNotFound)
+		status = http.StatusNotFound
 	}
 	if hash == nil {
 		http.NotFound(w, r)
@@ -148,6 +150,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			}
 			if !cached.Skipped {
 				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(status)
 				http.ServeContent(w, r, name, time.Now(), bytes.NewReader(cached.Data))
 				return
 			}
@@ -162,6 +165,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		var compressed bytes.Buffer
 
 		if skipGzip {
+			w.WriteHeader(status)
 			http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 			return
 		}
@@ -178,6 +182,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 		if len(compressed.Bytes()) < len(b) {
 			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(status)
 			http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Bytes()))
 			cached := CachedGzip{
 				Data: compressed.Bytes(),
@@ -193,6 +198,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		w.WriteHeader(status)
 		http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 		cached := CachedGzip{
 			Skipped: true,
@@ -212,6 +218,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			internalError(w, err)
 			return
 		}
+		w.WriteHeader(status)
 		http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 	}
 }
