@@ -71,6 +71,9 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func myIP(protocol int) (string, error) {
 	resp, err := http.Get(fmt.Sprintf("https://%d.ident.me", protocol))
 	if err != nil {
+		resp, err = http.Get(fmt.Sprintf("https://%d.tnedi.me", protocol))
+	}
+	if err != nil {
 		return "", err
 	}
 	body, err := io.ReadAll(resp.Body)
