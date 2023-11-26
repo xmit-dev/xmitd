@@ -24,49 +24,341 @@ var (
 	cliTracer = otel.Tracer("cli")
 )
 
+type teamState struct {
+	users    map[uint64]struct{}
+	refCount uint64
+	team     model.Team
+}
+
+type userState struct {
+	teams map[uint64]struct{}
+
+	// This only used when we are switching to a user as active
+	user model.User
+
+	activeUserRefCount uint64
+	teamRefCount       uint64
+}
+
 type sessionState struct {
-	subs        map[string]struct{}
-	psubs       map[string]struct{}
-	transferred map[string][]byte
+	// This could be an id instead of a pointer
+	activeUser *uint64
 }
 
 type connection struct {
-	server    *server
-	ws        *websocket.Conn
-	ctx       context.Context
-	sessionID []byte
-	ps        *redis.PubSub
-	state     sessionState
+	server        *server
+	ws            *websocket.Conn
+	ctx           context.Context
+	sessionID     []byte
+	ps            *redis.PubSub
+	userStates    map[uint64]userState
+	sessionStates map[string]sessionState
+	teamStates    map[uint64]teamState
 }
 
 func (s server) createConnection(ctx context.Context, ws *websocket.Conn, id []byte) *connection {
 	ps := s.redis.Subscribe(ctx)
 	return &connection{
-		server:    &s,
-		ctx:       ctx,
-		ws:        ws,
-		sessionID: id,
-		ps:        ps,
-		state: sessionState{
-			subs:        make(map[string]struct{}),
-			psubs:       make(map[string]struct{}),
-			transferred: make(map[string][]byte),
-		},
+		server:        &s,
+		ctx:           ctx,
+		ws:            ws,
+		sessionID:     id,
+		ps:            ps,
+		sessionStates: make(map[string]sessionState),
+		userStates:    make(map[uint64]userState),
+		teamStates:    make(map[uint64]teamState),
 	}
 }
 
-func (c connection) handleUpdate(path string, value *[]byte) {
-	if strings.HasPrefix(path, "/S/") {
+func (c connection) getOrCreateSession(id []byte) *sessionState {
+	stringID := base64.RawURLEncoding.EncodeToString(id)
+	if _, exists := c.sessionStates[stringID]; !exists {
+		sessionKey := fmt.Sprintf("/S/%s", stringID)
+		err := c.ps.Subscribe(c.ctx, sessionKey)
+		if err != nil {
+			log.Printf("Error subscribing to session: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
+		c.sessionStates[stringID] = sessionState{
+			activeUser: nil,
+		}
+
+		session, err := model.GetSession(c.ctx, c.server.etcd, id)
+		if err != nil {
+			log.Printf("Error getting session: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+		c.updateSession(stringID, session)
+	}
+
+	if session, exists := c.sessionStates[stringID]; exists {
+		return &session
+	} else {
+		return nil
+	}
+}
+
+func (c connection) updateSession(id string, session *model.Session) {
+	if currentState, exists := c.sessionStates[id]; exists {
+		if session == nil {
+			c.deleteSession(id)
+			return
+		}
+		// Remove old active user if it exists
+		if currentState.activeUser != nil && session.UserID != *currentState.activeUser {
+			c.decrementActiveUserRef(*currentState.activeUser)
+			currentState.activeUser = nil
+		}
+
+		// Set as active user if we removed the old one or it doesn't exist
+		if currentState.activeUser == nil {
+			c.getOrCreateUser(session.UserID, false, true)
+			currentState.activeUser = &session.UserID
+		}
+
+		value, err := cbor.Marshal(session)
+		if err != nil {
+			log.Printf("Error marshaling session: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
 		if err := c.send(&WSMessage{
 			Loaded: true,
 			Updates: []Update{
-				{Key: "S", Value: value},
+				{Key: "S", Value: &value},
 			},
 		}); err != nil {
 			log.Printf("Error sending initial state: %v", err)
 			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
 		}
 	}
+}
+
+func (c connection) deleteSession(id string) {
+	if sessionState, exists := c.sessionStates[id]; exists {
+		if sessionState.activeUser != nil {
+			c.decrementActiveUserRef(*sessionState.activeUser)
+			sessionState.activeUser = nil
+		}
+
+		sessionKey := fmt.Sprintf("/S/%s", id)
+		err := c.ps.Unsubscribe(c.ctx, sessionKey)
+		if err != nil {
+			log.Printf("Error subscribing to session: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
+		delete(c.sessionStates, id)
+	}
+}
+
+func (c connection) getOrCreateUser(id uint64, incrementTeamRefCount bool, incrementActiveUser bool) *userState {
+	if _, exists := c.userStates[id]; !exists {
+		userKey := fmt.Sprintf("/u/%d", id)
+		err := c.ps.Subscribe(c.ctx, userKey)
+		if err != nil {
+			log.Printf("Error subscribing to user: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
+		userState := userState{
+			teams:              make(map[uint64]struct{}),
+			activeUserRefCount: 0,
+			teamRefCount:       0,
+		}
+
+		if incrementTeamRefCount {
+			userState.teamRefCount += 1
+		}
+		if incrementActiveUser {
+			userState.activeUserRefCount += 1
+		}
+
+		c.userStates[id] = userState
+
+		user, _, err := model.GetUser(c.ctx, c.server.etcd, id)
+		if err != nil {
+			log.Printf("Error getting user: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
+		c.updateUser(id, user)
+	}
+
+	if user, exists := c.userStates[id]; exists {
+		return &user
+	} else {
+		return nil
+	}
+}
+
+func (c connection) updateTeamSubscriptionStates(userState *userState) {
+	var desiredTeams = make(map[uint64]struct{})
+	// If active we use the teams for associated user model as desired state
+	if userState.activeUserRefCount > 0 {
+		desiredTeams = userState.user.Teams
+	}
+
+	for teamId := range desiredTeams {
+		if _, exists := userState.teams[teamId]; !exists {
+			c.getTeamAndIncrementRef(teamId)
+			userState.teams[teamId] = struct{}{}
+		}
+	}
+
+	for teamId := range userState.teams {
+		if _, exists := desiredTeams[teamId]; !exists {
+			c.decrementRefForTeam(teamId)
+			// We can concurrently delete from the map in golang https://go.dev/ref/spec#For_statements
+			delete(userState.teams, teamId)
+		}
+	}
+}
+
+func (c connection) updateUser(id uint64, user *model.User) {
+	// If we don't know about the user we continue
+	if currentState, exists := c.userStates[id]; exists {
+		if user == nil {
+			c.deleteUser(id)
+		} else {
+			currentState.user = *user
+			c.updateTeamSubscriptionStates(&currentState)
+			// TODO: Transmit user update
+		}
+	}
+}
+
+func (c connection) decrementActiveUserRef(id uint64) {
+	if userState, exists := c.userStates[id]; exists {
+		userState.activeUserRefCount -= 1
+		c.updateTeamSubscriptionStates(&userState)
+
+		if userState.teamRefCount == 0 && userState.activeUserRefCount == 0 {
+			c.deleteUser(id)
+		}
+	}
+}
+
+func (c connection) decrementTeamRefCountForUser(id uint64) {
+	if userState, exists := c.userStates[id]; exists {
+		userState.teamRefCount -= 1
+		if userState.teamRefCount == 0 && userState.activeUserRefCount == 0 {
+			c.deleteUser(id)
+		}
+	}
+}
+
+func (c connection) deleteUser(id uint64) {
+	userState, exists := c.userStates[id]
+	if !exists {
+		return
+	}
+
+	// iterate over teams and remove them
+	for teamId := range userState.teams {
+		c.decrementRefForTeam(teamId)
+		delete(userState.teams, teamId)
+	}
+
+	userKey := fmt.Sprintf("/u/%d", id)
+	err := c.ps.Unsubscribe(c.ctx, userKey)
+	if err != nil {
+		log.Printf("Error subscribing to user: %v", err)
+		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+	}
+}
+
+func (c connection) getTeamAndIncrementRef(id uint64) *teamState {
+	teamState := c.getOrCreateTeam(id)
+	teamState.refCount += 1
+	return teamState
+}
+
+func (c connection) getOrCreateTeam(id uint64) *teamState {
+	if _, exists := c.teamStates[id]; !exists {
+		teamKey := fmt.Sprintf("/t/%d", id)
+		err := c.ps.Subscribe(c.ctx, teamKey)
+		if err != nil {
+			log.Printf("Error subscribing to team: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
+		c.teamStates[id] = teamState{
+			users: make(map[uint64]struct{}),
+		}
+
+		team, _, err := model.GetTeam(c.ctx, c.server.etcd, id)
+		if err != nil {
+			log.Printf("Error getting user: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+
+		c.updateTeam(id, team)
+	}
+
+	if team, exists := c.teamStates[id]; exists {
+		return &team
+	} else {
+		return nil
+	}
+}
+
+func (c connection) updateTeam(id uint64, team *model.Team) {
+	if teamState, exists := c.teamStates[id]; exists {
+		if team == nil {
+			c.deleteTeam(id)
+		} else {
+			teamState.team = *team
+			for userId := range teamState.team.Users {
+				if _, exists := teamState.users[userId]; !exists {
+					c.getOrCreateUser(userId, true, false)
+					teamState.users[userId] = struct{}{}
+				}
+			}
+			for userId := range teamState.users {
+				if _, exists := teamState.team.Users[userId]; !exists {
+					c.decrementActiveUserRef(userId)
+					delete(teamState.users, userId)
+				}
+			}
+
+			// TODO: Transmit team
+		}
+	}
+}
+
+func (c connection) decrementRefForTeam(id uint64) {
+	teamState, exists := c.teamStates[id]
+	if !exists {
+		return
+	}
+	teamState.refCount -= 1
+	if teamState.refCount == 0 {
+		c.deleteTeam(id)
+	}
+}
+
+func (c connection) deleteTeam(id uint64) {
+	teamState, exists := c.teamStates[id]
+	if !exists {
+		return
+	}
+
+	// iterate over teams and delete them
+	for userID := range teamState.users {
+		c.decrementTeamRefCountForUser(userID)
+		delete(teamState.users, userID)
+	}
+
+	teamKey := fmt.Sprintf("/t/%d", id)
+	err := c.ps.Unsubscribe(c.ctx, teamKey)
+	if err != nil {
+		log.Printf("Error subscribing to team: %v", err)
+		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+	}
+
+	delete(c.teamStates, id)
 }
 
 type Update struct {
@@ -286,41 +578,27 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 }
 
 func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, connection *connection, startedCh chan<- struct{}) {
-	// FIXME
-	// Traverse connection->user->teams->{users,sites->{uploads,launches}}, (un)subscribing as needed
-	// Watch: redis SUB("/u/1") PSUB("/u/1/*")
-	// For now:
-	// expose the session as 'session' key
+	connection.getOrCreateSession(connection.sessionID)
 
-	sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(connection.sessionID))
-	err := connection.ps.Subscribe(ctx, sessionKey)
-	if err != nil {
-		log.Printf("Error subscribing to session: %v", err)
-		_ = c.Close(websocket.StatusInternalError, err.Error())
-	}
-
-	session, err := model.GetSession(ctx, s.etcd, connection.sessionID)
-	if err != nil {
-		log.Printf("Error getting session: %v", err)
-		_ = c.Close(websocket.StatusInternalError, err.Error())
-	}
-
-	sessionB, err := cbor.Marshal(session)
-	if err != nil {
-		log.Printf("Error marshaling session: %v", err)
-		_ = c.Close(websocket.StatusInternalError, err.Error())
-	}
-	connection.handleUpdate(sessionKey, &sessionB)
-
+	var err error
 	startedCh <- struct{}{}
 	for msg := range connection.ps.Channel() {
-		var value model.RedisValue
+		var value []byte
+		key := msg.Channel
 		if err = cbor.Unmarshal([]byte(msg.Payload), &value); err != nil {
 			log.Printf("Error unmarshaling message: %v", err)
 			_ = c.Close(websocket.StatusInternalError, err.Error())
 		}
-		connection.handleUpdate(msg.Channel, value)
 
+		if strings.HasPrefix("/S/", key) {
+			var session *model.Session
+			if value != nil {
+				if err = cbor.Unmarshal(value, session); err != nil {
+					log.Printf("Error unmarshaling session: %v", err)
+				}
+			}
+			connection.updateSession(key, session)
+		}
 		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, msg.Payload)
 	}
 }
