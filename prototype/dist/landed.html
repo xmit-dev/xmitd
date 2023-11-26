@@ -226,7 +226,6 @@
         >
           <h3 style="margin: 0; color: #000">Trial ends in 6 days</h3>
           <p>9€/year for sensible use.</p>
-          <div id="paypal-button"></div>
         </div>
         <div class="dsecs">
           <div class="dsec">
@@ -628,31 +627,6 @@
         s1.setAttribute("crossorigin", "*");
         s0.parentNode.insertBefore(s1, s0);
       })();
-    </script>
-    <script
-      src="https://www.paypal.com/sdk/js?client-id=Af9zd9y_18dVYt_mAqXEGIPwS5wQQsDvWtLtYYayvtxWVGoUY1Px03OKLez_2wGYuYAzpymkRv3JdOlN&vault=true&intent=subscription"
-      data-sdk-integration-source="button-factory"
-    ></script>
-    <script>
-      paypal
-        .Buttons({
-          style: {
-            shape: "rect",
-            color: "gold",
-            layout: "horizontal",
-          },
-          createSubscription: function (data, actions) {
-            return actions.subscription.create({
-              /* Creates the subscription */
-              plan_id: "P-4RL13534SY985790CMVGPVPA",
-              custom_id: "123456789",
-            });
-          },
-          onApprove: function (data, actions) {
-            console.log(data.subscriptionID);
-          },
-        })
-        .render("#paypal-button");
     </script>
   </body>
 </html>
