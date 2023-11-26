@@ -49,6 +49,10 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ispan.End()
 
 	if domain == nil {
+		if strings.HasPrefix(r.Host, "www.") {
+			http.Redirect(w, r, "https://"+r.Host[4:]+r.URL.Path, http.StatusMovedPermanently)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}

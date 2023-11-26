@@ -245,19 +245,26 @@ func main() {
 
 	c := &tls.Config{
 		GetCertificate: func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if info.ServerName == "" {
+			certName := info.ServerName
+			if certName == "" {
 				return nil, errors.New("no server name provided")
 			}
-			resp, err := e.Get(info.Context(), "/c/"+info.ServerName)
+			resp, err := e.Get(info.Context(), "/c/"+certName, etcdc.WithSerializable())
 			if err != nil {
 				return nil, err
 			}
-			kvs := resp.Kvs
-			if len(kvs) == 0 {
-				return nil, fmt.Errorf("no certificate found for %s", info.ServerName)
+			if len(resp.Kvs) == 0 && strings.HasPrefix(certName, "www.") {
+				certName = certName[4:]
+				resp, err = e.Get(info.Context(), "/c/"+certName, etcdc.WithSerializable())
+				if err != nil {
+					return nil, err
+				}
+			}
+			if len(resp.Kvs) == 0 {
+				return nil, fmt.Errorf("no certificate found for %s", certName)
 			}
 			t := shared.CertPair{}
-			if err = cbor.Unmarshal(kvs[0].Value, &t); err != nil {
+			if err = cbor.Unmarshal(resp.Kvs[0].Value, &t); err != nil {
 				return nil, err
 			}
 			pair, err := tls.X509KeyPair(t.Cert, t.Key)

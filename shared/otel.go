@@ -24,7 +24,7 @@ func SetupOTelSDK(ctx context.Context, serviceName string) (shutdown func(contex
 
 	res, err := newResource(serviceName)
 	if err != nil {
-
+		return nil, err
 	}
 
 	prop := newPropagator()

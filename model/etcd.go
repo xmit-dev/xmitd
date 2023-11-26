@@ -84,6 +84,7 @@ type Team struct {
 	Users           map[uint64]struct{} `cbor:"4,keyasint,omitempty"`
 	APIKeys         map[string]CredInfo `cbor:"5,keyasint,omitempty"`
 	DefaultSettings SiteSettings        `cbor:"6,keyasint,omitempty"`
+	FreeTierUntil   time.Time           `cbor:"7,keyasint,omitempty"`
 }
 
 type CredInfo struct {

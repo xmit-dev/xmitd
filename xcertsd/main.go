@@ -95,8 +95,14 @@ func (s *server) handle(domain string, ch chan struct{}) {
 }
 
 func (s *server) getCert(domain string) (time.Duration, error) {
+	var domains []string
+	if strings.HasPrefix(domain, "www.") {
+		domains = []string{domain}
+	} else {
+		domains = []string{domain, "www." + domain}
+	}
 	res, err := s.lego.Certificate.Obtain(certificate.ObtainRequest{
-		Domains: []string{domain},
+		Domains: domains,
 		Bundle:  true,
 	})
 	if err != nil {
@@ -181,6 +187,8 @@ func main() {
 	if err := e.Campaign(ctx, hostname); err != nil {
 		shared.Logger.Fatal("Failed to campaign for election", zap.Error(err))
 	}
+
+	shared.Logger.Info("Elected leader")
 
 	defer func() {
 		_ = e.Resign(ctx)
