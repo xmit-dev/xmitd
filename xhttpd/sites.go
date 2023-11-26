@@ -31,8 +31,9 @@ type CachedGzip struct {
 }
 
 type XmitTOML struct {
-	Fallback  string `toml:"fallback"`
-	FourOFour string `toml:"404"`
+	Fallback  string            `toml:"fallback"`
+	FourOFour string            `toml:"404"`
+	Headers   map[string]string `toml:"headers"`
 }
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +102,15 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	for key, value := range cfg.Headers {
+		if value == "" {
+			w.Header().Del(key)
+		} else {
+			w.Header().Set(key, value)
+		}
+	}
+
 	var hash *protocol.Hash
 	var name string
 	status := http.StatusOK

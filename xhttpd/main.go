@@ -50,11 +50,13 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attribute.KeyValue{Key: "url.path", Value: attribute.StringValue(path)},
 	)
 
-	w.Header().Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
-	w.Header().Add("X-Frame-Options", "SAMEORIGIN")
-	w.Header().Add("X-Content-Type-Options", "nosniff")
-	w.Header().Add("Referrer-Policy", "no-referrer")
-	w.Header().Add("Alt-Svc", "h3=\":443\"; ma=3600")
+	header := w.Header()
+	header.Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
+	header.Add("X-Frame-Options", "SAMEORIGIN")
+	header.Add("X-Content-Type-Options", "nosniff")
+	header.Add("Referrer-Policy", "no-referrer")
+	header.Add("Alt-Svc", "h3=\":443\"; ma=3600")
+	header.Add("Accept-Ranges", "bytes")
 	if r.Host == shared.OurDomain || strings.HasSuffix(r.Host, ".0."+shared.OurDomain) {
 		if strings.HasPrefix(r.URL.Path, "/api/cli/") {
 			s.serveCLI(w, r)

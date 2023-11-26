@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	BundleLookbackCount = 5
-	BundleLookbackTime  = -10 * time.Minute
+	LaunchLookbackCount   = 5
+	LaunchFallthroughTime = -10 * time.Minute
 )
 
 // ACME challenge is stored at /A/key -> token
@@ -295,9 +295,9 @@ func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, id uint64) (*Launch,
 // GetActiveBundles uses serializable reads for performance
 func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([]protocol.Hash, error) {
 	now := time.Now()
-	limit := now.Add(BundleLookbackTime)
+	limit := now.Add(LaunchFallthroughTime)
 
-	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(BundleLookbackCount), etcdc.WithSerializable())
+	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(LaunchLookbackCount), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
