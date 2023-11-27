@@ -140,8 +140,16 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
+	gzipRequested := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
 	b64hash := base64.RawURLEncoding.EncodeToString(hash[:])
-	etag := fmt.Sprintf("\"%s\"", b64hash)
+	var etag string
+	if gzipRequested {
+		etag = fmt.Sprintf("\"%sz\"", b64hash)
+	} else {
+		etag = fmt.Sprintf("\"%s\"", b64hash)
+	}
+
+	skipGzip := false
 	w.Header().Set("ETag", etag)
 
 	matches := strings.Split(r.Header.Get("If-None-Match"), ", ")
@@ -152,9 +160,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	skipGzip := false
-
-	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	if gzipRequested {
 		c, err := s.cache.Get("z" + b64hash)
 		if err == nil {
 			var cached CachedGzip
