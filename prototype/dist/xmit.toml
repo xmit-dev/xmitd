@@ -1,1 +1,7 @@
 404 = "404.html"
+[headers]
+access-control-allow-origin = "*"
+[[redirects]]
+from = "/new/(.*)"
+to = "/$1"
+permanent = true

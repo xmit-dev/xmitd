@@ -17,6 +17,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -30,10 +31,17 @@ type CachedGzip struct {
 	Data    []byte `cbor:"2,keyasint,omitempty"`
 }
 
+type Redirect struct {
+	From      string `toml:"from"`
+	To        string `toml:"to"`
+	Permanent bool   `toml:"permanent"`
+}
+
 type XmitTOML struct {
 	Fallback  string            `toml:"fallback"`
 	FourOFour string            `toml:"404"`
 	Headers   map[string]string `toml:"headers"`
+	Redirects []Redirect        `toml:"redirects"`
 }
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +129,23 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if hash == nil {
 		hash, name = findAssetInNodes(nodes, strings.Split(p+".html", "/"))
+	}
+	if hash == nil {
+		for _, redirect := range cfg.Redirects {
+			from, err := regexp.Compile(redirect.From)
+			if err != nil {
+				continue
+			}
+			if from.MatchString(r.URL.Path) {
+				to := from.ReplaceAllString(r.URL.Path, redirect.To)
+				code := http.StatusTemporaryRedirect
+				if redirect.Permanent {
+					code = http.StatusMovedPermanently
+				}
+				http.Redirect(w, r, to, code)
+				return
+			}
+		}
 	}
 	if hash == nil && cfg.Fallback != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"))
