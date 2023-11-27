@@ -256,8 +256,9 @@ search:
 			if index, ok := candidate.Children["index.html"]; ok {
 				return index.Hash, "index.html"
 			}
+		} else {
+			return candidate.Hash, lastPart
 		}
-		return candidate.Hash, lastPart
 	}
 	return nil, ""
 }
