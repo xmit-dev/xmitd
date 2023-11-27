@@ -458,7 +458,11 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/h/%s", payload), string(b))
+	r, err := etcd.Lease.Grant(ctx, 600)
+	if err != nil {
+		return fmt.Errorf("etcd lease failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/h/%s", payload), string(b), etcdc.WithLease(r.ID))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}

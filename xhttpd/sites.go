@@ -249,7 +249,7 @@ search:
 			if child, ok := candidate.Children[part]; ok {
 				candidate = child
 			} else {
-				break search
+				continue search
 			}
 		}
 		if candidate.Hash == nil {
