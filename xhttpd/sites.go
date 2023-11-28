@@ -98,16 +98,17 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ispan.End()
 
 	cfg := XmitTOML{}
-	cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"})
-	if cfgHash != nil {
-		cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])))
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		if err := toml.Unmarshal(cfgBytes, &cfg); err != nil {
-			internalError(w, err)
-			return
+	if len(nodes) > 0 {
+		if cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}); cfgHash != nil {
+			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])))
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			if err := toml.Unmarshal(cfgBytes, &cfg); err != nil {
+				internalError(w, err)
+				return
+			}
 		}
 	}
 
