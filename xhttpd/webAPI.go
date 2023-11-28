@@ -117,21 +117,30 @@ func (c connection) updateSession(id string, session *model.Session) {
 			currentState.activeUser = &session.UserID
 		}
 
-		value, err := cbor.Marshal(session)
+		c.transmitSessionState(session)
+	}
+}
+
+func (c connection) transmitSessionState(session *model.Session) {
+	var value *[]byte = nil
+
+	if session != nil {
+		intermediateVal, err := cbor.Marshal(session)
+		value = &intermediateVal
 		if err != nil {
 			log.Printf("Error marshaling session: %v", err)
 			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
 		}
+	}
 
-		if err := c.send(&WSMessage{
-			Loaded: true,
-			Updates: []Update{
-				{Key: "S", Value: &value},
-			},
-		}); err != nil {
-			log.Printf("Error sending initial state: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
+	if err := c.send(&WSMessage{
+		Loaded: true,
+		Updates: []Update{
+			{Key: "S", Value: value},
+		},
+	}); err != nil {
+		log.Printf("Error sending initial state: %v", err)
+		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
 	}
 }
 
@@ -150,6 +159,7 @@ func (c connection) deleteSession(id string) {
 		}
 
 		delete(c.sessionStates, id)
+		c.transmitSessionState(nil)
 	}
 }
 
@@ -216,16 +226,59 @@ func (c connection) updateTeamSubscriptionStates(userState *userState) {
 	}
 }
 
+func (c connection) transmitUserState(id uint64, userState *userState) {
+	var value *[]byte
+	if userState == nil {
+		user := userState.user
+		var cleanedUser = model.User{}
+		cleanedUser.ID = user.ID
+		cleanedUser.Name = user.Name
+		cleanedUser.Phone = user.Phone
+		cleanedUser.Email = user.Email
+		if userState.activeUserRefCount > 0 {
+			cleanedUser.APIKeys = make(map[string]model.CredInfo, len(user.APIKeys))
+			for key, value := range user.APIKeys {
+				cleanedUser.APIKeys[key[:1]] = value
+			}
+
+			cleanedUser.WebKeys = make(map[string]model.CredInfo, len(user.WebKeys))
+			for key, value := range user.APIKeys {
+				cleanedUser.APIKeys[key[:1]] = value
+			}
+			cleanedUser.Teams = user.Teams
+		} else {
+			cleanedUser.APIKeys = nil
+		}
+
+		intermediateValue, err := cbor.Marshal(cleanedUser)
+		value = &intermediateValue
+		if err != nil {
+			log.Printf("Error marshaling user: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+	}
+
+	if err := c.send(&WSMessage{
+		Updates: []Update{
+			{Key: []interface{}{"u", id}, Value: value},
+		},
+	}); err != nil {
+		log.Printf("Error sending initial state: %v", err)
+
+	}
+}
+
 func (c connection) updateUser(id uint64, user *model.User) {
 	// If we don't know about the user we continue
-	if currentState, exists := c.userStates[id]; exists {
-		if user == nil {
-			c.deleteUser(id)
-		} else {
-			currentState.user = *user
-			c.updateTeamSubscriptionStates(&currentState)
-			// TODO: Transmit user update
-		}
+	if user == nil {
+		c.deleteUser(id)
+		return
+	}
+
+	if userState, exists := c.userStates[id]; exists {
+		userState.user = *user
+		c.updateTeamSubscriptionStates(&userState)
+		c.transmitUserState(id, &userState)
 	}
 }
 
@@ -267,6 +320,8 @@ func (c connection) deleteUser(id uint64) {
 		log.Printf("Error subscribing to user: %v", err)
 		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
 	}
+
+	c.transmitUserState(id, nil)
 }
 
 func (c connection) getTeamAndIncrementRef(id uint64) *teamState {
@@ -323,8 +378,34 @@ func (c connection) updateTeam(id uint64, team *model.Team) {
 				}
 			}
 
-			// TODO: Transmit team
+			c.transmitTeamState(id, &teamState)
 		}
+	}
+}
+
+func (c connection) transmitTeamState(id uint64, teamState *teamState) {
+	var value *[]byte
+	if teamState != nil {
+		team := teamState.team
+		// Scrub api keys
+		team.APIKeys = make(map[string]model.CredInfo)
+
+		intermediateValue, err := cbor.Marshal(team)
+		value = &intermediateValue
+
+		if err != nil {
+			log.Printf("Error marshaling user: %v", err)
+			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		}
+	}
+
+	if err := c.send(&WSMessage{
+		Updates: []Update{
+			{Key: []interface{}{"u", id}, Value: value},
+		},
+	}); err != nil {
+		log.Printf("Error sending initial state: %v", err)
+
 	}
 }
 
@@ -359,6 +440,7 @@ func (c connection) deleteTeam(id uint64) {
 	}
 
 	delete(c.teamStates, id)
+	c.transmitTeamState(id, nil)
 }
 
 type Update struct {
