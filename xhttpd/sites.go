@@ -37,11 +37,17 @@ type Redirect struct {
 	Permanent bool   `toml:"permanent"`
 }
 
+type Header struct {
+	Name  string  `toml:"name"`
+	Value *string `toml:"value"`
+	On    *string `toml:"on"`
+}
+
 type XmitTOML struct {
-	Fallback  string            `toml:"fallback"`
-	FourOFour string            `toml:"404"`
-	Headers   map[string]string `toml:"headers"`
-	Redirects []Redirect        `toml:"redirects"`
+	Fallback  string     `toml:"fallback"`
+	FourOFour string     `toml:"404"`
+	Headers   []Header   `toml:"headers"`
+	Redirects []Redirect `toml:"redirects"`
 }
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
@@ -112,11 +118,23 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for key, value := range cfg.Headers {
-		if value == "" {
-			w.Header().Del(key)
+	for _, header := range cfg.Headers {
+		apply := false
+		if header.On == nil {
+			apply = true
 		} else {
-			w.Header().Set(key, value)
+			re, err := regexp.Compile(*header.On)
+			if err != nil {
+				continue
+			}
+			apply = re.MatchString(r.URL.Path)
+		}
+		if apply {
+			if header.Value == nil {
+				w.Header().Del(header.Name)
+			} else {
+				w.Header().Set(header.Name, *header.Value)
+			}
 		}
 	}
 

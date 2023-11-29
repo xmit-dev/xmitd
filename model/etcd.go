@@ -523,7 +523,7 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			UserID:     userID,
 			Enrollment: enrollment,
 		}
-		cb, err := cbor.Marshal(cred)
+		eb, err := cbor.Marshal(cred)
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
@@ -532,7 +532,7 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 				etcdc.Compare(etcdc.ModRevision(enrollmentKey), "=", 0)).
 			Then(
 				etcdc.OpPut(userKey, string(ub)),
-				etcdc.OpPut(enrollmentKey, string(cb)),
+				etcdc.OpPut(enrollmentKey, string(eb)),
 			).
 			Commit()
 		if err != nil {
