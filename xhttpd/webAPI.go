@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
@@ -629,7 +630,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		}
 
 		connection.flushTransmissions()
-		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, msg.Payload)
+		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, hex.EncodeToString(msg.Payload))
 	}
 }
 
