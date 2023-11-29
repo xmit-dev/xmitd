@@ -775,8 +775,14 @@ func (c connection) handleClientUpdates(updates []Update) {
 				if len(parts) > 1 {
 					switch parts[0] {
 					case "u":
-						// user
 						if uid, ok := parts[1].(uint64); ok {
+							// FIXME: only allow updating the current user!
+							if len(parts) == 2 && u.Value != nil {
+								if err := model.UpdateUser(c.ctx, c.server.etcd, uid, *u.Value); err != nil {
+									_ = c.sendWSError(fmt.Sprintf("Could not update user: %v", err))
+								}
+								continue
+							}
 							_ = c.sendWSError(fmt.Sprintf("Mutation for user #%d (%v) not available yet", uid, parts))
 							continue
 						}
