@@ -7,6 +7,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
+	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"time"
 )
@@ -78,13 +79,13 @@ type Launch struct {
 
 // Team is stored at /t/{ID}
 type Team struct {
-	ID              uint64              `cbor:"1,keyasint,omitempty"`
-	Name            string              `cbor:"2,keyasint,omitempty"`
-	Sites           map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
-	Users           map[uint64]struct{} `cbor:"4,keyasint,omitempty"`
-	APIKeys         map[string]CredInfo `cbor:"5,keyasint,omitempty"`
-	DefaultSettings SiteSettings        `cbor:"6,keyasint,omitempty"`
-	FreeTierUntil   time.Time           `cbor:"7,keyasint,omitempty"`
+	ID              uint64                     `cbor:"1,keyasint,omitempty"`
+	Name            string                     `cbor:"2,keyasint,omitempty"`
+	Sites           map[uint64]struct{}        `cbor:"3,keyasint,omitempty"`
+	Users           map[uint64]struct{}        `cbor:"4,keyasint,omitempty"`
+	APIKeys         map[protocol.Hash]CredInfo `cbor:"5,keyasint,omitempty"`
+	DefaultSettings SiteSettings               `cbor:"6,keyasint,omitempty"`
+	FreeTierUntil   time.Time                  `cbor:"7,keyasint,omitempty"`
 }
 
 type CredInfo struct {
@@ -95,13 +96,13 @@ type CredInfo struct {
 
 // User is stored at /u/{ID}
 type User struct {
-	ID      uint64              `cbor:"1,keyasint,omitempty"`
-	Name    string              `cbor:"2,keyasint,omitempty"`
-	Teams   map[uint64]struct{} `cbor:"3,keyasint,omitempty"`
-	APIKeys map[string]CredInfo `cbor:"4,keyasint,omitempty"`
-	WebKeys map[string]CredInfo `cbor:"5,keyasint,omitempty"`
-	Phone   string              `cbor:"6,keyasint,omitempty"`
-	Email   string              `cbor:"7,keyasint,omitempty"`
+	ID      uint64                     `cbor:"1,keyasint,omitempty"`
+	Name    string                     `cbor:"2,keyasint,omitempty"`
+	Teams   map[uint64]struct{}        `cbor:"3,keyasint,omitempty"`
+	APIKeys map[protocol.Hash]CredInfo `cbor:"4,keyasint,omitempty"`
+	WebKeys map[string]CredInfo        `cbor:"5,keyasint,omitempty"`
+	Phone   string                     `cbor:"6,keyasint,omitempty"`
+	Email   string                     `cbor:"7,keyasint,omitempty"`
 }
 
 type APIKeyType uint8
@@ -339,7 +340,8 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 }
 
 func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyLookup, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", key))
+	hash := protocol.Hash(blake3.Sum256([]byte(key)))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -353,12 +355,12 @@ func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyL
 	return &a, nil
 }
 
-func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, key string, a *APIKeyLookup) error {
+func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, keyHash protocol.Hash, a *APIKeyLookup) error {
 	b, err := cbor.Marshal(a)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/a/%s", key), string(b))
+	_, err = etcd.Put(ctx, fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(keyHash[:])), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}

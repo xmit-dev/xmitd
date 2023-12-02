@@ -12,6 +12,7 @@ import (
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmit/protocol"
 	"go.opentelemetry.io/otel"
 	"io"
 	"log"
@@ -630,7 +631,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		}
 
 		connection.flushTransmissions()
-		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, hex.EncodeToString(msg.Payload))
+		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, hex.EncodeToString([]byte(msg.Payload)))
 	}
 }
 
@@ -696,14 +697,14 @@ func (c connection) transmitUserState(id uint64, userState *userState) {
 		cleanedUser.Phone = user.Phone
 		cleanedUser.Email = user.Email
 		if userState.activeUserRefCount > 0 {
-			cleanedUser.APIKeys = make(map[string]model.CredInfo, len(user.APIKeys))
+			cleanedUser.APIKeys = make(map[protocol.Hash]model.CredInfo, len(user.APIKeys))
 			for key, value := range user.APIKeys {
-				cleanedUser.APIKeys[key[:1]] = value
+				cleanedUser.APIKeys[key] = value
 			}
 
 			cleanedUser.WebKeys = make(map[string]model.CredInfo, len(user.WebKeys))
 			for key, value := range user.APIKeys {
-				cleanedUser.APIKeys[key[:1]] = value
+				cleanedUser.APIKeys[key] = value
 			}
 			cleanedUser.Teams = user.Teams
 		}
@@ -731,7 +732,7 @@ func (c connection) transmitTeamState(id uint64, teamState *teamState) {
 	if teamState != nil {
 		team := teamState.team
 		// Scrub api keys
-		team.APIKeys = make(map[string]model.CredInfo)
+		team.APIKeys = make(map[protocol.Hash]model.CredInfo)
 
 		intermediateValue, err := cbor.Marshal(team)
 		value = &intermediateValue

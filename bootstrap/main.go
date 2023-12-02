@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmit/protocol"
+	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
 )
@@ -19,6 +21,7 @@ func main() {
 		log.Fatalf("Failed to generate API key (%s)", err)
 	}
 	key := base64.RawURLEncoding.EncodeToString(b[:])
+	keyHash := protocol.Hash(blake3.Sum256([]byte(key)))
 
 	etcd, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
@@ -28,7 +31,7 @@ func main() {
 		_ = etcd.Close()
 	}()
 
-	if err = model.CreateAPIKeyLookup(ctx, etcd, key, &(model.APIKeyLookup{})); err != nil {
+	if err = model.CreateAPIKeyLookup(ctx, etcd, keyHash, &(model.APIKeyLookup{})); err != nil {
 		log.Fatalf("Failed to create API key lookup (%s)", err)
 	}
 
@@ -37,8 +40,8 @@ func main() {
 		Teams: map[uint64]struct{}{
 			0: {},
 		},
-		APIKeys: map[string]model.CredInfo{
-			key: {},
+		APIKeys: map[protocol.Hash]model.CredInfo{
+			keyHash: {},
 		},
 	})); err != nil {
 		log.Fatalf("Failed to create user (%s)", err)
