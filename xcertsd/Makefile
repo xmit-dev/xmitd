@@ -1,6 +1,6 @@
 .PHONY: deploy
 deploy:
 	GOOS=linux GOARCH=arm64 go build -o xcertsd .
-	rsync -aP xcertsd xmit0: && ssh xmit0 'bash -c "install xcertsd /usr/local/bin/xcertsd && systemctl restart xcertsd"'
-	rsync -aP xcertsd xmit1: && ssh xmit1 'bash -c "install xcertsd /usr/local/bin/xcertsd && systemctl restart xcertsd"'
-	rsync -aP xcertsd xmit2: && ssh xmit2 'bash -c "install xcertsd /usr/local/bin/xcertsd && systemctl restart xcertsd"'
+	rsync -aP xcertsd x0: && ssh x0 'bash -c "install xcertsd /usr/local/bin/xcertsd && systemctl restart xcertsd"'
+	rsync -aP xcertsd x1: && ssh x1 'bash -c "install xcertsd /usr/local/bin/xcertsd && systemctl restart xcertsd"'
+	rsync -aP xcertsd x2: && ssh x2 'bash -c "install xcertsd /usr/local/bin/xcertsd && systemctl restart xcertsd"'

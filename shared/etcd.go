@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	EtcdEndpoints = []string{"xmit0i.srv.us:2379", "xmit1i.srv.us:2379", "xmit2i.srv.us:2379"}
+	EtcdEndpoints = []string{"x0i.xmit.dev:2379", "x1i.xmit.dev:2379", "x2i.xmit.dev:2379"}
 	EtcdConfig    etcdc.Config
 )
 

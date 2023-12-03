@@ -582,7 +582,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 	var err error
 	startedCh <- struct{}{}
 	for msg := range connection.ps.Channel() {
-		var value []byte
+		var value *[]byte
 		key := msg.Channel
 		if err = cbor.Unmarshal([]byte(msg.Payload), &value); err != nil {
 			log.Printf("Error unmarshaling message: %v", err)
@@ -592,7 +592,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		if strings.HasPrefix("/S/", key) {
 			var session *model.Session
 			if value != nil {
-				if err = cbor.Unmarshal(value, session); err != nil {
+				if err = cbor.Unmarshal(*value, session); err != nil {
 					log.Printf("Error unmarshaling session: %v", err)
 				}
 			}
@@ -603,7 +603,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		if strings.HasPrefix("/u/", key) {
 			var userModel *model.User
 			if value != nil {
-				if err = cbor.Unmarshal(value, userModel); err != nil {
+				if err = cbor.Unmarshal(*value, userModel); err != nil {
 					log.Printf("Error unmarshaling user: %v", err)
 				}
 			}
@@ -618,7 +618,7 @@ func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, co
 		if strings.HasPrefix("/t/", key) {
 			var teamModel *model.Team
 			if value != nil {
-				if err = cbor.Unmarshal(value, teamModel); err != nil {
+				if err = cbor.Unmarshal(*value, teamModel); err != nil {
 					log.Printf("Error unmarshaling team: %v", err)
 				}
 			}
