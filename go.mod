@@ -14,7 +14,7 @@ require (
 	github.com/likexian/doh-go v0.6.4
 	github.com/miekg/dns v1.1.57
 	github.com/pelletier/go-toml/v2 v2.1.0
-	github.com/quic-go/quic-go v0.40.0
+	github.com/quic-go/quic-go v0.40.1
 	github.com/redis/go-redis/v9 v9.3.0
 	github.com/xmit-co/xmit v0.1.8
 	github.com/zeebo/blake3 v0.2.3
