@@ -68,7 +68,7 @@ func (s *server) handle(domain string, ch chan struct{}) {
 			if err != nil {
 				shared.Logger.Error("Failed to get certs", zap.String("domain", domain), zap.Error(err))
 			}
-			if len(kvs.Kvs) == 0 {
+			if len(kvs.Kvs) == 0 || sleep < 0 {
 				sleep, err = s.getCert(domain)
 				if err != nil {
 					shared.Logger.Warn("Failed to get cert", zap.String("domain", domain), zap.Error(err))

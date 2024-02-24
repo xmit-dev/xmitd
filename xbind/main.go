@@ -67,6 +67,13 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 				},
 			},
 		})
+	} else if r.Question[0].Qtype == dns.TypeCAA {
+		m.Answer = append(m.Answer, &dns.CAA{
+			Hdr:   dns.RR_Header{Name: name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+			Flag:  0,
+			Tag:   "issue",
+			Value: "letsencrypt.org",
+		})
 	} else {
 		pool.RLock()
 		for k := range pool.Servers {
