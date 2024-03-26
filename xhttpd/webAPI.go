@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
@@ -12,13 +12,12 @@ import (
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
-	"github.com/xmit-co/xmit/protocol"
 	"go.opentelemetry.io/otel"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"nhooyr.io/websocket"
-	"strconv"
 	"strings"
 )
 
@@ -27,341 +26,36 @@ var (
 	cliTracer = otel.Tracer("cli")
 )
 
-type teamState struct {
-	users    map[uint64]struct{}
-	refCount uint64
-	team     model.Team
-}
-
-type userState struct {
-	teams map[uint64]struct{}
-
-	// This only used when we are switching to a user as active
-	user model.User
-
-	activeUserRefCount uint64
-	teamRefCount       uint64
-}
-
-type sessionState struct {
-	// This could be an id instead of a pointer
-	activeUser *uint64
-
-	model model.Session
-}
-
-type nodesUpdated struct {
-	users    map[uint64]struct{}
-	teams    map[uint64]struct{}
-	sessions map[string]struct{}
-}
-
 type connection struct {
-	server        *server
-	ws            *websocket.Conn
-	ctx           context.Context
-	sessionID     []byte
-	ps            *redis.PubSub
-	nodesUpdated  *nodesUpdated
-	userStates    map[uint64]*userState
-	sessionStates map[string]*sessionState
-	teamStates    map[uint64]*teamState
+	server    *server
+	ws        *websocket.Conn
+	ctx       context.Context
+	sessionID []byte
+	userID    uint64
+	ps        *redis.PubSub
+	read      map[string][]byte
+	sent      map[string][]byte
+	subs      map[string]struct{}
 }
 
 func (s server) createConnection(ctx context.Context, ws *websocket.Conn, id []byte) *connection {
 	ps := s.redis.Subscribe(ctx)
-	nodesUpdated := &nodesUpdated{
-		users:    make(map[uint64]struct{}),
-		teams:    make(map[uint64]struct{}),
-		sessions: make(map[string]struct{}),
-	}
 	return &connection{
-		server:        &s,
-		ctx:           ctx,
-		ws:            ws,
-		sessionID:     id,
-		ps:            ps,
-		nodesUpdated:  nodesUpdated,
-		sessionStates: make(map[string]*sessionState),
-		userStates:    make(map[uint64]*userState),
-		teamStates:    make(map[uint64]*teamState),
+		server:    &s,
+		ctx:       ctx,
+		ws:        ws,
+		sessionID: id,
+		userID:    math.MaxUint64,
+		ps:        ps,
+		read:      make(map[string][]byte),
+		sent:      make(map[string][]byte),
+		subs:      make(map[string]struct{}),
 	}
-}
-
-func (c connection) getOrCreateSession(id []byte) {
-	stringID := base64.RawURLEncoding.EncodeToString(id)
-	if _, exists := c.sessionStates[stringID]; !exists {
-		sessionKey := fmt.Sprintf("/S/%s", stringID)
-		err := c.ps.Subscribe(c.ctx, sessionKey)
-		if err != nil {
-			log.Printf("Error subscribing to session: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-
-		c.sessionStates[stringID] = &sessionState{
-			activeUser: nil,
-		}
-
-		session, err := model.GetSession(c.ctx, c.server.etcd, id)
-		if err != nil {
-			log.Printf("Error getting session: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-		c.updateSession(stringID, session)
-	}
-}
-
-func (c connection) updateSession(id string, session *model.Session) {
-	if session == nil {
-		c.deleteSession(id)
-		return
-	}
-
-	if sessionState, exists := c.sessionStates[id]; exists {
-		c.nodesUpdated.sessions[id] = struct{}{}
-		sessionState.model = *session
-		// Remove old active user if it exists
-		if sessionState.activeUser != nil && session.UserID != *sessionState.activeUser {
-			c.decrementActiveUserRef(*sessionState.activeUser)
-			sessionState.activeUser = nil
-		}
-
-		// Set as active user if we removed the old one or it doesn't exist
-		if sessionState.activeUser == nil {
-			c.getOrCreateUser(session.UserID, false, true)
-			sessionState.activeUser = &session.UserID
-		}
-	}
-}
-
-func (c connection) deleteSession(id string) {
-	if sessionState, exists := c.sessionStates[id]; exists {
-		c.nodesUpdated.sessions[id] = struct{}{}
-		if sessionState.activeUser != nil {
-			c.decrementActiveUserRef(*sessionState.activeUser)
-			sessionState.activeUser = nil
-		}
-
-		sessionKey := fmt.Sprintf("/S/%s", id)
-		err := c.ps.Unsubscribe(c.ctx, sessionKey)
-		if err != nil {
-			log.Printf("Error subscribing to session: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-
-		delete(c.sessionStates, id)
-	}
-}
-
-func (c connection) getOrCreateUser(id uint64, incrementTeamRefCount bool, incrementActiveUser bool) {
-	if _, exists := c.userStates[id]; !exists {
-		c.nodesUpdated.users[id] = struct{}{}
-		userKey := fmt.Sprintf("/u/%d", id)
-		err := c.ps.Subscribe(c.ctx, userKey)
-		if err != nil {
-			log.Printf("Error subscribing to user: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-
-		userState := &userState{
-			teams:              make(map[uint64]struct{}),
-			activeUserRefCount: 0,
-			teamRefCount:       0,
-		}
-
-		if incrementTeamRefCount {
-			userState.teamRefCount += 1
-		}
-		if incrementActiveUser {
-			userState.activeUserRefCount += 1
-		}
-
-		c.userStates[id] = userState
-
-		user, _, err := model.GetUser(c.ctx, c.server.etcd, id)
-		if err != nil {
-			log.Printf("Error getting user: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-
-		c.updateUser(id, user)
-	}
-}
-
-func (c connection) updateTeamSubscriptionStates(userState *userState) {
-	var desiredTeams = make(map[uint64]struct{})
-	// If active we use the teams for associated user model as desired state
-	if userState.activeUserRefCount > 0 {
-		desiredTeams = userState.user.Teams
-	}
-
-	for teamId := range desiredTeams {
-		if _, exists := userState.teams[teamId]; !exists {
-			c.getTeamAndIncrementRef(teamId)
-			userState.teams[teamId] = struct{}{}
-		}
-	}
-
-	for teamId := range userState.teams {
-		if _, exists := desiredTeams[teamId]; !exists {
-			c.decrementRefForTeam(teamId)
-			// We can concurrently delete from the map in golang https://go.dev/ref/spec#For_statements
-			delete(userState.teams, teamId)
-		}
-	}
-}
-
-func (c connection) updateUser(id uint64, user *model.User) {
-	// If we don't know about the user we continue
-	if user == nil {
-		c.deleteUser(id)
-		return
-	}
-
-	if userState, exists := c.userStates[id]; exists {
-		c.nodesUpdated.users[id] = struct{}{}
-		userState.user = *user
-		c.updateTeamSubscriptionStates(userState)
-	}
-}
-
-func (c connection) decrementActiveUserRef(id uint64) {
-	if userState, exists := c.userStates[id]; exists {
-		userState.activeUserRefCount -= 1
-		c.updateTeamSubscriptionStates(userState)
-
-		if userState.teamRefCount == 0 && userState.activeUserRefCount == 0 {
-			c.deleteUser(id)
-		}
-	}
-}
-
-func (c connection) decrementTeamRefCountForUser(id uint64) {
-	if userState, exists := c.userStates[id]; exists {
-		userState.teamRefCount -= 1
-		if userState.teamRefCount == 0 && userState.activeUserRefCount == 0 {
-			c.deleteUser(id)
-		}
-	}
-}
-
-func (c connection) deleteUser(id uint64) {
-	userState, exists := c.userStates[id]
-	if !exists {
-		return
-	}
-	c.nodesUpdated.users[id] = struct{}{}
-
-	// iterate over teams and remove them
-	for teamId := range userState.teams {
-		c.decrementRefForTeam(teamId)
-		delete(userState.teams, teamId)
-	}
-
-	userKey := fmt.Sprintf("/u/%d", id)
-	err := c.ps.Unsubscribe(c.ctx, userKey)
-	if err != nil {
-		log.Printf("Error subscribing to user: %v", err)
-		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-	}
-}
-
-func (c connection) getTeamAndIncrementRef(id uint64) *teamState {
-	teamState := c.getOrCreateTeam(id)
-	teamState.refCount += 1
-	return teamState
-}
-
-func (c connection) getOrCreateTeam(id uint64) *teamState {
-	if _, exists := c.teamStates[id]; !exists {
-		c.nodesUpdated.teams[id] = struct{}{}
-		teamKey := fmt.Sprintf("/t/%d", id)
-		err := c.ps.Subscribe(c.ctx, teamKey)
-		if err != nil {
-			log.Printf("Error subscribing to team: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-
-		c.teamStates[id] = &teamState{
-			users: make(map[uint64]struct{}),
-		}
-
-		team, _, err := model.GetTeam(c.ctx, c.server.etcd, id)
-		if err != nil {
-			log.Printf("Error getting user: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-
-		c.updateTeam(id, team)
-	}
-
-	if team, exists := c.teamStates[id]; exists {
-		return team
-	} else {
-		return nil
-	}
-}
-
-func (c connection) updateTeam(id uint64, team *model.Team) {
-	if teamState, exists := c.teamStates[id]; exists {
-		c.nodesUpdated.teams[id] = struct{}{}
-		if team == nil {
-			c.deleteTeam(id)
-		} else {
-			teamState.team = *team
-			for userId := range teamState.team.Users {
-				if _, exists := teamState.users[userId]; !exists {
-					c.getOrCreateUser(userId, true, false)
-					teamState.users[userId] = struct{}{}
-				}
-			}
-			for userId := range teamState.users {
-				if _, exists := teamState.team.Users[userId]; !exists {
-					c.decrementActiveUserRef(userId)
-					delete(teamState.users, userId)
-				}
-			}
-		}
-	}
-}
-
-func (c connection) decrementRefForTeam(id uint64) {
-	teamState, exists := c.teamStates[id]
-	if !exists {
-		return
-	}
-	teamState.refCount -= 1
-	if teamState.refCount == 0 {
-		c.deleteTeam(id)
-	}
-}
-
-func (c connection) deleteTeam(id uint64) {
-	teamState, exists := c.teamStates[id]
-	if !exists {
-		return
-	}
-	c.nodesUpdated.teams[id] = struct{}{}
-
-	// iterate over teams and delete them
-	for userID := range teamState.users {
-		c.decrementTeamRefCountForUser(userID)
-		delete(teamState.users, userID)
-	}
-
-	teamKey := fmt.Sprintf("/t/%d", id)
-	err := c.ps.Unsubscribe(c.ctx, teamKey)
-	if err != nil {
-		log.Printf("Error subscribing to team: %v", err)
-		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-	}
-
-	delete(c.teamStates, id)
 }
 
 type Update struct {
 	_     struct{} `cbor:",toarray"`
-	Key   interface{}
+	Key   []byte
 	Value *[]byte
 }
 
@@ -399,16 +93,16 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c connection) send(m *WSMessage) error {
+func (conn *connection) send(m *WSMessage) error {
 	b, err := cbor.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("could not marshal message: %w", err)
 	}
-	return c.ws.Write(c.ctx, websocket.MessageBinary, b)
+	return conn.ws.Write(conn.ctx, websocket.MessageBinary, b)
 }
 
-func (c connection) sendWSError(message string) error {
-	return c.send(&WSMessage{
+func (conn *connection) sendWSError(message string) error {
+	return conn.send(&WSMessage{
 		Errors: []WSError{{Message: message}},
 	})
 }
@@ -432,10 +126,22 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 		_ = c.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
-	connection := s.createConnection(ctx, c, sessionID)
-	startedCh := make(chan struct{})
-	go s.synchronizeConnection(ctx, c, connection, startedCh)
-	<-startedCh
+	conn := s.createConnection(ctx, c, sessionID)
+
+	if sessionID == nil {
+		if err := conn.send(&WSMessage{
+			Loaded: true,
+		}); err != nil {
+			log.Printf("Error sending loaded message for empty session: %v", err)
+		}
+		return
+	}
+
+	go func() {
+		if err := s.keepSessionSynced(conn); err != nil {
+			log.Printf("Error syncing session: %v", err)
+		}
+	}()
 
 	for {
 		t, b, err := c.Read(ctx)
@@ -447,14 +153,14 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 			return
 		}
 		if t == websocket.MessageText {
-			if err = connection.sendWSError("expected binary message"); err != nil {
+			if err = conn.sendWSError("expected binary message"); err != nil {
 				log.Printf("Error sending error: %v", err)
 				return
 			}
 		}
 		var m WSMessage
 		if err := cbor.Unmarshal(b, &m); err != nil {
-			if err = connection.sendWSError("couldn't parse message"); err != nil {
+			if err = conn.sendWSError("couldn't parse message"); err != nil {
 				log.Printf("Error sending error: %v", err)
 				return
 			}
@@ -465,19 +171,19 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 			}
 		}
 		if len(m.Updates) > 0 {
-			connection.handleClientUpdates(m.Updates)
+			conn.handleClientUpdates(m.Updates)
 		}
 	}
 }
 
 func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
-	bytes, err := io.ReadAll(r.Body)
+	bs, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	var e model.Enrollment
-	if err := cbor.Unmarshal(bytes, &e); err != nil {
+	if err := cbor.Unmarshal(bs, &e); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -527,13 +233,13 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 }
 
 func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []byte) {
-	bytes, err := io.ReadAll(r.Body)
+	bs, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	var signIn model.Signin
-	if err = cbor.Unmarshal(bytes, &signIn); err != nil {
+	if err = cbor.Unmarshal(bs, &signIn); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -575,224 +281,233 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s server) synchronizeConnection(ctx context.Context, c *websocket.Conn, connection *connection, startedCh chan<- struct{}) {
-	connection.getOrCreateSession(connection.sessionID)
-	connection.flushTransmissions()
-
-	var err error
-	startedCh <- struct{}{}
-	for msg := range connection.ps.Channel() {
-		var value *[]byte
+func (s server) keepSessionSynced(conn *connection) error {
+	if err := conn.syncState(true); err != nil {
+		return err
+	}
+	for msg := range conn.ps.Channel() {
+		var val *[]byte
 		key := msg.Channel
-		if err = cbor.Unmarshal([]byte(msg.Payload), &value); err != nil {
-			log.Printf("Error unmarshaling message: %v", err)
-			_ = c.Close(websocket.StatusInternalError, err.Error())
+		log.Printf("Got message for %s", key)
+		if err := cbor.Unmarshal([]byte(msg.Payload), &val); err != nil {
+			return err
 		}
-
-		if strings.HasPrefix("/S/", key) {
-			var session *model.Session
-			if value != nil {
-				if err = cbor.Unmarshal(*value, session); err != nil {
-					log.Printf("Error unmarshaling session: %v", err)
-				}
-			}
-			id := strings.TrimPrefix(key, "/S/")
-			connection.updateSession(id, session)
-		}
-
-		if strings.HasPrefix("/u/", key) {
-			var userModel *model.User
-			if value != nil {
-				if err = cbor.Unmarshal(*value, userModel); err != nil {
-					log.Printf("Error unmarshaling user: %v", err)
-				}
-			}
-			id, err := strconv.ParseUint(strings.TrimPrefix(key, "/u/"), 10, 64)
-			if err != nil {
-				log.Printf("Error parsing user id: %v", err)
-				continue
-			}
-			connection.updateUser(id, userModel)
-		}
-
-		if strings.HasPrefix("/t/", key) {
-			var teamModel *model.Team
-			if value != nil {
-				if err = cbor.Unmarshal(*value, teamModel); err != nil {
-					log.Printf("Error unmarshaling team: %v", err)
-				}
-			}
-			id, err := strconv.ParseUint(strings.TrimPrefix(key, "/t/"), 10, 64)
-			if err != nil {
-				log.Printf("Error parsing team id: %v", err)
-				continue
-			}
-			connection.updateTeam(id, teamModel)
-		}
-
-		connection.flushTransmissions()
-		log.Printf("Would have propagated a change to %s (%s)", msg.Channel, hex.EncodeToString([]byte(msg.Payload)))
-	}
-}
-
-func (c connection) flushTransmissions() {
-	for sessionId := range c.nodesUpdated.sessions {
-		if sessionState, exists := c.sessionStates[sessionId]; exists {
-			c.transmitSessionState(sessionState)
+		if val == nil {
+			delete(conn.read, key)
 		} else {
-			c.transmitSessionState(nil)
+			conn.read[key] = *val
 		}
-		delete(c.nodesUpdated.sessions, sessionId)
-	}
-
-	for userId := range c.nodesUpdated.users {
-		if userState, exists := c.userStates[userId]; exists {
-			c.transmitUserState(userId, userState)
-		} else {
-			c.transmitUserState(userId, nil)
+		if err := conn.syncState(false); err != nil {
+			return err
 		}
-		delete(c.nodesUpdated.users, userId)
 	}
-
-	for teamId := range c.nodesUpdated.teams {
-		if teamState, exists := c.teamStates[teamId]; exists {
-			c.transmitTeamState(teamId, teamState)
-		} else {
-			c.transmitTeamState(teamId, nil)
-		}
-		delete(c.nodesUpdated.teams, teamId)
-	}
+	return nil
 }
 
-func (c connection) transmitSessionState(session *sessionState) {
-	var value *[]byte = nil
-
-	if session != nil {
-		intermediateVal, err := cbor.Marshal(session.model)
-		value = &intermediateVal
-		if err != nil {
-			log.Printf("Error marshaling session: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-	}
-
-	if err := c.send(&WSMessage{
-		Loaded: true,
-		Updates: []Update{
-			{Key: "S", Value: value},
-		},
-	}); err != nil {
-		log.Printf("Error sending initial state: %v", err)
-		_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-	}
+type traversal struct {
+	ctx   context.Context
+	conn  *connection
+	seen  map[string]struct{}
+	built map[string][]byte
 }
 
-func (c connection) transmitUserState(id uint64, userState *userState) {
-	var value *[]byte
-	if userState != nil {
-		user := userState.user
-		var cleanedUser = model.User{}
-		cleanedUser.ID = user.ID
-		cleanedUser.Name = user.Name
-		cleanedUser.Phone = user.Phone
-		cleanedUser.Email = user.Email
-		if userState.activeUserRefCount > 0 {
-			cleanedUser.APIKeys = make(map[protocol.Hash]model.CredInfo, len(user.APIKeys))
-			for key, value := range user.APIKeys {
-				cleanedUser.APIKeys[key] = value
-			}
-
-			cleanedUser.WebKeys = make(map[string]model.CredInfo, len(user.WebKeys))
-			for key, value := range user.APIKeys {
-				cleanedUser.APIKeys[key] = value
-			}
-			cleanedUser.Teams = user.Teams
+func (t *traversal) Of(key string) error {
+	if _, ok := t.seen[key]; ok {
+		return nil
+	}
+	t.seen[key] = struct{}{}
+	if _, ok := t.conn.subs[key]; !ok {
+		if err := t.conn.ps.Subscribe(t.conn.ctx, key); err != nil {
+			return err
 		}
-
-		intermediateValue, err := cbor.Marshal(cleanedUser)
-		value = &intermediateValue
-		if err != nil {
-			log.Printf("Error marshaling user: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
+		t.conn.subs[key] = struct{}{}
+	}
+	if _, ok := t.conn.read[key]; !ok {
+		if kvs, err := t.conn.server.etcd.Get(t.ctx, key); err != nil {
+			return fmt.Errorf("could not get %v: %v", key, err)
+		} else if len(kvs.Kvs) > 0 {
+			t.conn.read[key] = kvs.Kvs[0].Value
 		}
 	}
-
-	if err := c.send(&WSMessage{
-		Updates: []Update{
-			{Key: []interface{}{"u", id}, Value: value},
-		},
-	}); err != nil {
-		log.Printf("Error sending initial state: %v", err)
-
+	updates, others, err := t.Extract(key)
+	if err != nil {
+		return fmt.Errorf("extraction of %v failed: %v", key, err)
 	}
-}
-
-func (c connection) transmitTeamState(id uint64, teamState *teamState) {
-	var value *[]byte
-	if teamState != nil {
-		team := teamState.team
-		// Scrub api keys
-		team.APIKeys = make(map[protocol.Hash]model.CredInfo)
-
-		intermediateValue, err := cbor.Marshal(team)
-		value = &intermediateValue
-
-		if err != nil {
-			log.Printf("Error marshaling user: %v", err)
-			_ = c.ws.Close(websocket.StatusInternalError, err.Error())
-		}
-	}
-
-	if err := c.send(&WSMessage{
-		Updates: []Update{
-			{Key: []interface{}{"u", id}, Value: value},
-		},
-	}); err != nil {
-		log.Printf("Error sending initial state: %v", err)
-
-	}
-}
-
-func (c connection) handleClientUpdates(updates []Update) {
 	for _, u := range updates {
-		switch u.Key {
+		v := *u.Value
+		t.built[string(u.Key)] = v
+	}
+	for _, k := range others {
+		if err := t.Of(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *traversal) Extract(key string) ([]Update, []string, error) {
+	read := t.conn.read[key]
+	if strings.HasPrefix(key, "/S/") {
+		var s model.Session
+		if err := cbor.Unmarshal(read, &s); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		} else {
+			t.conn.userID = s.UserID
+			k, err := cbor.Marshal("S")
+			if err != nil {
+				return nil, nil, fmt.Errorf("cbor marshal of session key failed: %v", err)
+			}
+			return []Update{
+					{Key: k, Value: &read},
+				}, []string{
+					fmt.Sprintf("/u/%d", s.UserID),
+				}, nil
+		}
+	} else if strings.HasPrefix(key, "/u/") {
+		var u model.User
+		if err := cbor.Unmarshal(read, &u); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := cbor.Marshal([]interface{}{"u", u.ID})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of user key failed: %v", err)
+		}
+		if t.conn.userID != u.ID {
+			u.Phone = ""
+			u.Email = ""
+			u.APIKeys = nil
+			u.WebKeys = nil
+			u.Teams = nil
+		}
+		b, err := cbor.Marshal(u)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of user value failed: %v", err)
+		}
+		var teamKeys []string
+		for t := range u.Teams {
+			teamKeys = append(teamKeys, fmt.Sprintf("/t/%d", t))
+		}
+		return []Update{
+			{Key: k, Value: &b},
+		}, teamKeys, nil
+	} else if strings.HasPrefix(key, "/t/") {
+		var t model.Team
+		var toTraverse []string
+		if err := cbor.Unmarshal(read, &t); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := cbor.Marshal([]interface{}{"t", t.ID})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of team key failed: %v", err)
+		}
+		// Append sites & stuff to toTraverse
+		return []Update{
+			{Key: k, Value: &read},
+		}, toTraverse, nil
+	} else {
+		return nil, nil, fmt.Errorf("we don't know how to extract from %s", key)
+	}
+}
+
+func (conn *connection) syncState(sendLoaded bool) error {
+	ctx, span := wsTracer.Start(conn.ctx, "syncState")
+	defer span.End()
+	t := &traversal{
+		ctx:   ctx,
+		conn:  conn,
+		seen:  make(map[string]struct{}),
+		built: make(map[string][]byte),
+	}
+	if err := t.Of(fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(conn.sessionID))); err != nil {
+		return fmt.Errorf("could not traverse session: %v", err)
+	}
+	unsubs := make([]string, 0, len(conn.subs))
+	for sub := range conn.subs {
+		if _, found := t.seen[sub]; !found {
+			unsubs = append(unsubs, sub)
+		}
+	}
+	var toSend []Update
+	previouslySent := conn.sent
+	for k, v := range t.built {
+		v2 := v
+		if !bytes.Equal(previouslySent[k], v) {
+			toSend = append(toSend, Update{Key: []byte(k), Value: &v2})
+		}
+	}
+	for k := range previouslySent {
+		if _, found := t.built[k]; !found {
+			toSend = append(toSend, Update{Key: []byte(k)})
+		}
+	}
+	if len(toSend) > 0 || sendLoaded {
+		if err := conn.send(&WSMessage{
+			Loaded:  sendLoaded,
+			Updates: toSend,
+		}); err != nil {
+			return err
+		}
+		conn.sent = t.built
+	}
+	if len(unsubs) > 0 {
+		if err := conn.ps.Unsubscribe(ctx, unsubs...); err != nil {
+			return err
+		}
+		for _, u := range unsubs {
+			delete(conn.subs, u)
+		}
+	}
+	return nil
+}
+
+func (conn *connection) handleClientUpdates(updates []Update) {
+	for _, u := range updates {
+		var key interface{}
+		if err := cbor.Unmarshal(u.Key, &key); err != nil {
+			_ = conn.sendWSError(fmt.Sprintf("Could not parse key: %v", err))
+			continue
+		}
+		switch key {
 		case "j":
 			switch u.Value {
 			case nil:
 				// create a team
-				_ = c.sendWSError("No team creation yet")
+				_ = conn.sendWSError("No team creation yet")
 				continue
 			default:
 				// join a team
 				var inviteCode string
 				if err := cbor.Unmarshal(*u.Value, &inviteCode); err != nil {
-					_ = c.sendWSError("Could not parse invite code")
+					_ = conn.sendWSError("Could not parse invite code")
 				} else {
-					_ = c.sendWSError(fmt.Sprintf("Could not find invite code %s", inviteCode))
+					_ = conn.sendWSError(fmt.Sprintf("Could not find invite code %s", inviteCode))
 				}
 				continue
 			}
 		default:
-			if parts, ok := u.Key.([]interface{}); ok {
+			if parts, ok := key.([]interface{}); ok {
 				if len(parts) > 1 {
 					switch parts[0] {
 					case "u":
 						if uid, ok := parts[1].(uint64); ok {
-							// FIXME: only allow updating the current user!
+							if uid != conn.userID {
+								_ = conn.sendWSError("Not allowed to update user")
+								continue
+							}
 							if len(parts) == 2 && u.Value != nil {
-								if err := model.UpdateUser(c.ctx, c.server.etcd, uid, *u.Value); err != nil {
-									_ = c.sendWSError(fmt.Sprintf("Could not update user: %v", err))
+								if err := model.UpdateUser(conn.ctx, conn.server.etcd, uid, *u.Value); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not update user: %v", err))
 								}
 								continue
 							}
-							_ = c.sendWSError(fmt.Sprintf("Mutation for user #%d (%v) not available yet", uid, parts))
+							_ = conn.sendWSError(fmt.Sprintf("Mutation for user #%d (%v) not available yet", uid, parts))
 							continue
 						}
 					}
 				}
 			}
 		}
-		_ = c.sendWSError(fmt.Sprintf("Unknown mutation key %v", u.Key))
+		_ = conn.sendWSError(fmt.Sprintf("Unknown mutation key %v", u.Key))
 	}
 }
 
