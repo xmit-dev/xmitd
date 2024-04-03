@@ -507,7 +507,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				}
 			}
 		}
-		_ = conn.sendWSError(fmt.Sprintf("Unknown mutation key %v", u.Key))
+		_ = conn.sendWSError(fmt.Sprintf("Unknown mutation key %v", key))
 	}
 }
 
