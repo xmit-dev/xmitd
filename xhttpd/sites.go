@@ -9,6 +9,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
@@ -251,7 +252,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			cached := CachedGzip{
 				Data: compressed.Bytes(),
 			}
-			cb, err := cbor.Marshal(cached)
+			cb, err := encoding.Mode.Marshal(cached)
 			if err != nil {
 				shared.Logger.Error("Failed to marshal cached gzip", zap.Error(err))
 			} else {
@@ -267,7 +268,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		cached := CachedGzip{
 			Skipped: true,
 		}
-		cb, err := cbor.Marshal(cached)
+		cb, err := encoding.Mode.Marshal(cached)
 		if err != nil {
 			shared.Logger.Error("Failed to marshal cached gzip", zap.Error(err))
 		} else {

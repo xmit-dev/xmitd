@@ -9,6 +9,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/auth"
+	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
@@ -94,7 +95,7 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (conn *connection) send(m *WSMessage) error {
-	b, err := cbor.Marshal(m)
+	b, err := encoding.Mode.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("could not marshal message: %w", err)
 	}
@@ -353,7 +354,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		} else {
 			t.conn.userID = s.UserID
-			k, err := cbor.Marshal("S")
+			k, err := encoding.Mode.Marshal("S")
 			if err != nil {
 				return nil, nil, fmt.Errorf("cbor marshal of session key failed: %v", err)
 			}
@@ -368,7 +369,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		if err := cbor.Unmarshal(read, &u); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		}
-		k, err := cbor.Marshal([]interface{}{"u", u.ID})
+		k, err := encoding.Mode.Marshal([]interface{}{"u", u.ID})
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of user key failed: %v", err)
 		}
@@ -379,7 +380,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			u.WebKeys = nil
 			u.Teams = nil
 		}
-		b, err := cbor.Marshal(u)
+		b, err := encoding.Mode.Marshal(u)
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of user value failed: %v", err)
 		}
@@ -396,7 +397,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		if err := cbor.Unmarshal(read, &t); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		}
-		k, err := cbor.Marshal([]interface{}{"t", t.ID})
+		k, err := encoding.Mode.Marshal([]interface{}{"t", t.ID})
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of team key failed: %v", err)
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
 	"github.com/likexian/doh-go/dns"
+	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
@@ -106,7 +107,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		TeamID: teamID,
 		SiteID: siteID,
 	}
-	domainBytes, err := cbor.Marshal(domain)
+	domainBytes, err := encoding.Mode.Marshal(domain)
 	if err != nil {
 		return nil, fmt.Errorf("could not marshal domain: %v", err)
 	}
@@ -121,7 +122,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 			Name:     dom,
 			Settings: team.DefaultSettings,
 		}
-		siteBytes, err := cbor.Marshal(site)
+		siteBytes, err := encoding.Mode.Marshal(site)
 		if err != nil {
 			return nil, fmt.Errorf("could not marshal site: %v", err)
 		}
@@ -129,7 +130,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 			team.Sites = make(map[uint64]struct{})
 		}
 		team.Sites[siteID] = struct{}{}
-		teamBytes, err := cbor.Marshal(team)
+		teamBytes, err := encoding.Mode.Marshal(team)
 		if err != nil {
 			return nil, fmt.Errorf("could not marshal team: %v", err)
 		}

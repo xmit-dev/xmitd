@@ -3,6 +3,7 @@ package etcd
 import (
 	"context"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/encoding"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 
@@ -23,7 +24,7 @@ func IncAndGet(ctx context.Context, etcd *etcdc.Client, key string) (uint64, err
 			}
 		}
 		next++
-		b, err := cbor.Marshal(next)
+		b, err := encoding.Mode.Marshal(next)
 		if err != nil {
 			return 0, err
 		}

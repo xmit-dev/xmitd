@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
@@ -43,7 +42,7 @@ func main() {
 				if event.Type == etcdc.EventTypePut {
 					val = &event.Kv.Value
 				}
-				payload, err := cbor.Marshal(val)
+				payload, err := encoding.Mode.Marshal(val)
 				if err != nil {
 					log.Fatalf("Failed to marshal: %v", err)
 				}

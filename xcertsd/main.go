@@ -14,6 +14,7 @@ import (
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
+	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
@@ -222,13 +223,8 @@ func main() {
 	}
 	user.Registration = reg
 
-	mode, err := cbor.CanonicalEncOptions().EncMode()
-	if err != nil {
-		shared.Logger.Fatal("Failed to create enc mode", zap.Error(err))
-	}
-
 	srv := &server{
-		mode:    mode,
+		mode:    encoding.Mode,
 		ctx:     ctx,
 		etcd:    etcd,
 		lego:    client,

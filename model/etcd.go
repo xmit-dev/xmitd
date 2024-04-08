@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
@@ -356,7 +357,7 @@ func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyL
 }
 
 func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, keyHash protocol.Hash, a *APIKeyLookup) error {
-	b, err := cbor.Marshal(a)
+	b, err := encoding.Mode.Marshal(a)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -368,7 +369,7 @@ func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, keyHash protoco
 }
 
 func CreateUser(ctx context.Context, etcd *etcdc.Client, u *User) error {
-	b, err := cbor.Marshal(u)
+	b, err := encoding.Mode.Marshal(u)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -380,7 +381,7 @@ func CreateUser(ctx context.Context, etcd *etcdc.Client, u *User) error {
 }
 
 func CreateTeam(ctx context.Context, etcd *etcdc.Client, t *Team) error {
-	b, err := cbor.Marshal(t)
+	b, err := encoding.Mode.Marshal(t)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -392,7 +393,7 @@ func CreateTeam(ctx context.Context, etcd *etcdc.Client, t *Team) error {
 }
 
 func CreateSite(ctx context.Context, etcd *etcdc.Client, s *Site) error {
-	b, err := cbor.Marshal(s)
+	b, err := encoding.Mode.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -404,7 +405,7 @@ func CreateSite(ctx context.Context, etcd *etcdc.Client, s *Site) error {
 }
 
 func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
-	b, err := cbor.Marshal(d)
+	b, err := encoding.Mode.Marshal(d)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -416,7 +417,7 @@ func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 }
 
 func CreateUpload(ctx context.Context, etcd *etcdc.Client, teamID, siteID uint64, u *Upload) error {
-	b, err := cbor.Marshal(u)
+	b, err := encoding.Mode.Marshal(u)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -426,7 +427,7 @@ func CreateUpload(ctx context.Context, etcd *etcdc.Client, teamID, siteID uint64
 		SiteID: siteID,
 		Bundle: &(u.Bundle),
 	}
-	db, err := cbor.Marshal(dom)
+	db, err := encoding.Mode.Marshal(dom)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -444,7 +445,7 @@ func CreateUpload(ctx context.Context, etcd *etcdc.Client, teamID, siteID uint64
 }
 
 func CreateLaunch(ctx context.Context, etcd *etcdc.Client, id uint64, l *Launch) error {
-	b, err := cbor.Marshal(l)
+	b, err := encoding.Mode.Marshal(l)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -456,7 +457,7 @@ func CreateLaunch(ctx context.Context, etcd *etcdc.Client, id uint64, l *Launch)
 }
 
 func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c *Challenge) error {
-	b, err := cbor.Marshal(c)
+	b, err := encoding.Mode.Marshal(c)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -472,7 +473,7 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 }
 
 func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, session *Session) error {
-	b, err := cbor.Marshal(session)
+	b, err := encoding.Mode.Marshal(session)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
@@ -517,7 +518,7 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			CreatedAt:         time.Now(),
 			CreatingSessionID: sessionID,
 		}
-		ub, err := cbor.Marshal(user)
+		ub, err := encoding.Mode.Marshal(user)
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
@@ -525,7 +526,7 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			UserID:     userID,
 			Enrollment: enrollment,
 		}
-		eb, err := cbor.Marshal(cred)
+		eb, err := encoding.Mode.Marshal(cred)
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}

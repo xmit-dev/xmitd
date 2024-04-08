@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/encoding"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 
@@ -32,7 +33,7 @@ func UpdateUser(ctx context.Context, etcd *etcdc.Client, userID uint64, bytes []
 		if mutation.Email != nil {
 			u.Email = *mutation.Email
 		}
-		b, err := cbor.Marshal(u)
+		b, err := encoding.Mode.Marshal(u)
 		if err != nil {
 			return fmt.Errorf("could not marshal user: %w", err)
 		}
