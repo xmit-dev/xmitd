@@ -135,6 +135,10 @@ type Challenge struct {
 	Payload string `cbor:"1,keyasint,omitempty"`
 }
 
+type NameOnlyUpdate struct {
+	Name *string `cbor:"1,keyasint,omitempty"`
+}
+
 func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge string) (*Challenge, error) {
 	k := fmt.Sprintf("/h/%s", challenge)
 	kvs, err := etcd.Get(ctx, k)
@@ -343,7 +347,11 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 
 func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyLookup, error) {
 	hash := protocol.Hash(blake3.Sum256([]byte(key)))
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])))
+	return LookupAPIKeyByHash(ctx, etcd, base64.RawURLEncoding.EncodeToString(hash[:]))
+}
+
+func LookupAPIKeyByHash(ctx context.Context, etcd *etcdc.Client, hash string) (*APIKeyLookup, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", hash))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -587,6 +595,267 @@ func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
 				etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
 				etcdc.OpPut(fmt.Sprintf("/t/%d", teamID), string(tb)),
 			).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash string) error {
+	rawKeyHash, err := base64.RawURLEncoding.DecodeString(keyHash)
+	if err != nil {
+		return fmt.Errorf("decode key hash failed: %v", err)
+	}
+	kh := (protocol.Hash)(rawKeyHash)
+	lookup, err := LookupAPIKeyByHash(ctx, e, keyHash)
+	if err != nil {
+		return fmt.Errorf("lookup failed: %v", err)
+	}
+	if lookup == nil {
+		return fmt.Errorf("key not found")
+	}
+	if lookup.Type == OwnedByUser {
+		if lookup.Owner != userID {
+			return fmt.Errorf("key not owned by user")
+		}
+		for {
+			u, um, err := GetUser(ctx, e, userID)
+			if err != nil {
+				return fmt.Errorf("get user failed: %v", err)
+			}
+			if u == nil {
+				return fmt.Errorf("user not found")
+			}
+			if _, ok := u.APIKeys[kh]; !ok {
+				return fmt.Errorf("key not found in user")
+			}
+			delete(u.APIKeys, kh)
+			ub, err := encoding.Mode.Marshal(u)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			txnr, err := e.Txn(ctx).
+				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um)).
+				Then(etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
+					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyHash))).
+				Commit()
+			if err != nil {
+				return fmt.Errorf("etcd write failed: %v", err)
+			}
+			if txnr.Succeeded {
+				break
+			}
+		}
+	} else {
+		for {
+			team, tm, err := GetTeam(ctx, e, lookup.Owner)
+			if err != nil {
+				return fmt.Errorf("get team failed: %v", err)
+			}
+			if team == nil {
+				return fmt.Errorf("team not found")
+			}
+			if team.Users == nil {
+				return fmt.Errorf("team has no users")
+			}
+			if _, ok := team.Users[userID]; !ok {
+				return fmt.Errorf("user not in team")
+			}
+			if _, ok := team.APIKeys[kh]; !ok {
+				return fmt.Errorf("key not found in team")
+			}
+			delete(team.APIKeys, kh)
+			tb, err := encoding.Mode.Marshal(team)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			txnr, err := e.Txn(ctx).
+				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", lookup.Owner)), "=", tm)).
+				Then(etcdc.OpPut(fmt.Sprintf("/t/%d", lookup.Owner), string(tb)),
+					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyHash))).
+				Commit()
+			if err != nil {
+				return fmt.Errorf("etcd write failed: %v", err)
+			}
+			if txnr.Succeeded {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func DeleteWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, keyID string) error {
+	userKey := fmt.Sprintf("/u/%d", userID)
+	enrollmentKey := fmt.Sprintf("/e/%s", keyID)
+	for {
+		u, um, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if u == nil {
+			return fmt.Errorf("user %d not found", userID)
+		}
+		if u.WebKeys == nil {
+			return fmt.Errorf("user %d has no web keys", userID)
+		}
+		if _, ok := u.WebKeys[keyID]; !ok {
+			return fmt.Errorf("key %s not found", keyID)
+		}
+		delete(u.WebKeys, keyID)
+		ub, err := encoding.Mode.Marshal(u)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", um)).
+			Then(
+				etcdc.OpPut(userKey, string(ub)),
+				etcdc.OpDelete(enrollmentKey),
+			).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash string, update NameOnlyUpdate) error {
+	rawKeyHash, err := base64.RawURLEncoding.DecodeString(keyHash)
+	if err != nil {
+		return fmt.Errorf("decode key hash failed: %v", err)
+	}
+	kh := (protocol.Hash)(rawKeyHash)
+	lookup, err := LookupAPIKeyByHash(ctx, e, keyHash)
+	if err != nil {
+		return fmt.Errorf("lookup failed: %v", err)
+	}
+	if lookup == nil {
+		return fmt.Errorf("key not found")
+	}
+	if lookup.Type == OwnedByUser {
+		if lookup.Owner != userID {
+			return fmt.Errorf("key not owned by user")
+		}
+		for {
+			u, um, err := GetUser(ctx, e, userID)
+			if err != nil {
+				return fmt.Errorf("get user failed: %v", err)
+			}
+			if u == nil {
+				return fmt.Errorf("user not found")
+			}
+			if u.APIKeys == nil {
+				return fmt.Errorf("user has no API keys")
+			}
+			var k CredInfo
+			var ok bool
+			if k, ok = u.APIKeys[kh]; !ok {
+				return fmt.Errorf("key not found in user")
+			}
+			if update.Name != nil {
+				k.Name = *update.Name
+			}
+			u.APIKeys[kh] = k
+			ub, err := encoding.Mode.Marshal(u)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			txnr, err := e.Txn(ctx).
+				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um)).
+				Then(etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub))).
+				Commit()
+			if err != nil {
+				return fmt.Errorf("etcd write failed: %v", err)
+			}
+			if txnr.Succeeded {
+				break
+			}
+		}
+	} else {
+		for {
+			t, tm, err := GetTeam(ctx, e, lookup.Owner)
+			if err != nil {
+				return fmt.Errorf("get team failed: %v", err)
+			}
+			if t == nil {
+				return fmt.Errorf("team not found")
+			}
+			if t.Users == nil {
+				return fmt.Errorf("team has no users")
+			}
+			if _, ok := t.Users[userID]; !ok {
+				return fmt.Errorf("user not in team")
+			}
+			if t.APIKeys == nil {
+				return fmt.Errorf("team has no API keys")
+			}
+			var k CredInfo
+			var ok bool
+			if k, ok = t.APIKeys[kh]; !ok {
+				return fmt.Errorf("key not found in team")
+			}
+			if update.Name != nil {
+				k.Name = *update.Name
+			}
+			t.APIKeys[kh] = k
+			tb, err := encoding.Mode.Marshal(t)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			txnr, err := e.Txn(ctx).
+				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", lookup.Owner)), "=", tm)).
+				Then(etcdc.OpPut(fmt.Sprintf("/t/%d", lookup.Owner), string(tb))).
+				Commit()
+			if err != nil {
+				return fmt.Errorf("etcd write failed: %v", err)
+			}
+			if txnr.Succeeded {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id string, update NameOnlyUpdate) error {
+	userKey := fmt.Sprintf("/u/%d", userID)
+	for {
+		u, um, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if u == nil {
+			return fmt.Errorf("user %d not found", userID)
+		}
+		if u.WebKeys == nil {
+			return fmt.Errorf("user %d has no web keys", userID)
+		}
+		var k CredInfo
+		var ok bool
+		if k, ok = u.WebKeys[id]; !ok {
+			return fmt.Errorf("key %s not found", id)
+		}
+		if update.Name != nil {
+			k.Name = *update.Name
+		}
+		u.WebKeys[id] = k
+		ub, err := encoding.Mode.Marshal(u)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", um)).
+			Then(etcdc.OpPut(userKey, string(ub))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)

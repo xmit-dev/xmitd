@@ -289,7 +289,6 @@ func (s server) keepSessionSynced(conn *connection) error {
 	for msg := range conn.ps.Channel() {
 		var val *[]byte
 		key := msg.Channel
-		log.Printf("Got message for %s", key)
 		if err := cbor.Unmarshal([]byte(msg.Payload), &val); err != nil {
 			return err
 		}
@@ -499,16 +498,34 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					switch parts[0] {
 					case "k":
 						if u.Value == nil {
-							_ = conn.sendWSError("Cannot delete API key")
+							if err := model.DeleteAPIKey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string)); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not delete API key: %v", err))
+							}
 						} else {
-							_ = conn.sendWSError("Cannot update API key")
+							var update model.NameOnlyUpdate
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse API key update")
+							} else {
+								if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string), update); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not update API key: %v", err))
+								}
+							}
 						}
 						continue
 					case "p":
 						if u.Value == nil {
-							_ = conn.sendWSError("Cannot delete web passkey")
+							if err := model.DeleteWebPasskey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string)); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not delete web passkey: %v", err))
+							}
 						} else {
-							_ = conn.sendWSError("Cannot update web passkey")
+							var update model.NameOnlyUpdate
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse web passkey update")
+							} else {
+								if err := model.UpdateWebPasskey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string), update); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not update web passkey: %v", err))
+								}
+							}
 						}
 						continue
 					}
