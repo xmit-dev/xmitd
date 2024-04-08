@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/encoding"
+	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
@@ -86,7 +87,6 @@ type Team struct {
 	Users           map[uint64]struct{}        `cbor:"4,keyasint,omitempty"`
 	APIKeys         map[protocol.Hash]CredInfo `cbor:"5,keyasint,omitempty"`
 	DefaultSettings SiteSettings               `cbor:"6,keyasint,omitempty"`
-	FreeTierUntil   time.Time                  `cbor:"7,keyasint,omitempty"`
 }
 
 type CredInfo struct {
@@ -196,10 +196,11 @@ func GetUser(ctx context.Context, etcd *etcdc.Client, userID uint64) (*User, int
 		return nil, 0, nil
 	}
 	var u User
-	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &u); err != nil {
+	v := kvs.Kvs[0]
+	if err := cbor.Unmarshal(v.Value, &u); err != nil {
 		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
-	return &u, kvs.Kvs[0].ModRevision, nil
+	return &u, v.ModRevision, nil
 }
 
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
@@ -514,7 +515,6 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			user.WebKeys = make(map[string]CredInfo)
 		}
 		user.WebKeys[enrollment.ID] = CredInfo{
-			Name:              enrollment.ID,
 			CreatedAt:         time.Now(),
 			CreatingSessionID: sessionID,
 		}
@@ -536,6 +536,56 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			Then(
 				etcdc.OpPut(userKey, string(ub)),
 				etcdc.OpPut(enrollmentKey, string(eb)),
+			).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
+	teamID, err := etcd.IncAndGet(ctx, e, "/C/t")
+	if err != nil {
+		return fmt.Errorf("could not allocate team: %v", err)
+	}
+	for {
+		u, um, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if u == nil {
+			return fmt.Errorf("user %d not found", userID)
+		}
+		if u.Teams == nil {
+			u.Teams = make(map[uint64]struct{})
+		}
+		u.Teams[teamID] = struct{}{}
+		ub, err := encoding.Mode.Marshal(u)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		team := Team{
+			ID:   teamID,
+			Name: fmt.Sprintf("Team %d", teamID),
+			Users: map[uint64]struct{}{
+				userID: {},
+			},
+		}
+		tb, err := encoding.Mode.Marshal(team)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um),
+				etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", 0)).
+			Then(
+				etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
+				etcdc.OpPut(fmt.Sprintf("/t/%d", teamID), string(tb)),
 			).
 			Commit()
 		if err != nil {

@@ -472,11 +472,11 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 		case "j":
 			switch u.Value {
 			case nil:
-				// create a team
-				_ = conn.sendWSError("No team creation yet")
+				if err := model.StartTeam(conn.ctx, conn.server.etcd, conn.userID); err != nil {
+					_ = conn.sendWSError(fmt.Sprintf("Could not create team: %v", err))
+				}
 				continue
 			default:
-				// join a team
 				var inviteCode string
 				if err := cbor.Unmarshal(*u.Value, &inviteCode); err != nil {
 					_ = conn.sendWSError("Could not parse invite code")
@@ -485,25 +485,32 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				}
 				continue
 			}
+		case "u":
+			if err := model.UpdateUser(conn.ctx, conn.server.etcd, conn.userID, *u.Value); err != nil {
+				_ = conn.sendWSError(fmt.Sprintf("Could not update user: %v", err))
+			}
+			continue
+		case "k":
+			_ = conn.sendWSError(fmt.Sprintf("Could not insert API key"))
+			continue
 		default:
 			if parts, ok := key.([]interface{}); ok {
-				if len(parts) > 1 {
+				if len(parts) == 2 {
 					switch parts[0] {
-					case "u":
-						if uid, ok := parts[1].(uint64); ok {
-							if uid != conn.userID {
-								_ = conn.sendWSError("Not allowed to update user")
-								continue
-							}
-							if len(parts) == 2 && u.Value != nil {
-								if err := model.UpdateUser(conn.ctx, conn.server.etcd, uid, *u.Value); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not update user: %v", err))
-								}
-								continue
-							}
-							_ = conn.sendWSError(fmt.Sprintf("Mutation for user #%d (%v) not available yet", uid, parts))
-							continue
+					case "k":
+						if u.Value == nil {
+							_ = conn.sendWSError("Cannot delete API key")
+						} else {
+							_ = conn.sendWSError("Cannot update API key")
 						}
+						continue
+					case "p":
+						if u.Value == nil {
+							_ = conn.sendWSError("Cannot delete web passkey")
+						} else {
+							_ = conn.sendWSError("Cannot update web passkey")
+						}
+						continue
 					}
 				}
 			}
