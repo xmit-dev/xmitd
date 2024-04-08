@@ -188,7 +188,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -244,7 +244,7 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -490,7 +490,9 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			}
 			continue
 		case "k":
-			_ = conn.sendWSError(fmt.Sprintf("Could not insert API key"))
+			if err := model.InsertUserAPIKey(conn.ctx, conn.server.etcd, conn.sessionID, conn.userID); err != nil {
+				_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
+			}
 			continue
 		default:
 			if parts, ok := key.([]interface{}); ok {

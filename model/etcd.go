@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base32"
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
@@ -115,7 +117,8 @@ const (
 
 // Session is stored at /S/ID
 type Session struct {
-	UserID uint64 `cbor:"1,keyasint,omitempty"`
+	UserID         uint64                   `cbor:"1,keyasint,omitempty"`
+	CreatedAPIKeys map[protocol.Hash]string `cbor:"2,keyasint,omitempty"`
 }
 
 // APIKeyLookup is stored at /a/{key}
@@ -173,22 +176,22 @@ func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id stri
 	return &e, nil
 }
 
-func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, error) {
+func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, int64, error) {
 	if len(id) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(id)))
 	if err != nil {
-		return nil, fmt.Errorf("etcd read failed: %v", err)
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	var s Session
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &s); err != nil {
-		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
-	return &s, nil
+	return &s, kvs.Kvs[0].ModRevision, nil
 }
 
 func GetUser(ctx context.Context, etcd *etcdc.Client, userID uint64) (*User, int64, error) {
@@ -856,6 +859,78 @@ func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id st
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", um)).
 			Then(etcdc.OpPut(userKey, string(ub))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, userID uint64) error {
+	rnd := make([]byte, 16)
+	if _, err := rand.Read(rnd); err != nil {
+		return fmt.Errorf("generate key failed: %v", err)
+	}
+	key := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(rnd)
+	hash := protocol.Hash(blake3.Sum256(([]byte)(key)))
+	lookup := APIKeyLookup{
+		Type:  OwnedByUser,
+		Owner: userID,
+	}
+	lb, err := encoding.Mode.Marshal(lookup)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	for {
+		user, um, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if user == nil {
+			return fmt.Errorf("user %d not found", userID)
+		}
+		if user.APIKeys == nil {
+			user.APIKeys = make(map[protocol.Hash]CredInfo)
+		}
+		user.APIKeys[hash] = CredInfo{
+			CreatedAt:         time.Now(),
+			CreatingSessionID: sessionID,
+		}
+		ub, err := encoding.Mode.Marshal(user)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		session, sm, err := GetSession(ctx, e, sessionID)
+		if err != nil {
+			return fmt.Errorf("get session failed: %v", err)
+		}
+		if session == nil {
+			return fmt.Errorf("session not found")
+		}
+		if session.CreatedAPIKeys == nil {
+			session.CreatedAPIKeys = make(map[protocol.Hash]string)
+		}
+		session.CreatedAPIKeys[hash] = key
+		sb, err := encoding.Mode.Marshal(session)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+
+		userKey := fmt.Sprintf("/u/%d", userID)
+		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID))
+
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", um),
+				etcdc.Compare(etcdc.ModRevision(sessionKey), "=", sm)).
+			Then(
+				etcdc.OpPut(userKey, string(ub)),
+				etcdc.OpPut(sessionKey, string(sb)),
+				etcdc.OpPut(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])), string(lb)),
+			).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
