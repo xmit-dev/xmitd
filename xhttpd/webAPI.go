@@ -13,6 +13,7 @@ import (
 	"github.com/xmit-co/xmit.co/etcd"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmit/protocol"
 	"go.opentelemetry.io/otel"
 	"io"
 	"log"
@@ -345,6 +346,13 @@ func (t *traversal) Of(key string) error {
 	return nil
 }
 
+func censorCredInfo(ci model.CredInfo) model.CredInfo {
+	return model.CredInfo{
+		Name:      ci.Name,
+		CreatedAt: ci.CreatedAt,
+	}
+}
+
 func (t *traversal) Extract(key string) ([]Update, []string, error) {
 	read := t.conn.read[key]
 	if strings.HasPrefix(key, "/S/") {
@@ -387,6 +395,12 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for t := range u.Teams {
 			teamKeys = append(teamKeys, fmt.Sprintf("/t/%d", t))
 		}
+		for k, v := range u.APIKeys {
+			u.APIKeys[k] = censorCredInfo(v)
+		}
+		for k, v := range u.WebKeys {
+			u.WebKeys[k] = censorCredInfo(v)
+		}
 		return []Update{
 			{Key: k, Value: &b},
 		}, teamKeys, nil
@@ -395,6 +409,9 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		var toTraverse []string
 		if err := cbor.Unmarshal(read, &t); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		for k, v := range t.APIKeys {
+			t.APIKeys[k] = censorCredInfo(v)
 		}
 		k, err := encoding.Mode.Marshal([]interface{}{"t", t.ID})
 		if err != nil {
@@ -499,8 +516,9 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				if len(parts) == 2 {
 					switch parts[0] {
 					case "k":
+						keyID := protocol.Hash(parts[1].([]byte))
 						if u.Value == nil {
-							if err := model.DeleteAPIKey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string)); err != nil {
+							if err := model.DeleteAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
 								_ = conn.sendWSError(fmt.Sprintf("Could not delete API key: %v", err))
 							}
 						} else {
@@ -508,15 +526,16 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
 								_ = conn.sendWSError("Could not parse API key update")
 							} else {
-								if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string), update); err != nil {
+								if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
 									_ = conn.sendWSError(fmt.Sprintf("Could not update API key: %v", err))
 								}
 							}
 						}
 						continue
 					case "p":
+						keyID := parts[1].(string)
 						if u.Value == nil {
-							if err := model.DeleteWebPasskey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string)); err != nil {
+							if err := model.DeleteWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
 								_ = conn.sendWSError(fmt.Sprintf("Could not delete web passkey: %v", err))
 							}
 						} else {
@@ -524,7 +543,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
 								_ = conn.sendWSError("Could not parse web passkey update")
 							} else {
-								if err := model.UpdateWebPasskey(conn.ctx, conn.server.etcd, conn.userID, parts[1].(string), update); err != nil {
+								if err := model.UpdateWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
 									_ = conn.sendWSError(fmt.Sprintf("Could not update web passkey: %v", err))
 								}
 							}

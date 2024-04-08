@@ -350,11 +350,11 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 
 func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyLookup, error) {
 	hash := protocol.Hash(blake3.Sum256([]byte(key)))
-	return LookupAPIKeyByHash(ctx, etcd, base64.RawURLEncoding.EncodeToString(hash[:]))
+	return LookupAPIKeyByHash(ctx, etcd, hash)
 }
 
-func LookupAPIKeyByHash(ctx context.Context, etcd *etcdc.Client, hash string) (*APIKeyLookup, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", hash))
+func LookupAPIKeyByHash(ctx context.Context, etcd *etcdc.Client, hash protocol.Hash) (*APIKeyLookup, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -581,8 +581,7 @@ func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 		team := Team{
-			ID:   teamID,
-			Name: fmt.Sprintf("Team %d", teamID),
+			ID: teamID,
 			Users: map[uint64]struct{}{
 				userID: {},
 			},
@@ -609,13 +608,8 @@ func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
 	return nil
 }
 
-func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash string) error {
-	rawKeyHash, err := base64.RawURLEncoding.DecodeString(keyHash)
-	if err != nil {
-		return fmt.Errorf("decode key hash failed: %v", err)
-	}
-	kh := (protocol.Hash)(rawKeyHash)
-	lookup, err := LookupAPIKeyByHash(ctx, e, keyHash)
+func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID protocol.Hash) error {
+	lookup, err := LookupAPIKeyByHash(ctx, e, keyID)
 	if err != nil {
 		return fmt.Errorf("lookup failed: %v", err)
 	}
@@ -634,10 +628,10 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash s
 			if u == nil {
 				return fmt.Errorf("user not found")
 			}
-			if _, ok := u.APIKeys[kh]; !ok {
+			if _, ok := u.APIKeys[keyID]; !ok {
 				return fmt.Errorf("key not found in user")
 			}
-			delete(u.APIKeys, kh)
+			delete(u.APIKeys, keyID)
 			ub, err := encoding.Mode.Marshal(u)
 			if err != nil {
 				return fmt.Errorf("cbor marshal failed: %v", err)
@@ -645,7 +639,7 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash s
 			txnr, err := e.Txn(ctx).
 				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um)).
 				Then(etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
-					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyHash))).
+					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyID))).
 				Commit()
 			if err != nil {
 				return fmt.Errorf("etcd write failed: %v", err)
@@ -669,10 +663,10 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash s
 			if _, ok := team.Users[userID]; !ok {
 				return fmt.Errorf("user not in team")
 			}
-			if _, ok := team.APIKeys[kh]; !ok {
+			if _, ok := team.APIKeys[keyID]; !ok {
 				return fmt.Errorf("key not found in team")
 			}
-			delete(team.APIKeys, kh)
+			delete(team.APIKeys, keyID)
 			tb, err := encoding.Mode.Marshal(team)
 			if err != nil {
 				return fmt.Errorf("cbor marshal failed: %v", err)
@@ -680,7 +674,7 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash s
 			txnr, err := e.Txn(ctx).
 				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", lookup.Owner)), "=", tm)).
 				Then(etcdc.OpPut(fmt.Sprintf("/t/%d", lookup.Owner), string(tb)),
-					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyHash))).
+					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyID))).
 				Commit()
 			if err != nil {
 				return fmt.Errorf("etcd write failed: %v", err)
@@ -732,13 +726,8 @@ func DeleteWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, keyID
 	return nil
 }
 
-func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash string, update NameOnlyUpdate) error {
-	rawKeyHash, err := base64.RawURLEncoding.DecodeString(keyHash)
-	if err != nil {
-		return fmt.Errorf("decode key hash failed: %v", err)
-	}
-	kh := (protocol.Hash)(rawKeyHash)
-	lookup, err := LookupAPIKeyByHash(ctx, e, keyHash)
+func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID protocol.Hash, update NameOnlyUpdate) error {
+	lookup, err := LookupAPIKeyByHash(ctx, e, keyID)
 	if err != nil {
 		return fmt.Errorf("lookup failed: %v", err)
 	}
@@ -762,13 +751,13 @@ func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash s
 			}
 			var k CredInfo
 			var ok bool
-			if k, ok = u.APIKeys[kh]; !ok {
+			if k, ok = u.APIKeys[keyID]; !ok {
 				return fmt.Errorf("key not found in user")
 			}
 			if update.Name != nil {
 				k.Name = *update.Name
 			}
-			u.APIKeys[kh] = k
+			u.APIKeys[keyID] = k
 			ub, err := encoding.Mode.Marshal(u)
 			if err != nil {
 				return fmt.Errorf("cbor marshal failed: %v", err)
@@ -804,13 +793,13 @@ func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyHash s
 			}
 			var k CredInfo
 			var ok bool
-			if k, ok = t.APIKeys[kh]; !ok {
+			if k, ok = t.APIKeys[keyID]; !ok {
 				return fmt.Errorf("key not found in team")
 			}
 			if update.Name != nil {
 				k.Name = *update.Name
 			}
-			t.APIKeys[kh] = k
+			t.APIKeys[keyID] = k
 			tb, err := encoding.Mode.Marshal(t)
 			if err != nil {
 				return fmt.Errorf("cbor marshal failed: %v", err)
