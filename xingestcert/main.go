@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
@@ -25,12 +25,7 @@ func main() {
 		Cert: cert,
 		Key:  key,
 	}
-	mode, err := cbor.CanonicalEncOptions().EncMode()
-	if err != nil {
-		log.Fatalf("Failed to create enc mode (%s)", err)
-	}
-
-	bytes, err := mode.Marshal(pair)
+	bytes, err := encoding.Mode.Marshal(pair)
 	if err != nil {
 		log.Fatalf("Failed to marshal cert (%s)", err)
 	}
