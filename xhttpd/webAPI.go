@@ -371,6 +371,22 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 					fmt.Sprintf("/u/%d", s.UserID),
 				}, nil
 		}
+	} else if strings.HasPrefix(key, "/i/") {
+		var i model.Invite
+		if err := cbor.Unmarshal(read, &i); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := encoding.Mode.Marshal([]interface{}{"i", i.ID})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of invite key failed: %v", err)
+		}
+		b, err := encoding.Mode.Marshal(i)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of invite value failed: %v", err)
+		}
+		return []Update{
+			{Key: k, Value: &b},
+		}, nil, nil
 	} else if strings.HasPrefix(key, "/u/") {
 		var u model.User
 		if err := cbor.Unmarshal(read, &u); err != nil {
@@ -417,7 +433,13 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of team key failed: %v", err)
 		}
-		// Append sites & stuff to toTraverse
+		for k := range t.Users {
+			toTraverse = append(toTraverse, fmt.Sprintf("/u/%d", k))
+		}
+		for k := range t.Invites {
+			toTraverse = append(toTraverse, fmt.Sprintf("/i/%s", k))
+		}
+		// TODO: append sites to toTraverse
 		return []Update{
 			{Key: k, Value: &read},
 		}, toTraverse, nil
@@ -485,22 +507,11 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			continue
 		}
 		switch key {
-		case "j":
-			switch u.Value {
-			case nil:
-				if err := model.StartTeam(conn.ctx, conn.server.etcd, conn.userID); err != nil {
-					_ = conn.sendWSError(fmt.Sprintf("Could not create team: %v", err))
-				}
-				continue
-			default:
-				var inviteCode string
-				if err := cbor.Unmarshal(*u.Value, &inviteCode); err != nil {
-					_ = conn.sendWSError("Could not parse invite code")
-				} else {
-					_ = conn.sendWSError(fmt.Sprintf("Could not find invite code %s", inviteCode))
-				}
-				continue
+		case "t":
+			if err := model.StartTeam(conn.ctx, conn.server.etcd, conn.userID); err != nil {
+				_ = conn.sendWSError(fmt.Sprintf("Could not create team: %v", err))
 			}
+			continue
 		case "u":
 			if err := model.UpdateUser(conn.ctx, conn.server.etcd, conn.userID, *u.Value); err != nil {
 				_ = conn.sendWSError(fmt.Sprintf("Could not update user: %v", err))
@@ -557,6 +568,12 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					}
 				}
 				continue
+			case "i":
+				inviteID := parts[1].(string)
+				if err := model.AcceptInvite(conn.ctx, conn.server.etcd, conn.userID, inviteID); err != nil {
+					_ = conn.sendWSError(fmt.Sprintf("Could not accept invite: %v", err))
+				}
+				continue
 			case "t":
 				if teamID, ok := parts[1].(uint64); !ok {
 					_ = conn.sendWSError("Could not parse team ID")
@@ -568,6 +585,11 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						case "k":
 							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionID, conn.userID, teamID); err != nil {
 								_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
+							}
+							continue
+						case "i":
+							if err := model.InsertTeamInvite(conn.ctx, conn.server.etcd, conn.userID, teamID); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not create invite: %v", err))
 							}
 							continue
 						case "u":
