@@ -94,6 +94,7 @@ type Team struct {
 type CredInfo struct {
 	Name              string    `cbor:"1,keyasint,omitempty"`
 	CreatedAt         time.Time `cbor:"2,keyasint,omitempty"`
+	CreatingUserID    uint64    `cbor:"3,keyasint,omitempty"`
 	CreatingSessionID []byte    `cbor:"4,keyasint,omitempty"`
 }
 
@@ -887,6 +888,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 		}
 		user.APIKeys[hash] = CredInfo{
 			CreatedAt:         time.Now(),
+			CreatingUserID:    userID,
 			CreatingSessionID: sessionID,
 		}
 		ub, err := encoding.Mode.Marshal(user)
@@ -920,6 +922,148 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 				etcdc.OpPut(sessionKey, string(sb)),
 				etcdc.OpPut(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])), string(lb)),
 			).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, userID uint64, teamID uint64) error {
+	rnd := make([]byte, 16)
+	if _, err := rand.Read(rnd); err != nil {
+		return fmt.Errorf("generate key failed: %v", err)
+	}
+	key := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(rnd)
+	hash := protocol.Hash(blake3.Sum256(([]byte)(key)))
+	lookup := APIKeyLookup{
+		Type:  OwnedByTeam,
+		Owner: teamID,
+	}
+	lb, err := encoding.Mode.Marshal(lookup)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	for {
+		team, tm, err := GetTeam(ctx, e, teamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if team == nil {
+			return fmt.Errorf("team %d not found", userID)
+		}
+		if team.Users == nil {
+			return fmt.Errorf("team has no users")
+		}
+		if _, ok := team.Users[userID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if team.APIKeys == nil {
+			team.APIKeys = make(map[protocol.Hash]CredInfo)
+		}
+		team.APIKeys[hash] = CredInfo{
+			CreatedAt:         time.Now(),
+			CreatingUserID:    userID,
+			CreatingSessionID: sessionID,
+		}
+		tb, err := encoding.Mode.Marshal(team)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		session, sm, err := GetSession(ctx, e, sessionID)
+		if err != nil {
+			return fmt.Errorf("get session failed: %v", err)
+		}
+		if session == nil {
+			return fmt.Errorf("session not found")
+		}
+		if session.CreatedAPIKeys == nil {
+			session.CreatedAPIKeys = make(map[protocol.Hash]string)
+		}
+		session.CreatedAPIKeys[hash] = key
+		sb, err := encoding.Mode.Marshal(session)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+
+		teamKey := fmt.Sprintf("/t/%d", teamID)
+		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID))
+
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm),
+				etcdc.Compare(etcdc.ModRevision(sessionKey), "=", sm)).
+			Then(
+				etcdc.OpPut(teamKey, string(tb)),
+				etcdc.OpPut(sessionKey, string(sb)),
+				etcdc.OpPut(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])), string(lb)),
+			).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func RemoveMember(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64, removedUserID uint64) error {
+	for {
+		team, tm, err := GetTeam(ctx, e, teamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if team == nil {
+			return fmt.Errorf("team not found")
+		}
+		if team.Users == nil {
+			return fmt.Errorf("team has no users")
+		}
+		if _, ok := team.Users[userID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if _, ok := team.Users[removedUserID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		delete(team.Users, removedUserID)
+		if len(team.Users) == 0 {
+			return fmt.Errorf("team cannot be empty")
+		}
+		tb, err := encoding.Mode.Marshal(team)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+
+		removedUser, um, err := GetUser(ctx, e, removedUserID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if removedUser == nil {
+			return fmt.Errorf("removed user not found")
+		}
+		if removedUser.Teams == nil {
+			return fmt.Errorf("removed user has no teams")
+		}
+		if _, ok := removedUser.Teams[teamID]; !ok {
+			return fmt.Errorf("removed user not in team")
+		}
+		delete(removedUser.Teams, teamID)
+		ub, err := encoding.Mode.Marshal(removedUser)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		teamKey := fmt.Sprintf("/t/%d", teamID)
+		userKey := fmt.Sprintf("/u/%d", removedUserID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm),
+				etcdc.Compare(etcdc.ModRevision(userKey), "=", um)).
+			Then(etcdc.OpPut(teamKey, string(tb)),
+				etcdc.OpPut(userKey, string(ub))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)

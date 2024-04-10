@@ -512,43 +512,76 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			}
 			continue
 		default:
-			if parts, ok := key.([]interface{}); ok {
-				if len(parts) == 2 {
-					switch parts[0] {
-					case "k":
-						keyID := protocol.Hash(parts[1].([]byte))
-						if u.Value == nil {
-							if err := model.DeleteAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not delete API key: %v", err))
+			var parts []interface{}
+			var ok bool
+			if parts, ok = key.([]interface{}); !ok {
+				_ = conn.sendWSError("Could not parse key")
+				continue
+			}
+			if len(parts) < 2 {
+				_ = conn.sendWSError("Key too short")
+				continue
+			}
+			switch parts[0] {
+			case "k":
+				keyID := protocol.Hash(parts[1].([]byte))
+				if u.Value == nil {
+					if err := model.DeleteAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not delete API key: %v", err))
+					}
+				} else {
+					var update model.NameOnlyUpdate
+					if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+						_ = conn.sendWSError("Could not parse API key update")
+					} else {
+						if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
+							_ = conn.sendWSError(fmt.Sprintf("Could not update API key: %v", err))
+						}
+					}
+				}
+				continue
+			case "p":
+				keyID := parts[1].(string)
+				if u.Value == nil {
+					if err := model.DeleteWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not delete web passkey: %v", err))
+					}
+				} else {
+					var update model.NameOnlyUpdate
+					if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+						_ = conn.sendWSError("Could not parse web passkey update")
+					} else {
+						if err := model.UpdateWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
+							_ = conn.sendWSError(fmt.Sprintf("Could not update web passkey: %v", err))
+						}
+					}
+				}
+				continue
+			case "t":
+				if teamID, ok := parts[1].(uint64); !ok {
+					_ = conn.sendWSError("Could not parse team ID")
+				} else {
+					if len(parts) < 3 {
+						_ = conn.sendWSError("Team key too short")
+					} else {
+						switch parts[2] {
+						case "k":
+							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionID, conn.userID, teamID); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
 							}
-						} else {
-							var update model.NameOnlyUpdate
-							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse API key update")
+							continue
+						case "u":
+							if len(parts) < 4 {
+								_ = conn.sendWSError("Team user key too short")
 							} else {
-								if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not update API key: %v", err))
+								if removedUserID, ok := parts[3].(uint64); !ok {
+									_ = conn.sendWSError("Could not parse team user ID")
+								} else if err := model.RemoveMember(conn.ctx, conn.server.etcd, conn.userID, teamID, removedUserID); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not remove member: %v", err))
 								}
 							}
+							continue
 						}
-						continue
-					case "p":
-						keyID := parts[1].(string)
-						if u.Value == nil {
-							if err := model.DeleteWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not delete web passkey: %v", err))
-							}
-						} else {
-							var update model.NameOnlyUpdate
-							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse web passkey update")
-							} else {
-								if err := model.UpdateWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not update web passkey: %v", err))
-								}
-							}
-						}
-						continue
 					}
 				}
 			}
