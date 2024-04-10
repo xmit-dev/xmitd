@@ -1217,3 +1217,105 @@ func AcceptInvite(ctx context.Context, e *etcdc.Client, userID uint64, inviteID 
 	}
 	return nil
 }
+
+func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64) error {
+	for {
+		team, tm, err := GetTeam(ctx, e, teamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if team == nil {
+			return fmt.Errorf("team not found")
+		}
+		if team.Users == nil {
+			return fmt.Errorf("team has no users")
+		}
+		if _, ok := team.Users[userID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if team.Sites != nil && len(team.Sites) > 0 {
+			return fmt.Errorf("team still has sites")
+		}
+		// TODO: autoremove?
+		if team.Invites != nil && len(team.Invites) > 0 {
+			return fmt.Errorf("team still has invites")
+		}
+		// TODO: autoremove?
+		if team.APIKeys != nil && len(team.APIKeys) > 0 {
+			return fmt.Errorf("team still has API keys")
+		}
+		ifs := []etcdc.Cmp{
+			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", tm),
+		}
+		thens := []etcdc.Op{
+			etcdc.OpDelete(fmt.Sprintf("/t/%d", teamID)),
+		}
+
+		for uid := range team.Users {
+			user, um, err := GetUser(ctx, e, uid)
+			if err != nil {
+				return fmt.Errorf("get user failed: %v", err)
+			}
+			if user == nil {
+				return fmt.Errorf("user not found")
+			}
+			if user.Teams == nil {
+				return fmt.Errorf("user has no teams")
+			}
+			delete(user.Teams, teamID)
+			ub, err := encoding.Mode.Marshal(user)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			k := fmt.Sprintf("/u/%d", uid)
+			ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(k), "=", um))
+			thens = append(thens, etcdc.OpPut(k, string(ub)))
+		}
+
+		txnr, err := e.Txn(ctx).If(ifs...).Then(thens...).Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func UpdateTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64, update NameOnlyUpdate) error {
+	for {
+		team, tm, err := GetTeam(ctx, e, teamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if team == nil {
+			return fmt.Errorf("team not found")
+		}
+		if team.Users == nil {
+			return fmt.Errorf("team has no users")
+		}
+		if _, ok := team.Users[userID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if update.Name != nil {
+			team.Name = *update.Name
+		}
+		tb, err := encoding.Mode.Marshal(team)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		teamKey := fmt.Sprintf("/t/%d", teamID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm)).
+			Then(etcdc.OpPut(teamKey, string(tb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}

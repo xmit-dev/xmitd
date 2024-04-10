@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"nhooyr.io/websocket"
 	"strings"
+	"time"
 )
 
 var (
@@ -35,8 +36,8 @@ type connection struct {
 	sessionID []byte
 	userID    uint64
 	ps        *redis.PubSub
-	read      map[string][]byte
-	sent      map[string][]byte
+	read      map[string]*[]byte
+	exposed   map[string][]byte
 	subs      map[string]struct{}
 }
 
@@ -49,8 +50,8 @@ func (s server) createConnection(ctx context.Context, ws *websocket.Conn, id []b
 		sessionID: id,
 		userID:    math.MaxUint64,
 		ps:        ps,
-		read:      make(map[string][]byte),
-		sent:      make(map[string][]byte),
+		read:      make(map[string]*[]byte),
+		exposed:   make(map[string][]byte),
 		subs:      make(map[string]struct{}),
 	}
 }
@@ -62,7 +63,7 @@ type Update struct {
 }
 
 type WSMessage struct {
-	Loaded  bool      `cbor:"1,keyasint,omitempty"` // Connection fully initialized (eg initial state sent). Send it once.
+	Loaded  bool      `cbor:"1,keyasint,omitempty"` // Connection fully initialized (transmitted state is complete).
 	Updates []Update  `cbor:"2,keyasint,omitempty"`
 	Errors  []WSError `cbor:"3,keyasint,omitempty"`
 }
@@ -287,22 +288,27 @@ func (s server) keepSessionSynced(conn *connection) error {
 	if err := conn.syncState(true); err != nil {
 		return err
 	}
-	for msg := range conn.ps.Channel() {
-		var val *[]byte
-		key := msg.Channel
-		if err := cbor.Unmarshal([]byte(msg.Payload), &val); err != nil {
-			return err
-		}
-		if val == nil {
-			delete(conn.read, key)
-		} else {
-			conn.read[key] = *val
-		}
-		if err := conn.syncState(false); err != nil {
-			return err
+	var ch <-chan time.Time
+	for {
+		select {
+		case msg, ok := <-conn.ps.Channel():
+			if !ok {
+				return nil
+			}
+			var val *[]byte
+			key := msg.Channel
+			if err := cbor.Unmarshal([]byte(msg.Payload), &val); err != nil {
+				return err
+			}
+			conn.read[key] = val
+			ch = time.After(time.Millisecond)
+		case <-ch:
+			if err := conn.syncState(false); err != nil {
+				return err
+			}
+			ch = nil
 		}
 	}
-	return nil
 }
 
 type traversal struct {
@@ -327,7 +333,7 @@ func (t *traversal) Of(key string) error {
 		if kvs, err := t.conn.server.etcd.Get(t.ctx, key); err != nil {
 			return fmt.Errorf("could not get %v: %v", key, err)
 		} else if len(kvs.Kvs) > 0 {
-			t.conn.read[key] = kvs.Kvs[0].Value
+			t.conn.read[key] = &kvs.Kvs[0].Value
 		}
 	}
 	updates, others, err := t.Extract(key)
@@ -355,9 +361,12 @@ func censorCredInfo(ci model.CredInfo) model.CredInfo {
 
 func (t *traversal) Extract(key string) ([]Update, []string, error) {
 	read := t.conn.read[key]
+	if read == nil {
+		return nil, nil, nil
+	}
 	if strings.HasPrefix(key, "/S/") {
 		var s model.Session
-		if err := cbor.Unmarshal(read, &s); err != nil {
+		if err := cbor.Unmarshal(*read, &s); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		} else {
 			t.conn.userID = s.UserID
@@ -366,14 +375,14 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 				return nil, nil, fmt.Errorf("cbor marshal of session key failed: %v", err)
 			}
 			return []Update{
-					{Key: k, Value: &read},
+					{Key: k, Value: read},
 				}, []string{
 					fmt.Sprintf("/u/%d", s.UserID),
 				}, nil
 		}
 	} else if strings.HasPrefix(key, "/i/") {
 		var i model.Invite
-		if err := cbor.Unmarshal(read, &i); err != nil {
+		if err := cbor.Unmarshal(*read, &i); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		}
 		k, err := encoding.Mode.Marshal([]interface{}{"i", i.ID})
@@ -389,7 +398,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		}, nil, nil
 	} else if strings.HasPrefix(key, "/u/") {
 		var u model.User
-		if err := cbor.Unmarshal(read, &u); err != nil {
+		if err := cbor.Unmarshal(*read, &u); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		}
 		k, err := encoding.Mode.Marshal([]interface{}{"u", u.ID})
@@ -423,7 +432,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 	} else if strings.HasPrefix(key, "/t/") {
 		var t model.Team
 		var toTraverse []string
-		if err := cbor.Unmarshal(read, &t); err != nil {
+		if err := cbor.Unmarshal(*read, &t); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		}
 		for k, v := range t.APIKeys {
@@ -441,7 +450,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		}
 		// TODO: append sites to toTraverse
 		return []Update{
-			{Key: k, Value: &read},
+			{Key: k, Value: read},
 		}, toTraverse, nil
 	} else {
 		return nil, nil, fmt.Errorf("we don't know how to extract from %s", key)
@@ -460,23 +469,21 @@ func (conn *connection) syncState(sendLoaded bool) error {
 	if err := t.Of(fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(conn.sessionID))); err != nil {
 		return fmt.Errorf("could not traverse session: %v", err)
 	}
-	unsubs := make([]string, 0, len(conn.subs))
+	dropped := make([]string, 0, len(conn.subs))
 	for sub := range conn.subs {
 		if _, found := t.seen[sub]; !found {
-			unsubs = append(unsubs, sub)
+			dropped = append(dropped, sub)
 		}
 	}
 	var toSend []Update
-	previouslySent := conn.sent
-	for k, v := range t.built {
-		v2 := v
-		if !bytes.Equal(previouslySent[k], v) {
-			toSend = append(toSend, Update{Key: []byte(k), Value: &v2})
-		}
-	}
-	for k := range previouslySent {
+	for k := range conn.exposed {
 		if _, found := t.built[k]; !found {
 			toSend = append(toSend, Update{Key: []byte(k)})
+		}
+	}
+	for k, v := range t.built {
+		if !bytes.Equal(conn.exposed[k], v) {
+			toSend = append(toSend, Update{Key: []byte(k), Value: &v})
 		}
 	}
 	if len(toSend) > 0 || sendLoaded {
@@ -486,14 +493,15 @@ func (conn *connection) syncState(sendLoaded bool) error {
 		}); err != nil {
 			return err
 		}
-		conn.sent = t.built
+		conn.exposed = t.built
 	}
-	if len(unsubs) > 0 {
-		if err := conn.ps.Unsubscribe(ctx, unsubs...); err != nil {
+	if len(dropped) > 0 {
+		if err := conn.ps.Unsubscribe(ctx, dropped...); err != nil {
 			return err
 		}
-		for _, u := range unsubs {
+		for _, u := range dropped {
 			delete(conn.subs, u)
+			delete(conn.read, u)
 		}
 	}
 	return nil
@@ -578,8 +586,22 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				if teamID, ok := parts[1].(uint64); !ok {
 					_ = conn.sendWSError("Could not parse team ID")
 				} else {
-					if len(parts) < 3 {
-						_ = conn.sendWSError("Team key too short")
+					if len(parts) == 2 {
+						if u.Value == nil {
+							if err := model.DeleteTeam(conn.ctx, conn.server.etcd, conn.userID, teamID); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not delete team: %v", err))
+							}
+						} else {
+							var update model.NameOnlyUpdate
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse team update")
+							} else {
+								if err := model.UpdateTeam(conn.ctx, conn.server.etcd, conn.userID, teamID, update); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not update team: %v", err))
+								}
+							}
+						}
+						continue
 					} else {
 						switch parts[2] {
 						case "k":
