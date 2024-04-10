@@ -1,6 +1,6 @@
 module github.com/xmit-co/xmit.co
 
-go 1.21
+go 1.22
 
 require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.16.4
