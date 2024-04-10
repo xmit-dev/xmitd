@@ -60,7 +60,7 @@ func main() {
 	}
 
 	if err = model.CreateSite(ctx, etcd, &(model.Site{
-		Name:   "xmit.co",
+		Name:   shared.OurDomain,
 		TeamID: 0,
 		Settings: model.SiteSettings{
 			PublishInstantly: true,
@@ -70,7 +70,7 @@ func main() {
 	}
 
 	if err := model.CreateDomain(ctx, etcd, &(model.Domain{
-		Name:   "xmit.co",
+		Name:   shared.OurDomain,
 		TeamID: 0,
 		SiteID: 0,
 	})); err != nil {

@@ -29,34 +29,32 @@ func (s server) findTeamID(ctx context.Context, domain string) (uint64, error) {
 	for i := 0; i < len(parts)-1; i++ {
 		suffix := strings.Join(parts[i:], ".")
 		cname, err := s.solver.Query(ctx, dns.Domain(suffix), dns.TypeCNAME)
-		if err != nil {
-			return 0, fmt.Errorf("could not look up %s CNAME: %v", suffix, err)
-		}
-		for _, rec := range cname.Answer {
-			data := rec.Data
-			if strings.HasSuffix(data, ".xmit.co.") {
-				teamID, err := strconv.ParseUint(strings.TrimSuffix(data, ".xmit.co."), 10, 64)
-				if err == nil {
-					return teamID, nil
+		if err == nil {
+			for _, rec := range cname.Answer {
+				data := rec.Data
+				if strings.HasSuffix(data, ".xmit.co.") {
+					teamID, err := strconv.ParseUint(strings.TrimSuffix(data, ".xmit.co."), 10, 64)
+					if err == nil {
+						return teamID, nil
+					}
 				}
 			}
 		}
 		txt, err := s.solver.Query(ctx, dns.Domain(suffix), dns.TypeTXT)
-		if err != nil {
-			return 0, fmt.Errorf("could not look up %s TXT: %v", suffix, err)
-		}
-		for _, rec := range txt.Answer {
-			data := strings.Trim(rec.Data, `"`)
-			if strings.HasPrefix(data, "xmit=") {
-				teamID, err := strconv.ParseUint(strings.TrimPrefix(data, "xmit="), 10, 64)
-				if err != nil {
-					return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", data, suffix, err)
+		if err == nil {
+			for _, rec := range txt.Answer {
+				data := strings.Trim(rec.Data, `"`)
+				if strings.HasPrefix(data, "xmit=") {
+					teamID, err := strconv.ParseUint(strings.TrimPrefix(data, "xmit="), 10, 64)
+					if err != nil {
+						return 0, fmt.Errorf("could not parse team ID %s in %s TXT: %v", data, suffix, err)
+					}
+					return teamID, nil
 				}
-				return teamID, nil
 			}
 		}
 	}
-	return 0, fmt.Errorf("could not find a team for %s in DNS", domain)
+	return 0, fmt.Errorf("could not find a team for %s in DNS, please see https://xmit.co/docs", domain)
 }
 
 func (s server) identifyAndVerifyKey(ctx context.Context, teamID uint64, key string) (uint64, error) {
@@ -115,6 +113,9 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		team, teamRev, err := model.GetTeam(ctx, s.etcd, teamID)
 		if err != nil {
 			return nil, fmt.Errorf("could not look up team %d: %v", teamID, err)
+		}
+		if team == nil {
+			return nil, fmt.Errorf("could not find team %d", teamID)
 		}
 		site := &model.Site{
 			ID:       siteID,
@@ -196,21 +197,26 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(req.ID[:]))
 		if !s.store.Has(ctx, p) {
@@ -226,6 +232,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		missing, err := s.findMissingFromPath(ctx, p, site.ID)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		if err = respondCBORZ(w, protocol.BundleSuggestResponse{
 			Response: protocol.Response{
@@ -241,31 +248,38 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		var req protocol.BundleUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
 		if err = s.store.Put(ctx, p, b); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		missing, err := s.findMissingFromBundle(ctx, b, site.ID)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		if err = respondCBORZ(w, protocol.BundleUploadResponse{
 			Response: protocol.Response{
@@ -281,21 +295,26 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		var req protocol.MissingUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		for _, b := range req.Parts {
 			h := blake3.Sum256(b)
@@ -316,26 +335,32 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		var req protocol.FinalizeUploadRequest
 		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		dom, err := sanitize(req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		teamID, err := s.findTeamID(ctx, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		uid, err := s.identifyAndVerifyKey(ctx, teamID, req.Key)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		site, err := s.getOrCreateSite(ctx, teamID, dom)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		msg, err := s.finalize(ctx, uid, teamID, site, req.ID)
 		if err != nil {
 			sendCLIError(w, err)
+			return
 		}
 		if err = respondCBORZ(w, protocol.FinalizeUploadResponse{
 			Response: protocol.Response{

@@ -57,7 +57,8 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Add("Referrer-Policy", "no-referrer")
 	header.Add("Alt-Svc", "h3=\":443\"; ma=3600")
 	header.Add("Accept-Ranges", "bytes")
-	if r.Host == shared.OurDomain || strings.HasSuffix(r.Host, ".0."+shared.OurDomain) {
+	hostname := strings.SplitN(r.Host, ":", 2)[0]
+	if hostname == shared.OurDomain || strings.HasSuffix(hostname, ".0."+shared.OurDomain) {
 		if strings.HasPrefix(r.URL.Path, "/api/cli/") {
 			s.serveCLI(w, r)
 			return

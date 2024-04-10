@@ -1,8 +1,7 @@
 .PHONY: local deploy
 local:
 	mkcert -install
-	mkcert lh.xmit.dev
-	XMIT_ETCD=http://lh.xmit.dev:2379 go run . lh.xmit.dev lh.xmit.dev.pem lh.xmit.dev-key.pem
+	./install_cert lh.xmit.dev
 deploy:
 	GOOS=linux GOARCH=arm64 go build -o xingestcert .
 	rsync -aP xingestcert x0: && ssh x0 install xingestcert /usr/local/bin/xingestcert

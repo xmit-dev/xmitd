@@ -14,7 +14,7 @@ import (
 
 var (
 	memcacheTracer = otel.Tracer("memcache")
-	wasabiTracer   = otel.Tracer("wasabi")
+	s3Tracer       = otel.Tracer("s3")
 )
 
 type Storage interface {
@@ -24,7 +24,7 @@ type Storage interface {
 	Delete(ctx context.Context, key string) error
 }
 
-type Wasabi struct {
+type S3 struct {
 	client *s3.Client
 	bucket string
 }
@@ -94,8 +94,8 @@ func (r Memcache) Delete(ctx context.Context, key string) error {
 	return r.underlying.Delete(c, key)
 }
 
-func (w *Wasabi) Has(ctx context.Context, key string) bool {
-	c, span := wasabiTracer.Start(ctx, "has")
+func (w *S3) Has(ctx context.Context, key string) bool {
+	c, span := s3Tracer.Start(ctx, "has")
 	defer span.End()
 	_, err := w.client.HeadObject(c, &s3.HeadObjectInput{
 		Bucket: &w.bucket,
@@ -104,8 +104,8 @@ func (w *Wasabi) Has(ctx context.Context, key string) bool {
 	return err == nil
 }
 
-func (w *Wasabi) Get(ctx context.Context, key string) ([]byte, error) {
-	c, span := wasabiTracer.Start(ctx, "get")
+func (w *S3) Get(ctx context.Context, key string) ([]byte, error) {
+	c, span := s3Tracer.Start(ctx, "get")
 	defer span.End()
 	res, err := w.client.GetObject(c, &s3.GetObjectInput{
 		Bucket: &w.bucket,
@@ -120,8 +120,8 @@ func (w *Wasabi) Get(ctx context.Context, key string) ([]byte, error) {
 	return io.ReadAll(res.Body)
 }
 
-func (w *Wasabi) Put(ctx context.Context, key string, value []byte) error {
-	c, span := wasabiTracer.Start(ctx, "put")
+func (w *S3) Put(ctx context.Context, key string, value []byte) error {
+	c, span := s3Tracer.Start(ctx, "put")
 	defer span.End()
 	_, err := w.client.PutObject(c, &s3.PutObjectInput{
 		Bucket: &w.bucket,
@@ -131,8 +131,8 @@ func (w *Wasabi) Put(ctx context.Context, key string, value []byte) error {
 	return err
 }
 
-func (w *Wasabi) Delete(ctx context.Context, key string) error {
-	c, span := wasabiTracer.Start(ctx, "delete")
+func (w *S3) Delete(ctx context.Context, key string) error {
+	c, span := s3Tracer.Start(ctx, "delete")
 	defer span.End()
 	_, err := w.client.DeleteObject(c, &s3.DeleteObjectInput{
 		Bucket: &w.bucket,
@@ -151,7 +151,7 @@ func New(cache *memcache.Client) (Storage, error) {
 	}, func(o *s3.Options) {})
 	return &Memcache{
 		cache: cache,
-		underlying: &Wasabi{
+		underlying: &S3{
 			client: client,
 			bucket: shared.OurDomain,
 		},
