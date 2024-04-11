@@ -79,7 +79,7 @@ func (s server) identifyAndVerifyKey(ctx context.Context, teamID uint64, key str
 			return 0, fmt.Errorf("could not find a team %d", teamID)
 		}
 		if _, ok := team.Users[keyLookup.Owner]; !ok {
-			return 0, fmt.Errorf("user %s is not a member of team %d", key, teamID)
+			return 0, fmt.Errorf("API key does not belong to team %d", teamID)
 		}
 		return keyLookup.Owner, nil
 	}
