@@ -464,27 +464,72 @@ func CreateUpload(ctx context.Context, etcd *etcdc.Client, teamID, siteID uint64
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	txn, err := etcd.Txn(ctx).If().
-		Then(etcdc.OpPut(fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b)),
-			etcdc.OpPut(fmt.Sprintf("/d/%s", dom.Name), string(db))).
-		Commit()
-	if !txn.Succeeded {
-		return fmt.Errorf("etcd txn failed: %v", err)
-	}
-	if err != nil {
-		return fmt.Errorf("etcd write failed: %v", err)
+	for {
+		site, sm, err := GetSite(ctx, etcd, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		if site.Uploads == nil {
+			site.Uploads = make(map[uint64]struct{})
+		}
+		site.Uploads[u.ID] = struct{}{}
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		siteKey := fmt.Sprintf("/s/%d", siteID)
+		txn, err := etcd.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
+			Then(etcdc.OpPut(siteKey, string(sb)),
+				etcdc.OpPut(fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b)),
+				etcdc.OpPut(fmt.Sprintf("/d/%s", dom.Name), string(db))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txn.Succeeded {
+			break
+		}
 	}
 	return nil
 }
 
-func CreateLaunch(ctx context.Context, etcd *etcdc.Client, id uint64, l *Launch) error {
+func CreateLaunch(ctx context.Context, etcd *etcdc.Client, siteID uint64, l *Launch) error {
 	b, err := encoding.Mode.Marshal(l)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d/l/%d", id, l.ID), string(b))
-	if err != nil {
-		return fmt.Errorf("etcd write failed: %v", err)
+	for {
+		site, sm, err := GetSite(ctx, etcd, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		if site.Launches == nil {
+			site.Launches = make(map[uint64]struct{})
+		}
+		site.Launches[l.ID] = struct{}{}
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		siteKey := fmt.Sprintf("/s/%d", siteID)
+		txn, err := etcd.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
+			Then(etcdc.OpPut(siteKey, string(sb)),
+				etcdc.OpPut(fmt.Sprintf("/s/%d/l/%d", siteID, l.ID), string(b))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txn.Succeeded {
+			break
+		}
 	}
 	return nil
 }

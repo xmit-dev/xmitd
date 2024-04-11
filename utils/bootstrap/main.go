@@ -52,6 +52,9 @@ func main() {
 		Users: map[uint64]struct{}{
 			0: {},
 		},
+		Sites: map[uint64]struct{}{
+			0: {},
+		},
 		DefaultSettings: model.SiteSettings{
 			PublishInstantly: true,
 		},

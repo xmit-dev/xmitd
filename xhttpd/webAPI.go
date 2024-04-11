@@ -417,9 +417,9 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of user value failed: %v", err)
 		}
-		var teamKeys []string
+		var toTraverse []string
 		for t := range u.Teams {
-			teamKeys = append(teamKeys, fmt.Sprintf("/t/%d", t))
+			toTraverse = append(toTraverse, fmt.Sprintf("/t/%d", t))
 		}
 		for k, v := range u.APIKeys {
 			u.APIKeys[k] = censorCredInfo(v)
@@ -429,7 +429,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		}
 		return []Update{
 			{Key: k, Value: &b},
-		}, teamKeys, nil
+		}, toTraverse, nil
 	} else if strings.HasPrefix(key, "/t/") {
 		var t model.Team
 		var toTraverse []string
@@ -456,21 +456,59 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			{Key: k, Value: read},
 		}, toTraverse, nil
 	} else if strings.HasPrefix(key, "/s/") {
-		var s model.Site
-		if err := cbor.Unmarshal(*read, &s); err != nil {
-			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		slashes := strings.Count(key, "/")
+		if slashes == 2 {
+			var s model.Site
+			if err := cbor.Unmarshal(*read, &s); err != nil {
+				return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+			k, err := encoding.Mode.Marshal([]interface{}{"s", s.ID})
+			if err != nil {
+				return nil, nil, fmt.Errorf("cbor marshal of site key failed: %v", err)
+			}
+			var toTraverse []string
+			for k := range s.Uploads {
+				toTraverse = append(toTraverse, fmt.Sprintf("/s/%d/u/%d", s.ID, k))
+			}
+			for k := range s.Launches {
+				toTraverse = append(toTraverse, fmt.Sprintf("/s/%d/l/%d", s.ID, k))
+			}
+			return []Update{
+				{Key: k, Value: read},
+			}, toTraverse, nil
+		} else {
+			parts := strings.Split(key, "/")
+			if len(parts) < 4 {
+				return nil, nil, fmt.Errorf("site subkey too short")
+			}
+			if parts[3] == "u" {
+				var u model.Upload
+				if err := cbor.Unmarshal(*read, &u); err != nil {
+					return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+				}
+				k, err := encoding.Mode.Marshal([]interface{}{"s", u.SiteID, "u", u.ID})
+				if err != nil {
+					return nil, nil, fmt.Errorf("cbor marshal of upload key failed: %v", err)
+				}
+				return []Update{
+					{Key: k, Value: read},
+				}, nil, nil
+			} else if parts[3] == "l" {
+				var l model.Launch
+				if err := cbor.Unmarshal(*read, &l); err != nil {
+					return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+				}
+				k, err := encoding.Mode.Marshal([]interface{}{"s", l.SiteID, "l", l.ID})
+				if err != nil {
+					return nil, nil, fmt.Errorf("cbor marshal of launch key failed: %v", err)
+				}
+				return []Update{
+					{Key: k, Value: read},
+				}, nil, nil
+			}
 		}
-		k, err := encoding.Mode.Marshal([]interface{}{"s", s.ID})
-		if err != nil {
-			return nil, nil, fmt.Errorf("cbor marshal of site key failed: %v", err)
-		}
-		// TODO: handle site traversal
-		return []Update{
-			{Key: k, Value: read},
-		}, nil, nil
-	} else {
-		return nil, nil, fmt.Errorf("we don't know how to extract from %s", key)
 	}
+	return nil, nil, fmt.Errorf("we don't know how to extract from %s", key)
 }
 
 func (conn *connection) syncState(sendLoaded bool) error {
