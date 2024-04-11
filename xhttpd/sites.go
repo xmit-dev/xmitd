@@ -60,6 +60,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	domain, err := model.GetDomain(ictx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
 	if err != nil {
 		internalError(w, err)
+		ispan.End()
 		return
 	}
 	ispan.End()
@@ -71,6 +72,33 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 		return
+	}
+
+	ictx, ispan = siteTracer.Start(ctx, "site")
+	site, _, err := model.GetSite(ictx, s.etcd, domain.SiteID)
+	if err != nil {
+		internalError(w, err)
+		ispan.End()
+		return
+	}
+	ispan.End()
+
+	if site == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if site.Settings.Password != "" {
+		_, pass, ok := r.BasicAuth()
+		if !ok {
+			w.Header().Set("WWW-Authenticate", "Basic")
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if pass != site.Settings.Password {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	ictx, ispan = siteTracer.Start(ctx, "bundles")

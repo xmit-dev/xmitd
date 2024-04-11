@@ -92,7 +92,8 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 	}
 	if domain != nil {
 		if domain.TeamID == teamID {
-			return model.GetSite(ctx, s.etcd, domain.SiteID)
+			site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
+			return site, err
 		}
 		return nil, fmt.Errorf("domain %s is already owned by another team", dom)
 	}

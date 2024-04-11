@@ -298,7 +298,7 @@ func (s server) keepSessionSynced(conn *connection) error {
 			var val *[]byte
 			key := msg.Channel
 			if err := cbor.Unmarshal([]byte(msg.Payload), &val); err != nil {
-				return err
+				return fmt.Errorf("could not unmarshal message: %v", err)
 			}
 			conn.read[key] = val
 			ch = time.After(time.Millisecond)
@@ -356,6 +356,7 @@ func censorCredInfo(ci model.CredInfo) model.CredInfo {
 	return model.CredInfo{
 		Name:      ci.Name,
 		CreatedAt: ci.CreatedAt,
+		CreatedBy: ci.CreatedBy,
 	}
 }
 
@@ -564,7 +565,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						_ = conn.sendWSError(fmt.Sprintf("Could not delete API key: %v", err))
 					}
 				} else {
-					var update model.NameOnlyUpdate
+					var update model.NameOnlyMutation
 					if err := cbor.Unmarshal(*u.Value, &update); err != nil {
 						_ = conn.sendWSError("Could not parse API key update")
 					} else {
@@ -581,7 +582,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						_ = conn.sendWSError(fmt.Sprintf("Could not delete web passkey: %v", err))
 					}
 				} else {
-					var update model.NameOnlyUpdate
+					var update model.NameOnlyMutation
 					if err := cbor.Unmarshal(*u.Value, &update); err != nil {
 						_ = conn.sendWSError("Could not parse web passkey update")
 					} else {
@@ -608,7 +609,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								_ = conn.sendWSError(fmt.Sprintf("Could not delete team: %v", err))
 							}
 						} else {
-							var update model.NameOnlyUpdate
+							var update model.NameOnlyMutation
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
 								_ = conn.sendWSError("Could not parse team update")
 							} else {
@@ -630,6 +631,20 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								_ = conn.sendWSError(fmt.Sprintf("Could not create invite: %v", err))
 							}
 							continue
+						case "s":
+							if u.Value == nil {
+								_ = conn.sendWSError("Team settings update missing")
+								continue
+							}
+							var update model.SettingsMutation
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse team settings update")
+								continue
+							}
+							if err := model.UpdateDefaultSettings(conn.ctx, conn.server.etcd, conn.userID, teamID, update); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not update default settings: %v", err))
+							}
+							continue
 						case "u":
 							if len(parts) < 4 {
 								_ = conn.sendWSError("Team user key too short")
@@ -639,6 +654,31 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								} else if err := model.RemoveMember(conn.ctx, conn.server.etcd, conn.userID, teamID, removedUserID); err != nil {
 									_ = conn.sendWSError(fmt.Sprintf("Could not remove member: %v", err))
 								}
+							}
+							continue
+						}
+					}
+				}
+			case "s":
+				if siteID, ok := parts[1].(uint64); !ok {
+					_ = conn.sendWSError("Could not parse site ID")
+					continue
+				} else {
+					switch len(parts) {
+					case 3:
+						switch parts[2] {
+						case "s":
+							if u.Value == nil {
+								_ = conn.sendWSError("Site settings update missing")
+								continue
+							}
+							var update model.SettingsMutation
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse site settings update")
+								continue
+							}
+							if err := model.UpdateSiteSettings(conn.ctx, conn.server.etcd, conn.userID, siteID, update); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not update site settings: %v", err))
 							}
 							continue
 						}

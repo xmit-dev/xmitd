@@ -40,16 +40,16 @@ type Signin struct {
 
 // Domain is stored at /d/{Name}
 type Domain struct {
-	Name   string         `cbor:"1,keyasint,omitempty"`
-	TeamID uint64         `cbor:"2,keyasint,omitempty"`
-	SiteID uint64         `cbor:"3,keyasint,omitempty"`
+	Name   string `cbor:"1,keyasint,omitempty"`
+	TeamID uint64 `cbor:"2,keyasint,omitempty"`
+	SiteID uint64 `cbor:"3,keyasint,omitempty"`
+	// Only set for x.x.xmit.co domains
 	Bundle *protocol.Hash `cbor:"4,keyasint,omitempty"`
 }
 
 type SiteSettings struct {
 	PublishInstantly bool   `cbor:"1,keyasint,omitempty"`
-	ExpireAfter      uint   `cbor:"2,keyasint,omitempty"`
-	Password         string `cbor:"3,keyasint,omitempty"`
+	Password         string `cbor:"2,keyasint,omitempty"`
 }
 
 // Site is stored at /s/{ID}
@@ -59,6 +59,8 @@ type Site struct {
 	Name     string              `cbor:"3,keyasint,omitempty"`
 	Settings SiteSettings        `cbor:"4,keyasint,omitempty"`
 	Domains  map[string]struct{} `cbor:"5,keyasint,omitempty"`
+	Uploads  map[uint64]struct{} `cbor:"6,keyasint,omitempty"`
+	Launches map[uint64]struct{} `cbor:"7,keyasint,omitempty"`
 }
 
 // Upload is stored at /s/{SiteID}/u/{ID}
@@ -101,7 +103,7 @@ type Invite struct {
 type CredInfo struct {
 	Name              string    `cbor:"1,keyasint,omitempty"`
 	CreatedAt         time.Time `cbor:"2,keyasint,omitempty"`
-	CreatingUserID    uint64    `cbor:"3,keyasint,omitempty"`
+	CreatedBy         uint64    `cbor:"3,keyasint,omitempty"`
 	CreatingSessionID []byte    `cbor:"4,keyasint,omitempty"`
 }
 
@@ -244,19 +246,19 @@ func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, 
 	return &t, kvs.Kvs[0].ModRevision, nil
 }
 
-func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, error) {
+func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d", id))
 	if err != nil {
-		return nil, fmt.Errorf("etcd read failed: %v", err)
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	var s Site
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &s); err != nil {
-		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
-	return &s, nil
+	return &s, kvs.Kvs[0].ModRevision, nil
 }
 
 // GetDomain uses serializable read for performance

@@ -21,6 +21,15 @@ type UserMutation struct {
 	Email *string `cbor:"7,keyasint,omitempty"`
 }
 
+type NameOnlyMutation struct {
+	Name *string `cbor:"1,keyasint,omitempty"`
+}
+
+type SettingsMutation struct {
+	PublishInstantly *bool   `cbor:"1,keyasint,omitempty"`
+	Password         *string `cbor:"2,keyasint,omitempty"`
+}
+
 func UpdateUser(ctx context.Context, etcd *etcdc.Client, userID uint64, bytes []byte) error {
 	var mutation UserMutation
 	if err := cbor.Unmarshal(bytes, &mutation); err != nil {
@@ -58,11 +67,7 @@ func UpdateUser(ctx context.Context, etcd *etcdc.Client, userID uint64, bytes []
 	}
 }
 
-type NameOnlyUpdate struct {
-	Name *string `cbor:"1,keyasint,omitempty"`
-}
-
-func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID protocol.Hash, update NameOnlyUpdate) error {
+func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID protocol.Hash, update NameOnlyMutation) error {
 	lookup, err := LookupAPIKeyByHash(ctx, e, keyID)
 	if err != nil {
 		return fmt.Errorf("lookup failed: %v", err)
@@ -155,7 +160,7 @@ func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 	return nil
 }
 
-func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id string, update NameOnlyUpdate) error {
+func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id string, update NameOnlyMutation) error {
 	userKey := fmt.Sprintf("/u/%d", userID)
 	for {
 		u, um, err := GetUser(ctx, e, userID)
@@ -195,7 +200,7 @@ func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id st
 	return nil
 }
 
-func UpdateTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64, update NameOnlyUpdate) error {
+func UpdateTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64, update NameOnlyMutation) error {
 	for {
 		team, tm, err := GetTeam(ctx, e, teamID)
 		if err != nil {
@@ -610,7 +615,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 		}
 		user.APIKeys[hash] = CredInfo{
 			CreatedAt:         time.Now(),
-			CreatingUserID:    userID,
+			CreatedBy:         userID,
 			CreatingSessionID: sessionID,
 		}
 		ub, err := encoding.Mode.Marshal(user)
@@ -689,7 +694,7 @@ func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 		}
 		team.APIKeys[hash] = CredInfo{
 			CreatedAt:         time.Now(),
-			CreatingUserID:    userID,
+			CreatedBy:         userID,
 			CreatingSessionID: sessionID,
 		}
 		tb, err := encoding.Mode.Marshal(team)
@@ -853,4 +858,82 @@ func InsertTeamInvite(ctx context.Context, e *etcdc.Client, userID uint64, teamI
 		}
 	}
 	return code, nil
+}
+
+func UpdateDefaultSettings(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64, mutation SettingsMutation) error {
+	for {
+		team, tm, err := GetTeam(ctx, e, teamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if team == nil {
+			return fmt.Errorf("team not found")
+		}
+		if team.Users == nil {
+			return fmt.Errorf("team has no users")
+		}
+		if _, ok := team.Users[userID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if mutation.PublishInstantly != nil {
+			team.DefaultSettings.PublishInstantly = *mutation.PublishInstantly
+		}
+		if mutation.Password != nil {
+			team.DefaultSettings.Password = *mutation.Password
+		}
+		tb, err := encoding.Mode.Marshal(team)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		key := fmt.Sprintf("/t/%d", teamID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", tm)).
+			Then(etcdc.OpPut(key, string(tb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
+func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, mutation SettingsMutation) error {
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		user, _, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if mutation.PublishInstantly != nil {
+			site.Settings.PublishInstantly = *mutation.PublishInstantly
+		}
+		if mutation.Password != nil {
+			site.Settings.Password = *mutation.Password
+		}
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		key := fmt.Sprintf("/s/%d", siteID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
+			Then(etcdc.OpPut(key, string(sb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
 }

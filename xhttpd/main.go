@@ -238,12 +238,10 @@ func main() {
 	ipv4, err := myIP(4)
 	if err != nil {
 		log.Printf("Could not determine IPv4: %v", err)
-		sig <- syscall.SIGTERM
 	}
 	ipv6, err := myIP(6)
 	if err != nil {
 		log.Printf("Could not determine IPv6: %v", err)
-		sig <- syscall.SIGTERM
 	}
 
 	c := &tls.Config{
@@ -325,14 +323,18 @@ func main() {
 		}
 	}()
 
-	if _, err = e.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID)); err != nil {
-		log.Fatalf("Failed to register IPv4 (%s)", err)
+	if ipv4 != "" {
+		if _, err = e.Put(ctx, "/servers/v4/"+ipv4, ipv4, etcdc.WithLease(lease.ID)); err != nil {
+			log.Fatalf("Failed to register IPv4 (%s)", err)
+		}
+		log.Printf("Registered IPv4: %s", ipv4)
 	}
-	log.Printf("Registered IPv4: %s", ipv4)
-	if _, err = e.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID)); err != nil {
-		log.Fatalf("Failed to register IPv6 (%s)", err)
+	if ipv6 != "" {
+		if _, err = e.Put(ctx, "/servers/v6/"+ipv6, ipv6, etcdc.WithLease(lease.ID)); err != nil {
+			log.Fatalf("Failed to register IPv6 (%s)", err)
+		}
+		log.Printf("Registered IPv6: %s", ipv6)
 	}
-	log.Printf("Registered IPv6: %s", ipv6)
 
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	s := <-sig
