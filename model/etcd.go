@@ -1244,6 +1244,7 @@ func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 		if team.APIKeys != nil && len(team.APIKeys) > 0 {
 			return fmt.Errorf("team still has API keys")
 		}
+
 		ifs := []etcdc.Cmp{
 			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", tm),
 		}
