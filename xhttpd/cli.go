@@ -122,6 +122,9 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 			TeamID:   teamID,
 			Name:     dom,
 			Settings: team.DefaultSettings,
+			Domains: map[string]struct{}{
+				dom: {},
+			},
 		}
 		siteBytes, err := encoding.Mode.Marshal(site)
 		if err != nil {
@@ -472,6 +475,7 @@ func (s server) finalize(ctx context.Context, uid, teamID uint64, site *model.Si
 		return fmt.Sprintf("📤 Upload #%d complete, visible at https://%d.%d.%s",
 			uploadID, uploadID, site.ID, shared.OurDomain), nil
 	}
+
 	return fmt.Sprintf("💤 Already latest upload (#%d), visible at https://%d.%d.%s",
 		uploadID, uploadID, site.ID, shared.OurDomain), nil
 }

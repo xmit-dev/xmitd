@@ -448,10 +448,25 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for k := range t.Invites {
 			toTraverse = append(toTraverse, fmt.Sprintf("/i/%s", k))
 		}
-		// TODO: append sites to toTraverse
+		for k := range t.Sites {
+			toTraverse = append(toTraverse, fmt.Sprintf("/s/%d", k))
+		}
 		return []Update{
 			{Key: k, Value: read},
 		}, toTraverse, nil
+	} else if strings.HasPrefix(key, "/s/") {
+		var s model.Site
+		if err := cbor.Unmarshal(*read, &s); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := encoding.Mode.Marshal([]interface{}{"s", s.ID})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of site key failed: %v", err)
+		}
+		// TODO: handle site traversal
+		return []Update{
+			{Key: k, Value: read},
+		}, nil, nil
 	} else {
 		return nil, nil, fmt.Errorf("we don't know how to extract from %s", key)
 	}
@@ -585,6 +600,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			case "t":
 				if teamID, ok := parts[1].(uint64); !ok {
 					_ = conn.sendWSError("Could not parse team ID")
+					continue
 				} else {
 					if len(parts) == 2 {
 						if u.Value == nil {
@@ -610,7 +626,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							}
 							continue
 						case "i":
-							if err := model.InsertTeamInvite(conn.ctx, conn.server.etcd, conn.userID, teamID); err != nil {
+							if _, err := model.InsertTeamInvite(conn.ctx, conn.server.etcd, conn.userID, teamID); err != nil {
 								_ = conn.sendWSError(fmt.Sprintf("Could not create invite: %v", err))
 							}
 							continue
