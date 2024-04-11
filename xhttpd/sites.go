@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 	"mime"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -101,6 +102,40 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Specific bundle requested -> xmit.co auth required
+	if domain.Bundle != nil {
+		redirURL := "https://" + shared.OurDomain + "/signin/" + url.PathEscape(r.URL.String())
+		var sessionID []byte
+		if sessionCookie, err := r.Cookie("xmit"); err == nil {
+			sessionID, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
+			if err != nil {
+				http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
+				return
+			}
+		}
+		session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if session == nil {
+			http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
+			return
+		}
+		user, _, err := model.GetUser(r.Context(), s.etcd, session.UserID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if user == nil {
+			http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
+			return
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		}
+	}
+
 	ictx, ispan = siteTracer.Start(ctx, "bundles")
 	var bundles []protocol.Hash
 	if domain.Bundle != nil {
@@ -109,6 +144,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		bundles, err = model.GetActiveBundles(ictx, s.etcd, domain.SiteID)
 		if err != nil {
 			internalError(w, err)
+			ispan.End()
 			return
 		}
 	}

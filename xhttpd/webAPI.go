@@ -74,7 +74,7 @@ type WSError struct {
 
 func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	var sessionID []byte
-	if sessionCookie, err := r.Cookie("s"); err == nil {
+	if sessionCookie, err := r.Cookie("xmit"); err == nil {
 		sessionID, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
 		if err != nil {
 			log.Printf("Could not decode session: %v", err)
