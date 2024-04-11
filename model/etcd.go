@@ -1233,16 +1233,9 @@ func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 		if _, ok := team.Users[userID]; !ok {
 			return fmt.Errorf("user not in team")
 		}
+
 		if team.Sites != nil && len(team.Sites) > 0 {
 			return fmt.Errorf("team still has sites")
-		}
-		// TODO: autoremove?
-		if team.Invites != nil && len(team.Invites) > 0 {
-			return fmt.Errorf("team still has invites")
-		}
-		// TODO: autoremove?
-		if team.APIKeys != nil && len(team.APIKeys) > 0 {
-			return fmt.Errorf("team still has API keys")
 		}
 
 		ifs := []etcdc.Cmp{
@@ -1250,6 +1243,14 @@ func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 		}
 		thens := []etcdc.Op{
 			etcdc.OpDelete(fmt.Sprintf("/t/%d", teamID)),
+		}
+
+		for tid := range team.Invites {
+			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/i/%s", tid)))
+		}
+
+		for aid := range team.APIKeys {
+			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(aid[:]))))
 		}
 
 		for uid := range team.Users {
