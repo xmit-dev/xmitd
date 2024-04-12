@@ -8,7 +8,14 @@ import (
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
+	"strconv"
+	"strings"
 )
+
+type Rec struct {
+	launches []uint64
+	uploads  []uint64
+}
 
 func main() {
 	ctx := context.Background()
@@ -21,44 +28,70 @@ func main() {
 		_ = etcd.Close()
 	}()
 
-	res, err := etcd.Get(ctx, "/d/", etcdc.WithPrefix())
+	res, err := etcd.Get(ctx, "/s/", etcdc.WithPrefix(), etcdc.WithLimit(0))
 	if err != nil {
 		log.Fatalf("Failed to get (%s)", err)
 	}
+
+	siteToRec := make(map[uint64]Rec)
+
 	for _, kv := range res.Kvs {
-		domain, err := model.GetDomain(ctx, etcd, string(kv.Key[3:]))
-		if err != nil {
-			log.Fatalf("Failed to get domain (%s)", err)
-		}
-		if domain.Bundle != nil {
+		b := string(kv.Key)
+		p := strings.Split(b, "/")
+		if len(p) != 5 {
+			log.Printf("Skipping %s", b)
 			continue
 		}
+		siteId, err := strconv.ParseUint(p[2], 10, 64)
+		if err != nil {
+			log.Fatalf("Failed to parse siteId (%s)", err)
+		}
+		rec, ok := siteToRec[siteId]
+		if !ok {
+			rec = Rec{}
+		}
+		id, err := strconv.ParseUint(p[4], 10, 64)
+		if err != nil {
+			log.Fatalf("Failed to parse id (%s)", err)
+		}
+		if p[3] == "l" {
+			rec.launches = append(rec.launches, id)
+		} else {
+			rec.uploads = append(rec.uploads, id)
+		}
+		siteToRec[siteId] = rec
+	}
+
+	for siteId, rec := range siteToRec {
 		for {
-			site, sm, err := model.GetSite(ctx, etcd, domain.SiteID)
+			site, sm, err := model.GetSite(ctx, etcd, siteId)
 			if err != nil {
 				log.Fatalf("Failed to get site (%s)", err)
 			}
-			if _, ok := site.Domains[domain.Name]; ok {
-				break
+			if site == nil {
+				log.Fatalf("Site not found")
 			}
-			if site.Domains == nil {
-				site.Domains = make(map[string]struct{})
+			site.Launches = make(map[uint64]struct{})
+			site.Uploads = make(map[uint64]struct{})
+			for _, id := range rec.launches {
+				site.Launches[id] = struct{}{}
 			}
-			site.Domains[domain.Name] = struct{}{}
+			for _, id := range rec.uploads {
+				site.Uploads[id] = struct{}{}
+			}
 			sb, err := encoding.Mode.Marshal(site)
 			if err != nil {
 				log.Fatalf("Failed to marshal site (%s)", err)
 			}
-			siteKey := fmt.Sprintf("/s/%d", site.ID)
 			txnr, err := etcd.Txn(ctx).
-				If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
-				Then(etcdc.OpPut(siteKey, string(sb))).
+				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/s/%d", siteId)), "=", sm)).
+				Then(etcdc.OpPut(fmt.Sprintf("/s/%d", siteId), string(sb))).
 				Commit()
 			if err != nil {
 				log.Fatalf("Failed to commit (%s)", err)
 			}
 			if txnr.Succeeded {
-				log.Printf("Added domain %s to site %d", domain.Name, site.ID)
+				log.Printf("Updated site %d", site.ID)
 				break
 			}
 		}
