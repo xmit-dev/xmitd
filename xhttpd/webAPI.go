@@ -687,6 +687,21 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					continue
 				} else {
 					switch len(parts) {
+					case 2:
+						if u.Value == nil {
+							// TODO: delete site
+							_ = conn.sendWSError("Site deletion not implemented")
+						} else {
+							var update model.NameOnlyMutation
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse site update")
+							} else {
+								if err := model.UpdateSite(conn.ctx, conn.server.etcd, conn.userID, siteID, update); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not update site: %v", err))
+								}
+							}
+						}
+						continue
 					case 3:
 						switch parts[2] {
 						case "s":

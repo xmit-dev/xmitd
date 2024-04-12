@@ -937,3 +937,38 @@ func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, sit
 	}
 	return nil
 }
+
+func UpdateSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, mutation NameOnlyMutation) error {
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		user, _, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if mutation.Name != nil {
+			site.Name = *mutation.Name
+		}
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		key := fmt.Sprintf("/s/%d", siteID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
+			Then(etcdc.OpPut(key, string(sb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			break
+		}
+	}
+	return nil
+}
