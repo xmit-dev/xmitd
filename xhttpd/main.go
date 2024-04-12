@@ -99,7 +99,7 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if strings.HasPrefix(path, "/.well-known/acme-challenge/") {
 		token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
-		resp, err := h.etcd.Get(r.Context(), "/A/"+string(r.Host)+"/"+token)
+		resp, err := h.etcd.Get(r.Context(), "/A/"+string(r.Host)+"/"+token, etcdc.WithSerializable())
 		if err != nil {
 			log.Printf("Could not get challenge: %v", err)
 			w.WriteHeader(http.StatusInternalServerError)

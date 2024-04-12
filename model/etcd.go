@@ -150,7 +150,7 @@ type Challenge struct {
 
 func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge string) (*Challenge, error) {
 	k := fmt.Sprintf("/h/%s", challenge)
-	kvs, err := etcd.Get(ctx, k)
+	kvs, err := etcd.Get(ctx, k, etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -168,7 +168,7 @@ func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge st
 }
 
 func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id string) (*AuthenticatedEnrollment, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/e/%s", id))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/e/%s", id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -186,7 +186,7 @@ func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, i
 	if len(id) == 0 {
 		return nil, 0, nil
 	}
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(id)))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(id)), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -201,7 +201,7 @@ func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, i
 }
 
 func GetInvite(ctx context.Context, etcd *etcdc.Client, id string) (*Invite, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/i/%s", id))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/i/%s", id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -216,7 +216,7 @@ func GetInvite(ctx context.Context, etcd *etcdc.Client, id string) (*Invite, err
 }
 
 func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/u/%d", id))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/u/%d", id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -232,7 +232,7 @@ func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, int64, 
 }
 
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/t/%d", id))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/t/%d", id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -247,7 +247,7 @@ func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, 
 }
 
 func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d", id))
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d", id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -261,7 +261,6 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, 
 	return &s, kvs.Kvs[0].ModRevision, nil
 }
 
-// GetDomain uses serializable read for performance
 func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom), etcdc.WithSerializable())
 	if err != nil {

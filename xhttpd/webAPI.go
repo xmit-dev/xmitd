@@ -14,6 +14,7 @@ import (
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
+	etcdc "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/otel"
 	"io"
 	"log"
@@ -330,7 +331,7 @@ func (t *traversal) Of(key string) error {
 		t.conn.subs[key] = struct{}{}
 	}
 	if _, ok := t.conn.read[key]; !ok {
-		if kvs, err := t.conn.server.etcd.Get(t.ctx, key); err != nil {
+		if kvs, err := t.conn.server.etcd.Get(t.ctx, key, etcdc.WithSerializable()); err != nil {
 			return fmt.Errorf("could not get %v: %v", key, err)
 		} else if len(kvs.Kvs) > 0 {
 			t.conn.read[key] = &kvs.Kvs[0].Value

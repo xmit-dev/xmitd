@@ -11,7 +11,7 @@ func IncAndGet(ctx context.Context, etcd *etcdc.Client, key string) (uint64, err
 	for {
 		var prevRev int64
 		var next uint64
-		cur, err := etcd.Get(ctx, key)
+		cur, err := etcd.Get(ctx, key, etcdc.WithSerializable())
 		if err != nil {
 			return 0, err
 		}
