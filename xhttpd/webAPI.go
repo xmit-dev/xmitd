@@ -116,7 +116,6 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 	defer span.End()
 
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		CompressionMode: websocket.CompressionContextTakeover,
 		OriginPatterns: []string{
 			shared.OurDomain,
 			"*.0." + shared.OurDomain,
