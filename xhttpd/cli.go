@@ -441,6 +441,7 @@ func (s server) finalize(ctx context.Context, uid, teamID uint64, site *model.Si
 			Bundle: bundle,
 			At:     now,
 			By:     uid,
+			SiteID: site.ID,
 		}); err != nil {
 			return "", fmt.Errorf("could not create upload: %v", err)
 		}
@@ -466,6 +467,7 @@ func (s server) finalize(ctx context.Context, uid, teamID uint64, site *model.Si
 			UploadID: uploadID,
 			At:       now,
 			By:       uid,
+			SiteID:   site.ID,
 		}); err != nil {
 			return "", fmt.Errorf("could not create launch: %v", err)
 		}

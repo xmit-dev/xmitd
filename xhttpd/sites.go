@@ -104,7 +104,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	// Specific bundle requested -> xmit.co auth required
 	if domain.Bundle != nil {
-		redirURL := "https://" + shared.OurDomain + "/signin/" + url.PathEscape(r.URL.String())
+		redirURL := "https://" + shared.OurDomain + "/signin/" + url.PathEscape("https://"+r.Host+r.URL.Path)
 		var sessionID []byte
 		if sessionCookie, err := r.Cookie("xmit"); err == nil {
 			sessionID, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)

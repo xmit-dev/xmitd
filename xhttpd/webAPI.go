@@ -219,7 +219,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name:     "s",
+			Name:     "xmit",
 			Value:    base64.RawURLEncoding.EncodeToString(sessionID),
 			Domain:   r.Host,
 			Path:     "/",
@@ -273,7 +273,7 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     "s",
+		Name:     "xmit",
 		Value:    base64.RawURLEncoding.EncodeToString(sessionID),
 		Domain:   r.Host,
 		Path:     "/",
@@ -375,11 +375,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("cbor marshal of session key failed: %v", err)
 			}
-			return []Update{
-					{Key: k, Value: read},
-				}, []string{
-					fmt.Sprintf("/u/%d", s.UserID),
-				}, nil
+			return []Update{{Key: k, Value: read}}, []string{fmt.Sprintf("/u/%d", s.UserID)}, nil
 		}
 	} else if strings.HasPrefix(key, "/i/") {
 		var i model.Invite
@@ -394,9 +390,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of invite value failed: %v", err)
 		}
-		return []Update{
-			{Key: k, Value: &b},
-		}, nil, nil
+		return []Update{{Key: k, Value: &b}}, nil, nil
 	} else if strings.HasPrefix(key, "/u/") {
 		var u model.User
 		if err := cbor.Unmarshal(*read, &u); err != nil {
@@ -427,9 +421,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for k, v := range u.WebKeys {
 			u.WebKeys[k] = censorCredInfo(v)
 		}
-		return []Update{
-			{Key: k, Value: &b},
-		}, toTraverse, nil
+		return []Update{{Key: k, Value: &b}}, toTraverse, nil
 	} else if strings.HasPrefix(key, "/t/") {
 		var t model.Team
 		var toTraverse []string
@@ -452,9 +444,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for k := range t.Sites {
 			toTraverse = append(toTraverse, fmt.Sprintf("/s/%d", k))
 		}
-		return []Update{
-			{Key: k, Value: read},
-		}, toTraverse, nil
+		return []Update{{Key: k, Value: read}}, toTraverse, nil
 	} else if strings.HasPrefix(key, "/s/") {
 		slashes := strings.Count(key, "/")
 		if slashes == 2 {
@@ -473,9 +463,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			for k := range s.Launches {
 				toTraverse = append(toTraverse, fmt.Sprintf("/s/%d/l/%d", s.ID, k))
 			}
-			return []Update{
-				{Key: k, Value: read},
-			}, toTraverse, nil
+			return []Update{{Key: k, Value: read}}, toTraverse, nil
 		} else {
 			parts := strings.Split(key, "/")
 			if len(parts) < 4 {
@@ -490,9 +478,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 				if err != nil {
 					return nil, nil, fmt.Errorf("cbor marshal of upload key failed: %v", err)
 				}
-				return []Update{
-					{Key: k, Value: read},
-				}, nil, nil
+				return []Update{{Key: k, Value: read}}, nil, nil
 			} else if parts[3] == "l" {
 				var l model.Launch
 				if err := cbor.Unmarshal(*read, &l); err != nil {
@@ -502,9 +488,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 				if err != nil {
 					return nil, nil, fmt.Errorf("cbor marshal of launch key failed: %v", err)
 				}
-				return []Update{
-					{Key: k, Value: read},
-				}, nil, nil
+				return []Update{{Key: k, Value: read}}, nil, nil
 			}
 		}
 	}
@@ -754,7 +738,7 @@ func (s server) serveSignout(w http.ResponseWriter, r *http.Request, sessionID [
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     "s",
+		Name:     "xmit",
 		Domain:   r.Host,
 		Path:     "/",
 		Secure:   true,
