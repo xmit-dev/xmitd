@@ -754,6 +754,13 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								}
 								continue
 							}
+						case "t":
+							if teamID, ok := parts[3].(uint64); !ok {
+								_ = conn.sendWSError("Could not parse team ID")
+							} else if err := model.TransferSite(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not transfer: %v", err))
+							}
+							continue
 						}
 					}
 				}

@@ -1218,3 +1218,80 @@ func DeleteUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 		}
 	}
 }
+
+func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, newTeamID uint64) error {
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		user, _, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in previous team")
+		}
+		if _, ok := user.Teams[newTeamID]; !ok {
+			return fmt.Errorf("user not in new team")
+		}
+		if site.TeamID == newTeamID {
+			return nil
+		}
+		newTeam, ntm, err := GetTeam(ctx, e, newTeamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if newTeam == nil {
+			return fmt.Errorf("team not found")
+		}
+		if newTeam.Sites == nil {
+			newTeam.Sites = make(map[uint64]struct{})
+		}
+		newTeam.Sites[siteID] = struct{}{}
+		ntb, err := encoding.Mode.Marshal(newTeam)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		oldTeam, otm, err := GetTeam(ctx, e, site.TeamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if oldTeam == nil {
+			return fmt.Errorf("previous team not found")
+		}
+		if oldTeam.Sites == nil {
+			return fmt.Errorf("previous team has no sites")
+		}
+		if _, ok := oldTeam.Sites[siteID]; !ok {
+			return fmt.Errorf("site not in previous team")
+		}
+		delete(oldTeam.Sites, siteID)
+		otb, err := encoding.Mode.Marshal(oldTeam)
+		site.TeamID = newTeamID
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		siteKey := fmt.Sprintf("/s/%d", siteID)
+		oldTeamKey := fmt.Sprintf("/t/%d", oldTeam.ID)
+		newTeamKey := fmt.Sprintf("/t/%d", newTeam.ID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm),
+				etcdc.Compare(etcdc.ModRevision(oldTeamKey), "=", otm),
+				etcdc.Compare(etcdc.ModRevision(newTeamKey), "=", ntm)).
+			Then(etcdc.OpPut(siteKey, string(sb)),
+				etcdc.OpPut(oldTeamKey, string(otb)),
+				etcdc.OpPut(newTeamKey, string(ntb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
