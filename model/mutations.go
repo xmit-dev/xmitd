@@ -972,3 +972,42 @@ func UpdateSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 	}
 	return nil
 }
+
+func LaunchUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, uploadID uint64) error {
+	site, _, err := GetSite(ctx, e, siteID)
+	if err != nil {
+		return fmt.Errorf("get site failed: %v", err)
+	}
+	user, _, err := GetUser(ctx, e, userID)
+	if err != nil {
+		return fmt.Errorf("get user failed: %v", err)
+	}
+	if _, ok := user.Teams[site.TeamID]; !ok {
+		return fmt.Errorf("user not in team")
+	}
+
+	lastLaunch, err := GetLastLaunch(ctx, e, siteID)
+	if err != nil {
+		return fmt.Errorf("get last launch failed: %v", err)
+	}
+	if lastLaunch.UploadID == uploadID {
+		return nil
+	}
+
+	launchID, err := etcd.IncAndGet(ctx, e, fmt.Sprintf("/C/s/%d/l", site.ID))
+	if err != nil {
+		return fmt.Errorf("could not allocate launch: %v", err)
+	}
+
+	if err = CreateLaunch(ctx, e, siteID, &Launch{
+		ID:       launchID,
+		UploadID: uploadID,
+		At:       time.Now(),
+		By:       userID,
+		SiteID:   siteID,
+	}); err != nil {
+		return fmt.Errorf("could not create launch: %v", err)
+	}
+
+	return nil
+}

@@ -719,6 +719,23 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							}
 							continue
 						}
+					case 4:
+						if id, ok := parts[3].(uint64); !ok {
+							_ = conn.sendWSError("Could not parse site subkey ID")
+							continue
+						} else {
+							switch parts[2] {
+							case "u":
+								if u.Value == nil {
+									_ = conn.sendWSError("Upload deletion not implemented")
+									continue
+								}
+								if err := model.LaunchUpload(conn.ctx, conn.server.etcd, conn.userID, siteID, id); err != nil {
+									_ = conn.sendWSError(fmt.Sprintf("Could not launch upload: %v", err))
+								}
+								continue
+							}
+						}
 					}
 				}
 			}
