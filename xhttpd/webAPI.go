@@ -721,18 +721,36 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							continue
 						}
 					case 4:
-						if id, ok := parts[3].(uint64); !ok {
-							_ = conn.sendWSError("Could not parse site subkey ID")
-							continue
-						} else {
-							switch parts[2] {
-							case "u":
+						switch parts[2] {
+						case "u":
+							if uploadID, ok := parts[3].(uint64); !ok {
+								_ = conn.sendWSError("Could not parse site subkey ID")
+							} else {
 								if u.Value == nil {
-									_ = conn.sendWSError("Upload deletion not implemented")
-									continue
-								}
-								if err := model.LaunchUpload(conn.ctx, conn.server.etcd, conn.userID, siteID, id); err != nil {
+									if err := model.DeleteUpload(conn.ctx, conn.server.etcd, conn.userID, siteID, uploadID); err != nil {
+										_ = conn.sendWSError(fmt.Sprintf("Could not delete upload: %v", err))
+									}
+								} else if err := model.LaunchUpload(conn.ctx, conn.server.etcd, conn.userID, siteID, uploadID); err != nil {
 									_ = conn.sendWSError(fmt.Sprintf("Could not launch upload: %v", err))
+								}
+							}
+							continue
+						case "d":
+							if domain, ok := parts[3].(string); !ok {
+								_ = conn.sendWSError("Could not parse domain")
+							} else {
+								if u.Value == nil {
+									if err := model.UnmapDomain(conn.ctx, conn.server.etcd, conn.userID, siteID, domain); err != nil {
+										_ = conn.sendWSError(fmt.Sprintf("Could not unmap domain: %v", err))
+									}
+								} else {
+									if teamID, err := conn.server.findTeamID(conn.ctx, domain); err != nil {
+										_ = conn.sendWSError(err.Error())
+									} else {
+										if err := model.MapDomain(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID, domain); err != nil {
+											_ = conn.sendWSError(fmt.Sprintf("Could not map domain: %v", err))
+										}
+									}
 								}
 								continue
 							}

@@ -900,14 +900,15 @@ func UpdateDefaultSettings(ctx context.Context, e *etcdc.Client, userID uint64, 
 }
 
 func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, mutation SettingsMutation) error {
+	user, _, err := GetUser(ctx, e, userID)
+	if err != nil {
+		return fmt.Errorf("get user failed: %v", err)
+	}
+
 	for {
 		site, sm, err := GetSite(ctx, e, siteID)
 		if err != nil {
 			return fmt.Errorf("get site failed: %v", err)
-		}
-		user, _, err := GetUser(ctx, e, userID)
-		if err != nil {
-			return fmt.Errorf("get user failed: %v", err)
 		}
 		if _, ok := user.Teams[site.TeamID]; !ok {
 			return fmt.Errorf("user not in team")
@@ -937,14 +938,15 @@ func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, sit
 }
 
 func UpdateSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, mutation NameOnlyMutation) error {
+	user, _, err := GetUser(ctx, e, userID)
+	if err != nil {
+		return fmt.Errorf("get user failed: %v", err)
+	}
+
 	for {
 		site, sm, err := GetSite(ctx, e, siteID)
 		if err != nil {
 			return fmt.Errorf("get site failed: %v", err)
-		}
-		user, _, err := GetUser(ctx, e, userID)
-		if err != nil {
-			return fmt.Errorf("get user failed: %v", err)
 		}
 		if _, ok := user.Teams[site.TeamID]; !ok {
 			return fmt.Errorf("user not in team")
@@ -1010,8 +1012,6 @@ func LaunchUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 }
 
 func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64) error {
-	// Delete /s/{siteID}, /s/{siteID}/*, /d/{domain} for all domains, and to make sure domains weren't reassigned in the meantime,
-	// use transaction conditions
 	for {
 		site, sm, err := GetSite(ctx, e, siteID)
 		if err != nil {
@@ -1073,6 +1073,143 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/s/%d/l/%d", siteID, l)))
 		}
 		txnr, err := e.Txn(ctx).If(ifs...).Then(thens...).Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+func UnmapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, domain string) error {
+	user, _, err := GetUser(ctx, e, userID)
+	if err != nil {
+		return fmt.Errorf("get user failed: %v", err)
+	}
+
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if _, ok := site.Domains[domain]; !ok {
+			return nil
+		}
+		delete(site.Domains, domain)
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		key := fmt.Sprintf("/s/%d", siteID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
+			Then(etcdc.OpPut(key, string(sb)),
+				etcdc.OpDelete(fmt.Sprintf("/d/%s", domain))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+func MapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, teamID uint64, domain string) error {
+	user, _, err := GetUser(ctx, e, userID)
+	if err != nil {
+		return fmt.Errorf("get user failed: %v", err)
+	}
+
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if _, ok := site.Domains[domain]; ok {
+			return nil
+		}
+		if site.TeamID != teamID {
+			return fmt.Errorf("the team in DNS (%d) does not match this site (%d)", site.TeamID, teamID)
+		}
+		existingDomain, _, err := GetDomain(ctx, e, domain)
+		if err != nil {
+			return fmt.Errorf("get domain failed: %v", err)
+		}
+		if existingDomain != nil {
+			return fmt.Errorf("domain already in use")
+		}
+		if site.Domains == nil {
+			site.Domains = make(map[string]struct{})
+		}
+		site.Domains[domain] = struct{}{}
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		d := Domain{
+			Name:   domain,
+			TeamID: teamID,
+			SiteID: site.ID,
+		}
+		db, err := encoding.Mode.Marshal(d)
+		siteKey := fmt.Sprintf("/s/%d", siteID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm),
+				etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/d/%s", domain)), "=", 0)).
+			Then(etcdc.OpPut(siteKey, string(sb)),
+				etcdc.OpPut(fmt.Sprintf("/d/%s", domain), string(db))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+func DeleteUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, uploadID uint64) error {
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		user, _, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		if _, ok := site.Uploads[uploadID]; !ok {
+			return nil
+		}
+		delete(site.Uploads, uploadID)
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		key := fmt.Sprintf("/s/%d", siteID)
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
+			Then(etcdc.OpPut(key, string(sb)),
+				etcdc.OpDelete(fmt.Sprintf("/s/%d/u/%d", siteID, uploadID)),
+				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", uploadID, siteID, shared.OurDomain))).
+			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
