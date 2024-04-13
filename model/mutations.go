@@ -1140,7 +1140,7 @@ func MapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint6
 			return nil
 		}
 		if site.TeamID != teamID {
-			return fmt.Errorf("the team in DNS (%d) does not match this site (%d)", site.TeamID, teamID)
+			return fmt.Errorf("the team in DNS (%d) does not match this site (%d)", teamID, site.TeamID)
 		}
 		existingDomain, _, err := GetDomain(ctx, e, domain)
 		if err != nil {
