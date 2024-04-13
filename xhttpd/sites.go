@@ -58,7 +58,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path))
 
 	ictx, ispan := siteTracer.Start(ctx, "domain")
-	domain, err := model.GetDomain(ictx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
+	domain, _, err := model.GetDomain(ictx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
 	if err != nil {
 		internalError(w, err)
 		ispan.End()

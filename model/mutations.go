@@ -9,6 +9,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/etcd"
+	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -194,10 +195,9 @@ func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id st
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
 		if txnr.Succeeded {
-			break
+			return nil
 		}
 	}
-	return nil
 }
 
 func UpdateTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint64, update NameOnlyMutation) error {
@@ -894,10 +894,9 @@ func UpdateDefaultSettings(ctx context.Context, e *etcdc.Client, userID uint64, 
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
 		if txnr.Succeeded {
-			break
+			return nil
 		}
 	}
-	return nil
 }
 
 func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, mutation SettingsMutation) error {
@@ -932,10 +931,9 @@ func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, sit
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
 		if txnr.Succeeded {
-			break
+			return nil
 		}
 	}
-	return nil
 }
 
 func UpdateSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, mutation NameOnlyMutation) error {
@@ -967,10 +965,9 @@ func UpdateSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
 		if txnr.Succeeded {
-			break
+			return nil
 		}
 	}
-	return nil
 }
 
 func LaunchUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, uploadID uint64) error {
@@ -1010,4 +1007,77 @@ func LaunchUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 	}
 
 	return nil
+}
+
+func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64) error {
+	// Delete /s/{siteID}, /s/{siteID}/*, /d/{domain} for all domains, and to make sure domains weren't reassigned in the meantime,
+	// use transaction conditions
+	for {
+		site, sm, err := GetSite(ctx, e, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		user, _, err := GetUser(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user failed: %v", err)
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			return fmt.Errorf("user not in team")
+		}
+		team, tm, err := GetTeam(ctx, e, site.TeamID)
+		if err != nil {
+			return fmt.Errorf("get team failed: %v", err)
+		}
+		if team == nil {
+			return fmt.Errorf("team not found")
+		}
+		if team.Sites == nil {
+			return fmt.Errorf("team has no sites")
+		}
+		if _, ok := team.Sites[siteID]; !ok {
+			return fmt.Errorf("site not in team")
+		}
+		delete(team.Sites, siteID)
+		tb, err := encoding.Mode.Marshal(team)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		ifs := []etcdc.Cmp{
+			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/s/%d", site.ID)), "=", sm),
+			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", team.ID)), "=", tm),
+		}
+		thens := []etcdc.Op{
+			etcdc.OpDelete(fmt.Sprintf("/s/%d", site.ID)),
+			etcdc.OpPut(fmt.Sprintf("/t/%d", team.ID), string(tb)),
+		}
+		for domain := range site.Domains {
+			d, dm, err := GetDomain(ctx, e, domain)
+			if err != nil {
+				return fmt.Errorf("get domain failed: %v", err)
+			}
+			if d == nil {
+				return fmt.Errorf("domain not found")
+			}
+			ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/d/%s", domain)), "=", dm))
+			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/d/%s", domain)))
+		}
+		for u := range site.Uploads {
+			thens = append(thens,
+				etcdc.OpDelete(fmt.Sprintf("/s/%d/u/%d", siteID, u)),
+				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", u, siteID, shared.OurDomain)))
+		}
+		for l := range site.Launches {
+			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/s/%d/l/%d", siteID, l)))
+		}
+		txnr, err := e.Txn(ctx).If(ifs...).Then(thens...).Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
 }

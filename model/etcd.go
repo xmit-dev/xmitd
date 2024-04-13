@@ -261,19 +261,19 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, 
 	return &s, kvs.Kvs[0].ModRevision, nil
 }
 
-func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, error) {
+func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, int64, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom), etcdc.WithSerializable())
 	if err != nil {
-		return nil, fmt.Errorf("etcd read failed: %v", err)
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
 	if len(kvs.Kvs) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	var d Domain
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &d); err != nil {
-		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
-	return &d, nil
+	return &d, kvs.Kvs[0].ModRevision, nil
 }
 
 // GetUpload uses serializable read for performance
