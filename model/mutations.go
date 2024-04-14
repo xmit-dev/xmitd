@@ -446,6 +446,9 @@ func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
 			Users: map[uint64]struct{}{
 				userID: {},
 			},
+			DefaultSettings: SiteSettings{
+				PublishInstantly: true,
+			},
 		}
 		tb, err := encoding.Mode.Marshal(team)
 		if err != nil {
