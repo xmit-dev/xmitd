@@ -989,7 +989,7 @@ func LaunchUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 	if err != nil {
 		return fmt.Errorf("get last launch failed: %v", err)
 	}
-	if lastLaunch.UploadID == uploadID {
+	if lastLaunch != nil && lastLaunch.UploadID == uploadID {
 		return nil
 	}
 
