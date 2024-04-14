@@ -1163,6 +1163,9 @@ func MapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint6
 			SiteID: site.ID,
 		}
 		db, err := encoding.Mode.Marshal(d)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
 		siteKey := fmt.Sprintf("/s/%d", siteID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm),
@@ -1271,6 +1274,9 @@ func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 		}
 		delete(oldTeam.Sites, siteID)
 		otb, err := encoding.Mode.Marshal(oldTeam)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
 		site.TeamID = newTeamID
 		sb, err := encoding.Mode.Marshal(site)
 		if err != nil {

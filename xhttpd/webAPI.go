@@ -118,7 +118,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{
 			shared.OurDomain,
-			"*.0." + shared.OurDomain,
+			"*." + shared.OurTeam + "." + shared.OurDomain,
 		},
 	})
 	if err != nil {
