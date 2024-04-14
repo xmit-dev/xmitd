@@ -3,6 +3,7 @@ ExecStart=/usr/local/bin/xbind
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
+EnvironmentFile=/etc/secrets.env
 User=xbind
 Group=xbind
 AmbientCapabilities=CAP_NET_BIND_SERVICE

@@ -37,7 +37,7 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 	if r.Question[0].Qtype == dns.TypeTXT {
 		m.Answer = append(m.Answer, &dns.TXT{
 			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-			Txt: []string{"xmit=0"},
+			Txt: []string{"xmit=" + shared.OurTeam},
 		})
 		if r.Question[0].Name == "_psl.xmit.co." {
 			m.Answer = append(m.Answer, &dns.TXT{

@@ -1159,7 +1159,6 @@ func MapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint6
 		}
 		d := Domain{
 			Name:   domain,
-			TeamID: teamID,
 			SiteID: site.ID,
 		}
 		db, err := encoding.Mode.Marshal(d)

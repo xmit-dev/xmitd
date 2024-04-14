@@ -55,11 +55,14 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		return nil, fmt.Errorf("could not look up domain %s: %v", dom, err)
 	}
 	if domain != nil {
-		if domain.TeamID == teamID {
-			site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
-			return site, err
+		site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
+		if err != nil {
+			return nil, fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
 		}
-		return nil, fmt.Errorf("domain %s is already owned by another team", dom)
+		if site.TeamID != teamID {
+			return nil, fmt.Errorf("domain %s is already owned by team %d", dom, site.TeamID)
+		}
+		return site, nil
 	}
 	siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
 	if err != nil {
@@ -67,7 +70,6 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 	}
 	domain = &model.Domain{
 		Name:   dom,
-		TeamID: teamID,
 		SiteID: siteID,
 	}
 	domainBytes, err := encoding.Mode.Marshal(domain)
@@ -400,7 +402,7 @@ func (s server) finalize(ctx context.Context, uid, teamID uint64, site *model.Si
 		if err != nil {
 			return "", fmt.Errorf("could not allocate upload: %v", err)
 		}
-		if err = model.CreateUpload(ctx, s.etcd, teamID, site.ID, &model.Upload{
+		if err = model.CreateUpload(ctx, s.etcd, site.ID, &model.Upload{
 			ID:     uploadID,
 			Bundle: bundle,
 			At:     now,

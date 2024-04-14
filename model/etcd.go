@@ -41,7 +41,6 @@ type Signin struct {
 // Domain is stored at /d/{Name}
 type Domain struct {
 	Name   string `cbor:"1,keyasint,omitempty"`
-	TeamID uint64 `cbor:"2,keyasint,omitempty"`
 	SiteID uint64 `cbor:"3,keyasint,omitempty"`
 	// Only set for x.x.xmit.co domains
 	Bundle *protocol.Hash `cbor:"4,keyasint,omitempty"`
@@ -448,14 +447,13 @@ func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 	return nil
 }
 
-func CreateUpload(ctx context.Context, etcd *etcdc.Client, teamID, siteID uint64, u *Upload) error {
+func CreateUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, u *Upload) error {
 	b, err := encoding.Mode.Marshal(u)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	dom := Domain{
 		Name:   fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain),
-		TeamID: teamID,
 		SiteID: siteID,
 		Bundle: &(u.Bundle),
 	}
