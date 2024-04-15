@@ -21,52 +21,71 @@ import (
 	"time"
 )
 
-func (s server) identifyAndVerifyKey(ctx context.Context, teamID uint64, key string) (uint64, error) {
+func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model.Site, uint64, error) {
+	dom, err := sanitize(rawDom)
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not sanitize domain %s: %v", rawDom, err)
+	}
 	keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
 	if err != nil {
-		return 0, fmt.Errorf("could not look up API key %s: %v", key, err)
+		return nil, 0, fmt.Errorf("could not look up API key %s: %v", key, err)
 	}
 	if keyLookup == nil {
-		return 0, errors.New("unknown API key")
+		return nil, 0, fmt.Errorf("unknown API key")
 	}
+	uid := keyLookup.Owner
 	if keyLookup.Type == model.OwnedByTeam {
-		if keyLookup.Owner != teamID {
-			return 0, fmt.Errorf("API key %s is not owned by team %d", key, teamID)
-		}
-		return 0, nil
-	} else {
-		team, _, err := model.GetTeam(ctx, s.etcd, teamID)
-		if err != nil {
-			return 0, fmt.Errorf("could not look up team %d: %v", teamID, err)
-		}
-		if team == nil {
-			return 0, fmt.Errorf("could not find a team %d", teamID)
-		}
-		if _, ok := team.Users[keyLookup.Owner]; !ok {
-			return 0, fmt.Errorf("API key belongs to a user not in team %d", teamID)
-		}
-		return keyLookup.Owner, nil
+		uid = 0
 	}
-}
-
-func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) (*model.Site, error) {
 	domain, _, err := model.GetDomain(ctx, s.etcd, dom)
 	if err != nil {
-		return nil, fmt.Errorf("could not look up domain %s: %v", dom, err)
+		return nil, uid, fmt.Errorf("could not look up domain %s: %v", dom, err)
 	}
 	if domain != nil {
 		site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
 		if err != nil {
-			return nil, fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
+			return nil, uid, fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
 		}
-		if site.TeamID != teamID {
-			return nil, fmt.Errorf("domain %s is already owned by team %d", dom, site.TeamID)
+		if site == nil {
+			return nil, uid, fmt.Errorf("could not find site %d", domain.SiteID)
 		}
-		return site, nil
+		if keyLookup.Type == model.OwnedByTeam && site.TeamID != keyLookup.Owner {
+			return nil, uid, errors.New("API key does not match site owner")
+		} else if keyLookup.Type == model.OwnedByUser {
+			team, _, err := model.GetTeam(ctx, s.etcd, site.TeamID)
+			if err != nil {
+				return nil, uid, fmt.Errorf("could not look up team %d: %v", site.TeamID, err)
+			}
+			if team == nil {
+				return nil, uid, fmt.Errorf("could not find team %d", site.TeamID)
+			}
+			if _, ok := team.Users[keyLookup.Owner]; !ok {
+				return nil, uid, errors.New("API key does not match site owner")
+			}
+		}
+		return site, uid, nil
+	}
+	teamID, err := s.findTeamID(ctx, dom)
+	if err != nil {
+		return nil, uid, err
+	}
+	if keyLookup.Type == model.OwnedByTeam && teamID != keyLookup.Owner {
+		return nil, uid, errors.New("API key does not match team owner")
+	} else if keyLookup.Type == model.OwnedByUser {
+		team, _, err := model.GetTeam(ctx, s.etcd, teamID)
+		if err != nil {
+			return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
+		}
+		if team == nil {
+			return nil, uid, fmt.Errorf("could not find team %d", teamID)
+		}
+		if _, ok := team.Users[keyLookup.Owner]; !ok {
+			return nil, uid, errors.New("API key does not match team owner")
+		}
 	}
 	siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
 	if err != nil {
-		return nil, fmt.Errorf("could not allocate site: %v", err)
+		return nil, uid, fmt.Errorf("could not allocate site: %v", err)
 	}
 	domain = &model.Domain{
 		Name:   dom,
@@ -74,15 +93,15 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 	}
 	domainBytes, err := encoding.Mode.Marshal(domain)
 	if err != nil {
-		return nil, fmt.Errorf("could not marshal domain: %v", err)
+		return nil, uid, fmt.Errorf("could not marshal domain: %v", err)
 	}
 	for {
 		team, teamRev, err := model.GetTeam(ctx, s.etcd, teamID)
 		if err != nil {
-			return nil, fmt.Errorf("could not look up team %d: %v", teamID, err)
+			return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
 		}
 		if team == nil {
-			return nil, fmt.Errorf("could not find team %d", teamID)
+			return nil, uid, fmt.Errorf("could not find team %d", teamID)
 		}
 		site := &model.Site{
 			ID:       siteID,
@@ -95,7 +114,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		}
 		siteBytes, err := encoding.Mode.Marshal(site)
 		if err != nil {
-			return nil, fmt.Errorf("could not marshal site: %v", err)
+			return nil, uid, fmt.Errorf("could not marshal site: %v", err)
 		}
 		if team.Sites == nil {
 			team.Sites = make(map[uint64]struct{})
@@ -103,7 +122,7 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 		team.Sites[siteID] = struct{}{}
 		teamBytes, err := encoding.Mode.Marshal(team)
 		if err != nil {
-			return nil, fmt.Errorf("could not marshal team: %v", err)
+			return nil, uid, fmt.Errorf("could not marshal team: %v", err)
 		}
 		resp, err := s.etcd.Txn(ctx).
 			If(
@@ -115,10 +134,10 @@ func (s server) getOrCreateSite(ctx context.Context, teamID uint64, dom string) 
 				etcdc.OpPut(fmt.Sprintf("/t/%d", teamID), string(teamBytes)),
 			).Commit()
 		if err != nil {
-			return nil, fmt.Errorf("could not create site: %v", err)
+			return nil, uid, fmt.Errorf("could not create site: %v", err)
 		}
 		if resp.Succeeded {
-			return site, nil
+			return site, uid, nil
 		}
 	}
 }
@@ -144,7 +163,7 @@ func sendCLIError(w http.ResponseWriter, err error) {
 		msg = err.Error()
 	}
 	if err = respondCBORZ(w, protocol.Response{
-		Errors: []string{msg},
+		Errors: []string{fmt.Sprintf("Error encountered: %s", msg)},
 	}); err != nil {
 		log.Printf("Failed to respond: %v", err)
 	}
@@ -169,21 +188,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		dom, err := sanitize(req.Domain)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		teamID, err := s.findTeamID(ctx, dom)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		site, err := s.getOrCreateSite(ctx, teamID, dom)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -220,21 +225,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		dom, err := sanitize(req.Domain)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		teamID, err := s.findTeamID(ctx, dom)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		site, err := s.getOrCreateSite(ctx, teamID, dom)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -267,21 +258,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		dom, err := sanitize(req.Domain)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		teamID, err := s.findTeamID(ctx, dom)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		if _, err = s.identifyAndVerifyKey(ctx, teamID, req.Key); err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		site, err := s.getOrCreateSite(ctx, teamID, dom)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -307,27 +284,12 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		dom, err := sanitize(req.Domain)
+		site, uid, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
 			return
 		}
-		teamID, err := s.findTeamID(ctx, dom)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		uid, err := s.identifyAndVerifyKey(ctx, teamID, req.Key)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		site, err := s.getOrCreateSite(ctx, teamID, dom)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		msg, err := s.finalize(ctx, uid, teamID, site, req.ID)
+		msg, err := s.finalize(ctx, uid, site, req.ID)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -386,7 +348,7 @@ func sanitize(domain string) (s string, e error) {
 }
 
 // Create upload, maybe create launch
-func (s server) finalize(ctx context.Context, uid, teamID uint64, site *model.Site, bundle protocol.Hash) (string, error) {
+func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash) (string, error) {
 	now := time.Now()
 
 	var uploadID uint64
