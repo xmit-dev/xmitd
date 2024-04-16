@@ -14,6 +14,7 @@ import (
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
+	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/otel"
 	"io"
@@ -31,29 +32,29 @@ var (
 )
 
 type connection struct {
-	server    *server
-	ws        *websocket.Conn
-	ctx       context.Context
-	sessionID []byte
-	userID    uint64
-	ps        *redis.PubSub
-	read      map[string]*[]byte
-	exposed   map[string][]byte
-	subs      map[string]struct{}
+	server      *server
+	ws          *websocket.Conn
+	ctx         context.Context
+	sessionHash protocol.Hash
+	userID      uint64
+	ps          *redis.PubSub
+	read        map[string]*[]byte
+	exposed     map[string][]byte
+	subs        map[string]struct{}
 }
 
-func (s server) createConnection(ctx context.Context, ws *websocket.Conn, id []byte) *connection {
+func (s server) createConnection(ctx context.Context, ws *websocket.Conn, sessionHash protocol.Hash) *connection {
 	ps := s.redis.Subscribe(ctx)
 	return &connection{
-		server:    &s,
-		ctx:       ctx,
-		ws:        ws,
-		sessionID: id,
-		userID:    math.MaxUint64,
-		ps:        ps,
-		read:      make(map[string]*[]byte),
-		exposed:   make(map[string][]byte),
-		subs:      make(map[string]struct{}),
+		server:      &s,
+		ctx:         ctx,
+		ws:          ws,
+		sessionHash: sessionHash,
+		userID:      math.MaxUint64,
+		ps:          ps,
+		read:        make(map[string]*[]byte),
+		exposed:     make(map[string][]byte),
+		subs:        make(map[string]struct{}),
 	}
 }
 
@@ -74,24 +75,25 @@ type WSError struct {
 }
 
 func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
-	var sessionID []byte
+	var sessionHash protocol.Hash
 	if sessionCookie, err := r.Cookie("xmit"); err == nil {
-		sessionID, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
+		sessionID, err := base64.RawURLEncoding.DecodeString(sessionCookie.Value)
 		if err != nil {
 			log.Printf("Could not decode session: %v", err)
 		}
+		sessionHash = protocol.Hash(blake3.Sum256(sessionID))
 	}
 	switch r.URL.Path {
 	case "/api/web/authn/challenge":
 		s.serveWebAuthnChallenge(w, r)
 	case "/api/web/authn/enroll":
-		s.serveEnrollment(w, r, sessionID)
+		s.serveEnrollment(w, r, sessionHash)
 	case "/api/web/authn/signin":
-		s.serveSignin(w, r, sessionID)
+		s.serveSignin(w, r, sessionHash)
 	case "/api/web/authn/signout":
-		s.serveSignout(w, r, sessionID)
+		s.serveSignout(w, r, sessionHash)
 	case "/api/web/socket":
-		s.serveWS(w, r, sessionID)
+		s.serveWS(w, r, sessionHash)
 	default:
 		http.NotFound(w, r)
 	}
@@ -111,7 +113,7 @@ func (conn *connection) sendWSError(message string) error {
 	})
 }
 
-func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
 	ctx, span := wsTracer.Start(r.Context(), "ws")
 	defer span.End()
 
@@ -129,9 +131,9 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 		_ = c.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
-	conn := s.createConnection(ctx, c, sessionID)
+	conn := s.createConnection(ctx, c, sessionHash)
 
-	if sessionID == nil {
+	if sessionHash == (protocol.Hash{}) {
 		if err := conn.send(&WSMessage{
 			Loaded: true,
 		}); err != nil {
@@ -179,7 +181,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionID []byte
 	}
 }
 
-func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
 	bs, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -190,7 +192,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -206,21 +208,22 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 		}); err != nil {
 			internalError(w, err)
 		}
-		sessionID = make([]byte, 32)
-		if _, err := io.ReadFull(rand.Reader, sessionID[:]); err != nil {
+		sessionKey := make([]byte, 32)
+		if _, err := io.ReadFull(rand.Reader, sessionKey[:]); err != nil {
 			internalError(w, err)
 			return
 		}
 		session = &model.Session{
 			UserID: userID,
 		}
-		if err := model.UpsertSession(r.Context(), s.etcd, sessionID, session); err != nil {
+		sessionHash := protocol.Hash(blake3.Sum256(sessionKey))
+		if err := model.UpsertSession(r.Context(), s.etcd, sessionHash, session); err != nil {
 			internalError(w, err)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     "xmit",
-			Value:    base64.RawURLEncoding.EncodeToString(sessionID),
+			Value:    base64.RawURLEncoding.EncodeToString(sessionKey),
 			Domain:   r.Host,
 			Path:     "/",
 			Secure:   true,
@@ -228,14 +231,14 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionI
 			SameSite: http.SameSiteStrictMode,
 		})
 	}
-	if err := model.InsertEnrollment(r.Context(), s.etcd, session.UserID, sessionID, e); err != nil {
+	if err := model.InsertEnrollment(r.Context(), s.etcd, session.UserID, sessionHash, e); err != nil {
 		internalError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []byte) {
+func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
 	bs, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -246,7 +249,7 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -260,21 +263,22 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionID []
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	sessionID = make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, sessionID[:]); err != nil {
+	sessionKey := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, sessionKey[:]); err != nil {
 		internalError(w, err)
 		return
 	}
 	session = &model.Session{
 		UserID: userID,
 	}
-	if err := model.UpsertSession(r.Context(), s.etcd, sessionID, session); err != nil {
+	sessionHash = protocol.Hash(blake3.Sum256(sessionKey))
+	if err := model.UpsertSession(r.Context(), s.etcd, sessionHash, session); err != nil {
 		internalError(w, err)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "xmit",
-		Value:    base64.RawURLEncoding.EncodeToString(sessionID),
+		Value:    base64.RawURLEncoding.EncodeToString(sessionKey),
 		Domain:   r.Host,
 		Path:     "/",
 		Secure:   true,
@@ -504,7 +508,7 @@ func (conn *connection) syncState(sendLoaded bool) error {
 		seen:  make(map[string]struct{}),
 		built: make(map[string][]byte),
 	}
-	if err := t.Of(fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(conn.sessionID))); err != nil {
+	if err := t.Of(fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(conn.sessionHash[:]))); err != nil {
 		return fmt.Errorf("could not traverse session: %v", err)
 	}
 	dropped := make([]string, 0, len(conn.subs))
@@ -564,7 +568,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			}
 			continue
 		case "k":
-			if err := model.InsertUserAPIKey(conn.ctx, conn.server.etcd, conn.sessionID, conn.userID); err != nil {
+			if err := model.InsertUserAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID); err != nil {
 				_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
 			}
 			continue
@@ -644,7 +648,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					} else {
 						switch parts[2] {
 						case "k":
-							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionID, conn.userID, teamID); err != nil {
+							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, teamID); err != nil {
 								_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
 							}
 							continue
@@ -787,11 +791,11 @@ func (s server) serveWebAuthnChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s server) serveSignout(w http.ResponseWriter, r *http.Request, sessionID []byte) {
-	if len(sessionID) == 0 {
+func (s server) serveSignout(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
+	if sessionHash == (protocol.Hash{}) {
 		return
 	}
-	if err := model.DeleteSession(r.Context(), s.etcd, sessionID); err != nil {
+	if err := model.DeleteSession(r.Context(), s.etcd, sessionHash); err != nil {
 		internalError(w, err)
 		return
 	}

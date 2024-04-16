@@ -13,6 +13,7 @@ import (
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
+	"github.com/zeebo/blake3"
 	"go.opentelemetry.io/otel"
 	"go.uber.org/zap"
 	"mime"
@@ -105,15 +106,16 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	// Specific bundle requested -> xmit.co auth required
 	if domain.Bundle != nil {
 		redirURL := "https://" + shared.OurDomain + "/signin/" + url.PathEscape("https://"+r.Host+r.URL.Path)
-		var sessionID []byte
+		var sessionKey []byte
 		if sessionCookie, err := r.Cookie("xmit"); err == nil {
-			sessionID, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
+			sessionKey, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
 			if err != nil {
 				http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
 				return
 			}
 		}
-		session, _, err := model.GetSession(r.Context(), s.etcd, sessionID)
+		sessionHash := blake3.Sum256(sessionKey)
+		session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
 		if err != nil {
 			internalError(w, err)
 			return

@@ -365,7 +365,7 @@ func AcceptInvite(ctx context.Context, e *etcdc.Client, userID uint64, inviteID 
 	return nil
 }
 
-func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionID []byte, enrollment Enrollment) error {
+func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionHash protocol.Hash, enrollment Enrollment) error {
 	userKey := fmt.Sprintf("/u/%d", userID)
 	enrollmentKey := fmt.Sprintf("/e/%s", enrollment.ID)
 	for {
@@ -387,8 +387,8 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 			user.WebKeys = make(map[string]CredInfo)
 		}
 		user.WebKeys[enrollment.ID] = CredInfo{
-			CreatedAt:         time.Now(),
-			CreatingSessionID: sessionID,
+			CreatedAt:           time.Now(),
+			CreatingSessionHash: sessionHash,
 		}
 		ub, err := encoding.Mode.Marshal(user)
 		if err != nil {
@@ -590,7 +590,7 @@ func DeleteWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, keyID
 	return nil
 }
 
-func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, userID uint64) error {
+func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64) error {
 	rnd := make([]byte, 16)
 	if _, err := rand.Read(rnd); err != nil {
 		return fmt.Errorf("key generation failed: %v", err)
@@ -617,15 +617,15 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 			user.APIKeys = make(map[protocol.Hash]CredInfo)
 		}
 		user.APIKeys[hash] = CredInfo{
-			CreatedAt:         time.Now(),
-			CreatedBy:         userID,
-			CreatingSessionID: sessionID,
+			CreatedAt:           time.Now(),
+			CreatedBy:           userID,
+			CreatingSessionHash: sessionHash,
 		}
 		ub, err := encoding.Mode.Marshal(user)
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		session, sm, err := GetSession(ctx, e, sessionID)
+		session, sm, err := GetSession(ctx, e, sessionHash)
 		if err != nil {
 			return fmt.Errorf("get session failed: %v", err)
 		}
@@ -642,7 +642,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 		}
 
 		userKey := fmt.Sprintf("/u/%d", userID)
-		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID))
+		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:]))
 
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", um),
@@ -663,7 +663,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 	return nil
 }
 
-func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, userID uint64, teamID uint64) error {
+func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64, teamID uint64) error {
 	rnd := make([]byte, 16)
 	if _, err := rand.Read(rnd); err != nil {
 		return fmt.Errorf("key generation failed: %v", err)
@@ -696,15 +696,15 @@ func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 			team.APIKeys = make(map[protocol.Hash]CredInfo)
 		}
 		team.APIKeys[hash] = CredInfo{
-			CreatedAt:         time.Now(),
-			CreatedBy:         userID,
-			CreatingSessionID: sessionID,
+			CreatedAt:           time.Now(),
+			CreatedBy:           userID,
+			CreatingSessionHash: sessionHash,
 		}
 		tb, err := encoding.Mode.Marshal(team)
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		session, sm, err := GetSession(ctx, e, sessionID)
+		session, sm, err := GetSession(ctx, e, sessionHash)
 		if err != nil {
 			return fmt.Errorf("get session failed: %v", err)
 		}
@@ -721,7 +721,7 @@ func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionID []byte, us
 		}
 
 		teamKey := fmt.Sprintf("/t/%d", teamID)
-		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID))
+		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:]))
 
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm),

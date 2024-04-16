@@ -67,6 +67,20 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.serveWebAPI(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/recover/") {
+			key := strings.TrimPrefix(r.URL.Path, "/recover/")
+			http.SetCookie(w, &http.Cookie{
+				Name:     "xmit",
+				Value:    key,
+				Domain:   r.Host,
+				Path:     "/",
+				Secure:   true,
+				HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
 	}
 	s.serveSite(w, r)
 }

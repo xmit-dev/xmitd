@@ -100,10 +100,10 @@ type Invite struct {
 }
 
 type CredInfo struct {
-	Name              string    `cbor:"1,keyasint,omitempty"`
-	CreatedAt         time.Time `cbor:"2,keyasint,omitempty"`
-	CreatedBy         uint64    `cbor:"3,keyasint,omitempty"`
-	CreatingSessionID []byte    `cbor:"4,keyasint,omitempty"`
+	Name                string        `cbor:"1,keyasint,omitempty"`
+	CreatedAt           time.Time     `cbor:"2,keyasint,omitempty"`
+	CreatedBy           uint64        `cbor:"3,keyasint,omitempty"`
+	CreatingSessionHash protocol.Hash `cbor:"4,keyasint,omitempty"`
 }
 
 // User is stored at /u/{ID}
@@ -124,7 +124,7 @@ const (
 	OwnedByTeam
 )
 
-// Session is stored at /S/ID
+// Session is stored at /S/{hash(ID)}
 type Session struct {
 	UserID         uint64                   `cbor:"1,keyasint,omitempty"`
 	CreatedAPIKeys map[protocol.Hash]string `cbor:"2,keyasint,omitempty"`
@@ -181,11 +181,11 @@ func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id stri
 	return &e, nil
 }
 
-func GetSession(ctx context.Context, etcd *etcdc.Client, id []byte) (*Session, int64, error) {
-	if len(id) == 0 {
+func GetSession(ctx context.Context, etcd *etcdc.Client, hash protocol.Hash) (*Session, int64, error) {
+	if hash == (protocol.Hash{}) {
 		return nil, 0, nil
 	}
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(id)), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(hash[:])), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -547,20 +547,20 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 	return nil
 }
 
-func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte, session *Session) error {
+func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionHash protocol.Hash, session *Session) error {
 	b, err := encoding.Mode.Marshal(session)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID)), string(b))
+	_, err = etcd.Put(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:])), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
 	return nil
 }
 
-func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionID []byte) error {
-	_, err := etcd.Delete(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionID)))
+func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionHash protocol.Hash) error {
+	_, err := etcd.Delete(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:])))
 	if err != nil {
 		return fmt.Errorf("etcd delete failed: %v", err)
 	}
