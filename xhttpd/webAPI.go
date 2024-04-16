@@ -214,7 +214,8 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionH
 			return
 		}
 		session = &model.Session{
-			UserID: userID,
+			UserID:    userID,
+			CreatedAt: time.Now(),
 		}
 		sessionHash := protocol.Hash(blake3.Sum256(sessionKey))
 		if err := model.UpsertSession(r.Context(), s.etcd, sessionHash, session); err != nil {
@@ -269,7 +270,8 @@ func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionHash 
 		return
 	}
 	session = &model.Session{
-		UserID: userID,
+		UserID:    userID,
+		CreatedAt: time.Now(),
 	}
 	sessionHash = protocol.Hash(blake3.Sum256(sessionKey))
 	if err := model.UpsertSession(r.Context(), s.etcd, sessionHash, session); err != nil {

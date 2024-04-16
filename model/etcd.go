@@ -128,6 +128,7 @@ const (
 type Session struct {
 	UserID         uint64                   `cbor:"1,keyasint,omitempty"`
 	CreatedAPIKeys map[protocol.Hash]string `cbor:"2,keyasint,omitempty"`
+	CreatedAt      time.Time                `cbor:"3,keyasint,omitempty"`
 }
 
 // APIKeyLookup is stored at /a/{key}
