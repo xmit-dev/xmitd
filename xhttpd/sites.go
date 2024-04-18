@@ -2,14 +2,11 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"fmt"
-	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
-	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
@@ -28,11 +25,6 @@ import (
 var (
 	siteTracer = otel.Tracer("site")
 )
-
-type CachedGzip struct {
-	Skipped bool   `cbor:"1,keyasint,omitempty"`
-	Data    []byte `cbor:"2,keyasint,omitempty"`
-}
 
 type Redirect struct {
 	From      string `toml:"from"`
@@ -251,16 +243,18 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
-	gzipRequested := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+	ae := r.Header.Get("Accept-Encoding")
+	brotliRequested := strings.Contains(ae, "br")
+	gzipRequested := strings.Contains(ae, "gzip")
 	b64hash := base64.RawURLEncoding.EncodeToString(hash[:])
 	var etag string
-	if gzipRequested {
+	if brotliRequested {
+		etag = fmt.Sprintf("\"%sb\"", b64hash)
+	} else if gzipRequested {
 		etag = fmt.Sprintf("\"%sz\"", b64hash)
 	} else {
 		etag = fmt.Sprintf("\"%s\"", b64hash)
 	}
-
-	skipGzip := false
 	w.Header().Set("ETag", etag)
 
 	matches := strings.Split(r.Header.Get("If-None-Match"), ", ")
@@ -271,87 +265,43 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if gzipRequested {
-		c, err := s.cache.Get("z" + b64hash)
+	if brotliRequested {
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/B/%s", domain.SiteID, b64hash))
 		if err == nil {
-			var cached CachedGzip
-			if err := cbor.Unmarshal(c.Value, &cached); err != nil {
-				internalError(w, err)
-				return
+			var compressed shared.PersistedCompression
+			if err := cbor.Unmarshal(b, &compressed); err == nil {
+				if !compressed.Skipped {
+					w.Header().Set("Content-Encoding", "br")
+					w.WriteHeader(status)
+					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
+					return
+				}
 			}
-			if !cached.Skipped {
-				w.Header().Set("Content-Encoding", "gzip")
-				w.WriteHeader(status)
-				http.ServeContent(w, r, name, time.Now(), bytes.NewReader(cached.Data))
-				return
-			}
-			skipGzip = true
 		}
-
-		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash))
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		var compressed bytes.Buffer
-
-		if skipGzip {
-			w.WriteHeader(status)
-			http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
-			return
-		}
-
-		zw := gzip.NewWriter(&compressed)
-		if _, err = zw.Write(b); err != nil {
-			internalError(w, err)
-			return
-		}
-		if err = zw.Close(); err != nil {
-			internalError(w, err)
-			return
-		}
-
-		if len(compressed.Bytes()) < len(b) {
-			w.Header().Set("Content-Encoding", "gzip")
-			w.WriteHeader(status)
-			http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Bytes()))
-			cached := CachedGzip{
-				Data: compressed.Bytes(),
-			}
-			cb, err := encoding.Mode.Marshal(cached)
-			if err != nil {
-				shared.Logger.Error("Failed to marshal cached gzip", zap.Error(err))
-			} else {
-				_ = s.cache.Set(&memcache.Item{
-					Key:   "z" + b64hash,
-					Value: cb,
-				})
-			}
-			return
-		}
-		w.WriteHeader(status)
-		http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
-		cached := CachedGzip{
-			Skipped: true,
-		}
-		cb, err := encoding.Mode.Marshal(cached)
-		if err != nil {
-			shared.Logger.Error("Failed to marshal cached gzip", zap.Error(err))
-		} else {
-			_ = s.cache.Set(&memcache.Item{
-				Key:   "z" + b64hash,
-				Value: cb,
-			})
-		}
-	} else {
-		b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash))
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		w.WriteHeader(status)
-		http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 	}
+
+	if gzipRequested {
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/z/%s", domain.SiteID, b64hash))
+		if err == nil {
+			var compressed shared.PersistedCompression
+			if err := cbor.Unmarshal(b, &compressed); err == nil {
+				if !compressed.Skipped {
+					w.Header().Set("Content-Encoding", "gzip")
+					w.WriteHeader(status)
+					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
+					return
+				}
+			}
+		}
+	}
+
+	b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash))
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	w.WriteHeader(status)
+	http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 }
 
 func findAssetInNodes(nodes []*protocol.Node, path []string) (*protocol.Hash, string) {

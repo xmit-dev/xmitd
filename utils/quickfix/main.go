@@ -2,54 +2,131 @@ package main
 
 import (
 	"context"
-	"github.com/fxamacker/cbor/v2"
+	"fmt"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/xmit-co/xmit.co/encoding"
-	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
-	etcdc "go.etcd.io/etcd/client/v3"
+	"io"
 	"log"
+	"os"
+	"strconv"
+	"strings"
 )
+
+func extract(key string) (siteID uint64, hash string, match bool) {
+	parts := strings.Split(key, "/")
+	if len(parts) != 3 {
+		return
+	}
+	if parts[1] != "p" {
+		return
+	}
+	var err error
+	if siteID, err = strconv.ParseUint(parts[0], 10, 64); err != nil {
+		return
+	}
+	hash = parts[2]
+	match = true
+	return
+}
 
 func main() {
 	ctx := context.Background()
+	endpoint := "http://127.0.0.1:9000"
+	creds := credentials.NewStaticCredentialsProvider(os.Getenv("STORAGE_ACCESS_KEY"), os.Getenv("STORAGE_SECRET_KEY"), "")
+	client := s3.New(s3.Options{
+		BaseEndpoint: &endpoint,
+		UsePathStyle: true,
+		Credentials:  creds,
+	}, func(o *s3.Options) {})
 
-	etcd, err := etcdc.New(shared.EtcdConfig)
-	if err != nil {
-		log.Fatalf("Failed to dial etcd (%s)", err)
-	}
-	defer func() {
-		_ = etcd.Close()
-	}()
+	var marker *string
 
-	res, err := etcd.Get(ctx, "/t/", etcdc.WithPrefix())
-	if err != nil {
-		log.Fatalf("Failed to get (%s)", err)
-	}
+	for {
+		objects, err := client.ListObjects(ctx, &s3.ListObjectsInput{
+			Bucket: &shared.OurDomain,
+			Marker: marker,
+		})
 
-	for _, kv := range res.Kvs {
-		var team model.Team
-		if err := cbor.Unmarshal(kv.Value, &team); err != nil {
-			log.Fatalf("Failed to unmarshal team (%s)", err)
+		if err != nil {
+			panic(err)
 		}
-		if team.Sites == nil {
-			continue
-		}
-		for s := range team.Sites {
-			site, _, err := model.GetSite(ctx, etcd, s)
-			if err != nil {
-				log.Fatalf("Failed to get site (%s)", err)
-			}
-			if site == nil {
-				delete(team.Sites, s)
+
+		for _, obj := range objects.Contents {
+			siteID, hash, match := extract(*obj.Key)
+			if match {
+				if err := process(ctx, client, siteID, hash); err != nil {
+					panic(err)
+				}
 			}
 		}
-		tb, err := encoding.Mode.Marshal(team)
-		if err != nil {
-			log.Fatalf("Failed to marshal team (%s)", err)
+
+		if objects.IsTruncated == nil || !*objects.IsTruncated {
+			break
 		}
-		_, err = etcd.Put(ctx, string(kv.Key), string(tb))
+		marker = objects.NextMarker
+	}
+}
+
+func process(ctx context.Context, client *s3.Client, siteID uint64, hash string) error {
+	rawKey := fmt.Sprintf("%d/p/%s", siteID, hash)
+	brotliKey := fmt.Sprintf("%d/B/%s", siteID, hash)
+	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: &shared.OurDomain,
+		Key:    &brotliKey,
+	})
+	hasBrotli := err == nil
+	gzipKey := fmt.Sprintf("%d/z/%s", siteID, hash)
+	_, err = client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: &shared.OurDomain,
+		Key:    &gzipKey,
+	})
+	hasGzip := err == nil
+	var b []byte
+	if !hasBrotli || !hasGzip {
+		res, err := client.GetObject(ctx, &s3.GetObjectInput{
+			Bucket: &shared.OurDomain,
+			Key:    &rawKey,
+		})
 		if err != nil {
-			log.Fatalf("Failed to put team (%s)", err)
+			return err
+		}
+		if b, err = io.ReadAll(res.Body); err != nil {
+			return err
 		}
 	}
+	if !hasBrotli {
+		log.Printf("No brotli for %d/%s", siteID, hash)
+		brotlis := shared.Brotli(b)
+		brotlib, err := encoding.Mode.Marshal(brotlis)
+		if err != nil {
+			return err
+		}
+		if _, err = client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: &shared.OurDomain,
+			Key:    &brotliKey,
+			Body:   strings.NewReader(string(brotlib)),
+		}); err != nil {
+			return err
+		}
+
+	}
+	if !hasGzip {
+		log.Printf("No gzip for %d/%s", siteID, hash)
+		gzips := shared.Gzip(b)
+		gzipb, err := encoding.Mode.Marshal(gzips)
+		if err != nil {
+			return err
+		}
+		if _, err = client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: &shared.OurDomain,
+			Key:    &gzipKey,
+			Body:   strings.NewReader(string(gzipb)),
+		}); err != nil {
+			return err
+		}
+
+	}
+	return nil
 }

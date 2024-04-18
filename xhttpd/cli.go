@@ -265,8 +265,27 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, b := range req.Parts {
 			h := blake3.Sum256(b)
-			p := fmt.Sprintf("%d/p/%s", site.ID, base64.RawURLEncoding.EncodeToString(h[:]))
+			h64 := base64.RawURLEncoding.EncodeToString(h[:])
+			p := fmt.Sprintf("%d/p/%s", site.ID, h64)
 			if err = s.store.Put(ctx, p, b); err != nil {
+				sendCLIError(w, err)
+			}
+			gzipp := fmt.Sprintf("%d/z/%s", site.ID, h64)
+			gzips := shared.Gzip(b)
+			gzipb, err := encoding.Mode.Marshal(gzips)
+			if err != nil {
+				sendCLIError(w, err)
+			}
+			if err = s.store.Put(ctx, gzipp, gzipb); err != nil {
+				sendCLIError(w, err)
+			}
+			brotlip := fmt.Sprintf("%d/B/%s", site.ID, h64)
+			brotlis := shared.Brotli(b)
+			brotlib, err := encoding.Mode.Marshal(brotlis)
+			if err != nil {
+				sendCLIError(w, err)
+			}
+			if err = s.store.Put(ctx, brotlip, brotlib); err != nil {
 				sendCLIError(w, err)
 			}
 		}
