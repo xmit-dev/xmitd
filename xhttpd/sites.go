@@ -247,13 +247,18 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	brotliRequested := strings.Contains(ae, "br")
 	gzipRequested := strings.Contains(ae, "gzip")
 	b64hash := base64.RawURLEncoding.EncodeToString(hash[:])
+	rangeEtag := ""
+	if r := r.Header.Get("Range"); r != "" {
+		rh := blake3.Sum256([]byte(r))
+		rangeEtag = base64.RawURLEncoding.EncodeToString(rh[:])
+	}
 	var etag string
 	if brotliRequested {
-		etag = fmt.Sprintf("\"%sb\"", b64hash)
+		etag = fmt.Sprintf("\"%sb%s\"", b64hash, rangeEtag)
 	} else if gzipRequested {
-		etag = fmt.Sprintf("\"%sz\"", b64hash)
+		etag = fmt.Sprintf("\"%sz%s\"", b64hash, rangeEtag)
 	} else {
-		etag = fmt.Sprintf("\"%s\"", b64hash)
+		etag = fmt.Sprintf("\"%s%s\"", b64hash, rangeEtag)
 	}
 	w.Header().Set("ETag", etag)
 
