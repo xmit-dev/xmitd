@@ -308,7 +308,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		msg, err := s.finalize(ctx, uid, site, req.ID)
+		msg, err := s.finalize(ctx, uid, site, req.ID, req.Domain)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -367,7 +367,7 @@ func sanitize(domain string) (s string, e error) {
 }
 
 // Create upload, maybe create launch
-func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash) (string, error) {
+func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash, domain string) (string, error) {
 	now := time.Now()
 
 	var uploadID uint64
@@ -401,7 +401,7 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 			return "", fmt.Errorf("could not get last launch: %v", err)
 		}
 		if lastLaunch != nil && lastLaunch.UploadID == uploadID {
-			return fmt.Sprintf("💤 Already latest launch (#%d)", lastLaunch.ID), nil
+			return fmt.Sprintf("💤 Already latest launch (#%d), visible at https://%s", lastLaunch.ID, domain), nil
 		}
 
 		launchID, err := etcd.IncAndGet(ctx, s.etcd, fmt.Sprintf("/C/s/%d/l", site.ID))
@@ -418,7 +418,7 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		}); err != nil {
 			return "", fmt.Errorf("could not create launch: %v", err)
 		}
-		return fmt.Sprintf("🚀 Launch #%d complete!", launchID), nil
+		return fmt.Sprintf("🚀 Launch #%d complete, visible at https://%s", launchID, domain), nil
 	}
 
 	if uploaded {
