@@ -5,8 +5,9 @@ import (
 )
 
 var (
-	OurDomain = "xmit.co"
-	OurTeam   = "0"
+	OurDomain          = "xmit.co"
+	OurTeam            = "0"
+	FreeForAllSuffixes = []string{".xmit.dev"}
 )
 
 func init() {

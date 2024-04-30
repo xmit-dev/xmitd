@@ -18,84 +18,98 @@ import (
 	"golang.org/x/net/idna"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
 func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model.Site, uint64, error) {
-	dom, err := sanitize(rawDom)
-	if err != nil {
-		return nil, 0, fmt.Errorf("could not sanitize domain %s: %v", rawDom, err)
-	}
-	keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
-	if err != nil {
-		return nil, 0, fmt.Errorf("could not look up API key %s: %v", key, err)
-	}
-	if keyLookup == nil {
-		return nil, 0, fmt.Errorf("unknown API key")
-	}
-	uid := keyLookup.Owner
-	if keyLookup.Type == model.OwnedByTeam {
-		uid = 0
-	}
-	domain, _, err := model.GetDomain(ctx, s.etcd, dom)
-	if err != nil {
-		return nil, uid, fmt.Errorf("could not look up domain %s: %v", dom, err)
-	}
-	if domain != nil {
-		site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
+	for {
+		dom, suggestedTeamID, err := sanitizeAndExtractSuffix(rawDom)
 		if err != nil {
-			return nil, uid, fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
+			return nil, 0, fmt.Errorf("could not sanitize domain %s: %v", rawDom, err)
 		}
-		if site == nil {
-			return nil, uid, fmt.Errorf("could not find site %d", domain.SiteID)
+		keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
+		if err != nil {
+			return nil, 0, fmt.Errorf("could not look up API key %s: %v", key, err)
 		}
-		if keyLookup.Type == model.OwnedByTeam && site.TeamID != keyLookup.Owner {
-			return nil, uid, errors.New("API key does not match site owner")
-		} else if keyLookup.Type == model.OwnedByUser {
-			team, _, err := model.GetTeam(ctx, s.etcd, site.TeamID)
+		if keyLookup == nil {
+			return nil, 0, fmt.Errorf("unknown API key")
+		}
+		uid := keyLookup.Owner
+		if keyLookup.Type == model.OwnedByTeam {
+			uid = 0
+		}
+		domain, _, err := model.GetDomain(ctx, s.etcd, dom)
+		if err != nil {
+			return nil, uid, fmt.Errorf("could not look up domain %s: %v", dom, err)
+		}
+		if domain != nil {
+			site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
 			if err != nil {
-				return nil, uid, fmt.Errorf("could not look up team %d: %v", site.TeamID, err)
+				return nil, uid, fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
+			}
+			if site == nil {
+				return nil, uid, fmt.Errorf("could not find site %d", domain.SiteID)
+			}
+			if keyLookup.Type == model.OwnedByTeam && site.TeamID != keyLookup.Owner {
+				return nil, uid, errors.New("API key does not match site owner")
+			} else if keyLookup.Type == model.OwnedByUser {
+				team, _, err := model.GetTeam(ctx, s.etcd, site.TeamID)
+				if err != nil {
+					return nil, uid, fmt.Errorf("could not look up team %d: %v", site.TeamID, err)
+				}
+				if team == nil {
+					return nil, uid, fmt.Errorf("could not find team %d", site.TeamID)
+				}
+				if _, ok := team.Users[keyLookup.Owner]; !ok {
+					return nil, uid, fmt.Errorf("API key does not belong to a member of team %d", site.TeamID)
+				}
+			}
+			return site, uid, nil
+		}
+		var teamID uint64
+		for _, suffix := range shared.FreeForAllSuffixes {
+			if strings.HasSuffix(dom, suffix) {
+				teamID = suggestedTeamID
+				if teamID == 0 {
+					return nil, uid, fmt.Errorf("domains in %s must be suffixed with @{team} on first upload, eg %s@42 for team 42", suffix, dom)
+				}
+				break
+			}
+		}
+		if teamID == 0 {
+			teamID, err = s.findTeamID(ctx, dom)
+			if err != nil {
+				return nil, uid, err
+			}
+		}
+		if keyLookup.Type == model.OwnedByTeam && teamID != keyLookup.Owner {
+			return nil, uid, errors.New("API key does not match team owner")
+		} else if keyLookup.Type == model.OwnedByUser {
+			team, _, err := model.GetTeam(ctx, s.etcd, teamID)
+			if err != nil {
+				return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
 			}
 			if team == nil {
-				return nil, uid, fmt.Errorf("could not find team %d", site.TeamID)
+				return nil, uid, fmt.Errorf("could not find team %d", teamID)
 			}
 			if _, ok := team.Users[keyLookup.Owner]; !ok {
-				return nil, uid, errors.New("API key does not match site owner")
+				return nil, uid, fmt.Errorf("API key does not belong to a member of team %d", teamID)
 			}
 		}
-		return site, uid, nil
-	}
-	teamID, err := s.findTeamID(ctx, dom)
-	if err != nil {
-		return nil, uid, err
-	}
-	if keyLookup.Type == model.OwnedByTeam && teamID != keyLookup.Owner {
-		return nil, uid, errors.New("API key does not match team owner")
-	} else if keyLookup.Type == model.OwnedByUser {
-		team, _, err := model.GetTeam(ctx, s.etcd, teamID)
+		siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
 		if err != nil {
-			return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
+			return nil, uid, fmt.Errorf("could not allocate site: %v", err)
 		}
-		if team == nil {
-			return nil, uid, fmt.Errorf("could not find team %d", teamID)
+		domain = &model.Domain{
+			Name:   dom,
+			SiteID: siteID,
 		}
-		if _, ok := team.Users[keyLookup.Owner]; !ok {
-			return nil, uid, errors.New("API key does not match team owner")
+		domainBytes, err := encoding.Mode.Marshal(domain)
+		if err != nil {
+			return nil, uid, fmt.Errorf("could not marshal domain: %v", err)
 		}
-	}
-	siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
-	if err != nil {
-		return nil, uid, fmt.Errorf("could not allocate site: %v", err)
-	}
-	domain = &model.Domain{
-		Name:   dom,
-		SiteID: siteID,
-	}
-	domainBytes, err := encoding.Mode.Marshal(domain)
-	if err != nil {
-		return nil, uid, fmt.Errorf("could not marshal domain: %v", err)
-	}
-	for {
 		team, teamRev, err := model.GetTeam(ctx, s.etcd, teamID)
 		if err != nil {
 			return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
@@ -124,14 +138,16 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model
 		if err != nil {
 			return nil, uid, fmt.Errorf("could not marshal team: %v", err)
 		}
+		domainKey := "/d/" + dom
+		teamKey := fmt.Sprintf("/t/%d", teamID)
 		resp, err := s.etcd.Txn(ctx).
 			If(
-				etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", teamRev),
-				etcdc.Compare(etcdc.ModRevision("/d/"+dom), "=", 0)).
+				etcdc.Compare(etcdc.ModRevision(teamKey), "=", teamRev),
+				etcdc.Compare(etcdc.ModRevision(domainKey), "=", 0)).
 			Then(
-				etcdc.OpPut("/d/"+dom, string(domainBytes)),
+				etcdc.OpPut(domainKey, string(domainBytes)),
 				etcdc.OpPut(fmt.Sprintf("/s/%d", siteID), string(siteBytes)),
-				etcdc.OpPut(fmt.Sprintf("/t/%d", teamID), string(teamBytes)),
+				etcdc.OpPut(teamKey, string(teamBytes)),
 			).Commit()
 		if err != nil {
 			return nil, uid, fmt.Errorf("could not create site: %v", err)
@@ -358,16 +374,26 @@ func missingTraversal(ctx context.Context, s server, p *protocol.Node, res *[]pr
 	}
 }
 
-func sanitize(domain string) (s string, e error) {
-	s, e = idna.Lookup.ToASCII(domain)
-	if e != nil {
-		e = fmt.Errorf("invalid domain %s: %v", domain, e)
+func sanitizeAndExtractSuffix(in string) (sanitized string, teamID uint64, err error) {
+	parts := strings.Split(in, "@")
+	domain := parts[0]
+	sanitized, err = idna.Lookup.ToASCII(domain)
+	if err != nil {
+		err = fmt.Errorf("invalid domain %s: %v", domain, err)
+		return
+	}
+	if len(parts) > 1 {
+		teamID, err = strconv.ParseUint(parts[1], 10, 64)
+		if err != nil {
+			err = fmt.Errorf("invalid team ID %s: %v", parts[1], err)
+			return
+		}
 	}
 	return
 }
 
 // Create upload, maybe create launch
-func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash, domain string) (string, error) {
+func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash, domainInput string) (string, error) {
 	now := time.Now()
 
 	var uploadID uint64
@@ -393,6 +419,11 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 			return "", fmt.Errorf("could not create upload: %v", err)
 		}
 		uploaded = true
+	}
+
+	domain, _, err := sanitizeAndExtractSuffix(domainInput)
+	if err != nil {
+		return "", fmt.Errorf("could not sanitize domain %s: %v", domain, err)
 	}
 
 	if site.Settings.PublishInstantly {
