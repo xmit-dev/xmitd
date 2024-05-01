@@ -1065,12 +1065,15 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 				return fmt.Errorf("domain not found")
 			}
 			ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/d/%s", domain)), "=", dm))
-			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/d/%s", domain)))
+			thens = append(thens,
+				etcdc.OpDelete(fmt.Sprintf("/d/%s", domain)),
+				etcdc.OpDelete(fmt.Sprintf("/c/%s", domain)))
 		}
 		for u := range site.Uploads {
 			thens = append(thens,
 				etcdc.OpDelete(fmt.Sprintf("/s/%d/u/%d", siteID, u)),
-				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", u, siteID, shared.OurDomain)))
+				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", u, siteID, shared.OurDomain)),
+				etcdc.OpDelete(fmt.Sprintf("/c/%d.%d.%s", u, siteID, shared.OurDomain)))
 		}
 		for l := range site.Launches {
 			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/s/%d/l/%d", siteID, l)))
@@ -1111,7 +1114,8 @@ func UnmapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uin
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
 			Then(etcdc.OpPut(key, string(sb)),
-				etcdc.OpDelete(fmt.Sprintf("/d/%s", domain))).
+				etcdc.OpDelete(fmt.Sprintf("/d/%s", domain)),
+				etcdc.OpDelete(fmt.Sprintf("/c/%s", domain))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
@@ -1213,7 +1217,8 @@ func DeleteUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
 			Then(etcdc.OpPut(key, string(sb)),
 				etcdc.OpDelete(fmt.Sprintf("/s/%d/u/%d", siteID, uploadID)),
-				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", uploadID, siteID, shared.OurDomain))).
+				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", uploadID, siteID, shared.OurDomain)),
+				etcdc.OpDelete(fmt.Sprintf("/c/%d.%d.%s", uploadID, siteID, shared.OurDomain))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
