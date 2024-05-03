@@ -33,7 +33,7 @@ func Gzip(b []byte) *PersistedCompression {
 
 func Brotli(b []byte) *PersistedCompression {
 	skipped := &PersistedCompression{Skipped: true}
-	cmd := exec.Command("brotli")
+	cmd := exec.Command("brotli", "-q", "4")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return skipped
