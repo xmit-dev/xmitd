@@ -189,7 +189,8 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 	ctx, span := cliTracer.Start(r.Context(), "cli")
 	defer span.End()
 
-	dec, err := zstd.NewReader(r.Body)
+	capped := http.MaxBytesReader(w, r.Body, 1<<28) // 256MB compressed ought to be enough for anyone
+	dec, err := zstd.NewReader(capped)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
