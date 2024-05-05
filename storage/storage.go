@@ -22,6 +22,7 @@ type Storage interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Put(ctx context.Context, key string, value []byte) error
 	Delete(ctx context.Context, key string) error
+	KeysOfPrefix(ctx context.Context, prefix string) ([]string, error)
 }
 
 type S3 struct {
@@ -94,6 +95,10 @@ func (r Memcache) Delete(ctx context.Context, key string) error {
 	return r.underlying.Delete(c, key)
 }
 
+func (r Memcache) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
+	return r.underlying.KeysOfPrefix(ctx, prefix)
+}
+
 func (w *S3) Has(ctx context.Context, key string) bool {
 	c, span := s3Tracer.Start(ctx, "has")
 	defer span.End()
@@ -139,6 +144,31 @@ func (w *S3) Delete(ctx context.Context, key string) error {
 		Key:    &key,
 	})
 	return err
+}
+
+func (w *S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
+	c, span := s3Tracer.Start(ctx, "keys_of_prefix")
+	defer span.End()
+	res := []string{}
+	var tok *string
+	for {
+		out, err := w.client.ListObjectsV2(c, &s3.ListObjectsV2Input{
+			Bucket:            &w.bucket,
+			Prefix:            &prefix,
+			ContinuationToken: tok,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range out.Contents {
+			res = append(res, *obj.Key)
+		}
+		tok = out.NextContinuationToken
+		if tok == nil {
+			break
+		}
+	}
+	return res, nil
 }
 
 func New(cache *memcache.Client) (Storage, error) {

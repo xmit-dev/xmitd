@@ -357,20 +357,34 @@ func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, siteID
 	if err != nil {
 		return nil, err
 	}
+	partPrefix := fmt.Sprintf("%d/p/", siteID)
+	partKeys, err := s.store.KeysOfPrefix(ctx, partPrefix)
+	known := make(map[protocol.Hash]struct{})
+	for _, k := range partKeys {
+		h64 := strings.TrimPrefix(k, partPrefix)
+		h, err := base64.RawURLEncoding.DecodeString(h64)
+		if err != nil {
+			return nil, fmt.Errorf("could not decode hash %s: %v", h64, err)
+		}
+		known[protocol.Hash(h)] = struct{}{}
+	}
+	if err != nil {
+		return nil, err
+	}
 	var missing []protocol.Hash
-	missingTraversal(ctx, s, &n, &missing, siteID)
+	missingTraversal(ctx, &n, &missing, known)
 	return missing, nil
 }
 
-func missingTraversal(ctx context.Context, s server, p *protocol.Node, res *[]protocol.Hash, siteID uint64) {
+func missingTraversal(ctx context.Context, p *protocol.Node, missing *[]protocol.Hash, known map[protocol.Hash]struct{}) {
 	if p.Hash != nil {
-		if !s.store.Has(ctx, fmt.Sprintf("%d/p/%s", siteID, base64.RawURLEncoding.EncodeToString(p.Hash[:]))) {
-			*res = append(*res, *p.Hash)
+		if _, ok := known[*p.Hash]; !ok {
+			*missing = append(*missing, *p.Hash)
 		}
 	}
 	if p.Children != nil {
 		for _, c := range p.Children {
-			missingTraversal(ctx, s, c, res, siteID)
+			missingTraversal(ctx, c, missing, known)
 		}
 	}
 }

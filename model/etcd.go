@@ -307,8 +307,8 @@ func GetLastUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Upl
 	return &u, nil
 }
 
-func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, id uint64) (*Launch, error) {
-	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", id), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
+func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Launch, error) {
+	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
