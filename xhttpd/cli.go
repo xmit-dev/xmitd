@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
@@ -53,7 +52,7 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model
 				return nil, uid, fmt.Errorf("could not find site %d", domain.SiteID)
 			}
 			if keyLookup.Type == model.OwnedByTeam && site.TeamID != keyLookup.Owner {
-				return nil, uid, errors.New("API key does not match site owner")
+				return nil, uid, fmt.Errorf("API key belongs to team %d, not team %d", keyLookup.Owner, site.TeamID)
 			} else if keyLookup.Type == model.OwnedByUser {
 				team, _, err := model.GetTeam(ctx, s.etcd, site.TeamID)
 				if err != nil {
@@ -73,7 +72,7 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model
 			if strings.HasSuffix(dom, suffix) {
 				teamID = suggestedTeamID
 				if teamID == 0 {
-					return nil, uid, fmt.Errorf("domains in %s must be suffixed with @{team} on first upload, eg %s@42 for team 42", suffix, dom)
+					return nil, uid, fmt.Errorf("domains in %s must be suffixed with @{team} on first upload, eg %s@42 for team #42", suffix, dom)
 				}
 				break
 			}
@@ -85,7 +84,7 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model
 			}
 		}
 		if keyLookup.Type == model.OwnedByTeam && teamID != keyLookup.Owner {
-			return nil, uid, errors.New("API key does not match team owner")
+			return nil, uid, fmt.Errorf("API key belongs to team %d, not team %d", keyLookup.Owner, teamID)
 		} else if keyLookup.Type == model.OwnedByUser {
 			team, _, err := model.GetTeam(ctx, s.etcd, teamID)
 			if err != nil {
