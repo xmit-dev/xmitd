@@ -51,6 +51,7 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	header := w.Header()
+	header.Add("Server", "xmit")
 	header.Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
 	header.Add("X-Frame-Options", "SAMEORIGIN")
 	header.Add("X-Content-Type-Options", "nosniff")
