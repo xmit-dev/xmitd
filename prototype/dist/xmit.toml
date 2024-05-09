@@ -5,6 +5,6 @@ name = "access-control-allow-origin"
 value = "*"
 
 [[redirects]]
-from = "/new/(.*)"
+from = "^/new/(.*)"
 to = "/$1"
 permanent = true
