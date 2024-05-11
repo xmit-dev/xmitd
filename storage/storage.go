@@ -19,7 +19,7 @@ var (
 
 type Storage interface {
 	Has(ctx context.Context, key string) bool
-	Get(ctx context.Context, key string) ([]byte, error)
+	Get(ctx context.Context, key string, cacheable bool) ([]byte, error)
 	Put(ctx context.Context, key string, value []byte) error
 	Delete(ctx context.Context, key string) error
 	KeysOfPrefix(ctx context.Context, prefix string) ([]string, error)
@@ -51,13 +51,16 @@ func (r Memcache) Has(ctx context.Context, key string) bool {
 	return has
 }
 
-func (r Memcache) Get(ctx context.Context, key string) ([]byte, error) {
+func (r Memcache) Get(ctx context.Context, key string, cacheable bool) ([]byte, error) {
 	c, span := memcacheTracer.Start(ctx, "get")
 	defer span.End()
+	if !cacheable {
+		return r.underlying.Get(c, key, false)
+	}
 	if cached, err := r.cache.Get("r" + key); err == nil {
 		return cached.Value, nil
 	}
-	value, err := r.underlying.Get(c, key)
+	value, err := r.underlying.Get(c, key, cacheable)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +112,7 @@ func (w *S3) Has(ctx context.Context, key string) bool {
 	return err == nil
 }
 
-func (w *S3) Get(ctx context.Context, key string) ([]byte, error) {
+func (w *S3) Get(ctx context.Context, key string, cacheable bool) ([]byte, error) {
 	c, span := s3Tracer.Start(ctx, "get")
 	defer span.End()
 	res, err := w.client.GetObject(c, &s3.GetObjectInput{

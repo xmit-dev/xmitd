@@ -343,7 +343,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s server) findMissingFromPath(ctx context.Context, path string, siteID uint64) ([]protocol.Hash, error) {
-	b, err := s.store.Get(ctx, path)
+	b, err := s.store.Get(ctx, path, true)
 	if err != nil {
 		return nil, err
 	}

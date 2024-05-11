@@ -1,6 +1,6 @@
 .PHONY: local deploy
 local:
-	XMIT_DOMAIN=lh.xmit.dev XMIT_ETCD=http://lh.xmit.dev:2379 UNSAFE_SHUTDOWN=1 go run . -http-port 8080 -https-port 8443
+	XMIT_DOMAIN=lh.xmit.dev ZEROPW_DOMAIN=lh.xmit.dev XMIT_ETCD=http://lh.xmit.dev:2379 UNSAFE_SHUTDOWN=1 go run . -http-port 8080 -https-port 8443
 deploy:
 	GOOS=linux GOARCH=arm64 go build -o xhttpd .
 	rsync -aP xhttpd x0: && ssh x0 'bash -c "install xhttpd /usr/local/bin/xhttpd && systemctl restart xhttpd"'

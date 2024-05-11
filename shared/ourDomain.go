@@ -5,16 +5,24 @@ import (
 )
 
 var (
-	OurDomain          = "xmit.co"
 	OurTeam            = "0"
+	OurDomain          = "xmit.co"
 	FreeForAllSuffixes = []string{".xmit.dev"}
+	ZeroPWDomain       = "0pw.me"
+	SignalingDomain    = "signali.ng"
 )
 
 func init() {
+	if s, ok := os.LookupEnv("XMIT_TEAM"); ok {
+		OurTeam = s
+	}
 	if s, ok := os.LookupEnv("XMIT_DOMAIN"); ok {
 		OurDomain = s
 	}
-	if s, ok := os.LookupEnv("XMIT_TEAM"); ok {
-		OurTeam = s
+	if s, ok := os.LookupEnv("ZEROPW_DOMAIN"); ok {
+		ZeroPWDomain = s
+	}
+	if s, ok := os.LookupEnv("SIGNALING_DOMAIN"); ok {
+		SignalingDomain = s
 	}
 }

@@ -148,7 +148,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	var nodes []*protocol.Node
 	for _, h := range bundles {
 		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(h[:]))
-		b, err := s.store.Get(ictx, p)
+		b, err := s.store.Get(ictx, p, true)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -165,7 +165,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	cfg := XmitTOML{}
 	if len(nodes) > 0 {
 		if cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}); cfgHash != nil {
-			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])))
+			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
 			if err != nil {
 				internalError(w, err)
 				return
@@ -273,7 +273,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if brotliRequested {
-		b, err := s.store.Get(ctx, fmt.Sprintf("%d/B/%s", domain.SiteID, b64hash))
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/B/%s", domain.SiteID, b64hash), true)
 		if err == nil {
 			var compressed shared.PersistedCompression
 			if err := cbor.Unmarshal(b, &compressed); err == nil {
@@ -288,7 +288,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if gzipRequested {
-		b, err := s.store.Get(ctx, fmt.Sprintf("%d/z/%s", domain.SiteID, b64hash))
+		b, err := s.store.Get(ctx, fmt.Sprintf("%d/z/%s", domain.SiteID, b64hash), true)
 		if err == nil {
 			var compressed shared.PersistedCompression
 			if err := cbor.Unmarshal(b, &compressed); err == nil {
@@ -302,7 +302,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash))
+	b, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, b64hash), true)
 	if err != nil {
 		internalError(w, err)
 		return
