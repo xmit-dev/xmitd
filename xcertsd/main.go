@@ -231,22 +231,6 @@ func main() {
 		stopChs: make(map[string]chan struct{}),
 	}
 
-	watchCanStart := make(chan struct{})
-
-	go func() {
-		ch := etcd.Watch(ctx, "/d/",
-			etcdc.WithPrefix(),
-			etcdc.WithKeysOnly(),
-			etcdc.WithCreatedNotify())
-		<-watchCanStart
-		for ev := range ch {
-			if ev.Canceled {
-				shared.Logger.Fatal("Watch canceled", zap.Error(ev.Err()))
-			}
-			srv.react(ev.Events)
-		}
-	}()
-
 	kvs, err := etcd.Get(ctx, "/d/", etcdc.WithPrefix())
 	if err != nil {
 		shared.Logger.Fatal("Initial get failed", zap.Error(err))
@@ -254,7 +238,19 @@ func main() {
 	for kv := range kvs.Kvs {
 		srv.react([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})
 	}
-	watchCanStart <- struct{}{}
+
+	go func() {
+		ch := etcd.Watch(ctx, "/d/",
+			etcdc.WithPrefix(),
+			etcdc.WithKeysOnly(),
+			etcdc.WithRev(kvs.Header.Revision))
+		for ev := range ch {
+			if ev.Canceled {
+				shared.Logger.Fatal("Watch canceled", zap.Error(ev.Err()))
+			}
+			srv.react(ev.Events)
+		}
+	}()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

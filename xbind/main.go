@@ -104,27 +104,6 @@ func main() {
 		_ = etcd.Close()
 	}()
 
-	watchCanStart := make(chan struct{})
-	watchStarted := make(chan struct{})
-
-	go func() {
-		ch := etcd.Watch(context.Background(), "/servers/",
-			etcdc.WithPrefix(),
-			etcdc.WithPrevKV(),
-			etcdc.WithCreatedNotify())
-		<-watchCanStart
-		for ev := range ch {
-			if ev.Canceled {
-				log.Printf("Watch canceled: %v", ev.Err())
-				sig <- syscall.SIGTERM
-			}
-			updatePool(ev.Events)
-			if ev.Created {
-				watchStarted <- struct{}{}
-			}
-		}
-	}()
-
 	kvs, err := etcd.Get(context.Background(), "/servers/", etcdc.WithPrefix())
 	if err != nil {
 		log.Fatalf("Get failed: %v", err)
@@ -133,8 +112,19 @@ func main() {
 		updatePool([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})
 	}
 
-	watchCanStart <- struct{}{}
-	<-watchStarted
+	go func() {
+		ch := etcd.Watch(context.Background(), "/servers/",
+			etcdc.WithPrefix(),
+			etcdc.WithPrevKV(),
+			etcdc.WithRev(kvs.Header.Revision))
+		for ev := range ch {
+			if ev.Canceled {
+				log.Printf("Watch canceled: %v", ev.Err())
+				sig <- syscall.SIGTERM
+			}
+			updatePool(ev.Events)
+		}
+	}()
 
 	dns.HandleFunc(".", handle)
 	go func() {
