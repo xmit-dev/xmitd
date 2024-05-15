@@ -91,6 +91,10 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveZeroPW(w, r)
 		return
 	}
+	if hostname == shared.FoundDomain && r.Method == "POST" && r.URL.Path == "/api" {
+		s.serveFound(w, r)
+		return
+	}
 	s.serveSite(w, r)
 }
 

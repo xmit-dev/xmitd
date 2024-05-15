@@ -32,7 +32,7 @@ func main() {
 		if len(os.Args) < 3 {
 			log.Fatal("Missing key")
 		}
-		b, err := store.Get(ctx, os.Args[2])
+		b, err := store.Get(ctx, os.Args[2], false)
 		if err != nil {
 			log.Fatal(err)
 		}

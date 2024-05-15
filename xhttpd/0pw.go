@@ -14,8 +14,8 @@ import (
 
 type zeroPWMessage struct {
 	_         struct{} `cbor:",toarray"`
-	timestamp time.Time
-	payload   *[]byte
+	Timestamp time.Time
+	Payload   *[]byte
 }
 
 func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
@@ -64,18 +64,19 @@ func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 		}
 		var msg zeroPWMessage
 		if err := cbor.Unmarshal(signedPayload, &msg); err != nil {
-			http.Error(w, "Wrong message format", http.StatusBadRequest)
+			http.Error(w, fmt.Sprintf("%v (%x)", err, signedPayload), http.StatusBadRequest)
+			return
 		}
-		if math.Abs(time.Now().Sub(msg.timestamp).Seconds()) > 60.0 {
+		if math.Abs(time.Since(msg.Timestamp).Seconds()) > 60.0 {
 			http.Error(w, "Time mismatch", http.StatusBadRequest)
 			return
 		}
-		if msg.payload == nil {
+		if msg.Payload == nil {
 			if err := s.store.Delete(r.Context(), path); err != nil {
 				internalError(w, err)
 			}
 		} else {
-			if len(*msg.payload) > 64*1024 {
+			if len(*msg.Payload) > 64*1024 {
 				http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
 				return
 			}

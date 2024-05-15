@@ -74,7 +74,6 @@ func main() {
 
 	if err := model.CreateDomain(ctx, etcd, &(model.Domain{
 		Name:   shared.OurDomain,
-		TeamID: 0,
 		SiteID: 0,
 	})); err != nil {
 		log.Fatalf("Failed to create domain (%s)", err)
