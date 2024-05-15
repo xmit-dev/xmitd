@@ -7,12 +7,19 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/fxamacker/cbor/v2"
 	"golang.org/x/crypto/nacl/sign"
+	"math"
 	"net/http"
+	"time"
 )
+
+type zeroPWMessage struct {
+	_         struct{} `cbor:",toarray"`
+	timestamp time.Time
+	payload   *[]byte
+}
 
 func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "*")
 	reader := http.MaxBytesReader(w, r.Body, 128*1024)
 	var req [][]byte
 	if err := cbor.NewDecoder(reader).Decode(&req); err != nil {
@@ -50,22 +57,28 @@ func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 	case 2:
 		signed := req[1]
 		destination := make([]byte, 0, len(signed)-sign.Overhead)
-		payload, ok := sign.Open(destination, signed, pubKey)
+		signedPayload, ok := sign.Open(destination, signed, pubKey)
 		if !ok {
 			http.Error(w, "Invalid signature", http.StatusBadRequest)
 			return
 		}
-		if len(payload) > 64*1024 {
-			http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
+		var msg zeroPWMessage
+		if err := cbor.Unmarshal(signedPayload, &msg); err != nil {
+			http.Error(w, "Wrong message format", http.StatusBadRequest)
+		}
+		if math.Abs(time.Now().Sub(msg.timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
 			return
 		}
-		if r.Method == "DELETE" {
-			if len(payload) != 0 {
-				http.Error(w, "DELETE must be accompanied by an empty message", http.StatusBadRequest)
-			} else if err := s.store.Delete(r.Context(), path); err != nil {
+		if msg.payload == nil {
+			if err := s.store.Delete(r.Context(), path); err != nil {
 				internalError(w, err)
 			}
 		} else {
+			if len(*msg.payload) > 64*1024 {
+				http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			if err := s.store.Put(r.Context(), path, signed); err != nil {
 				internalError(w, err)
 			}
