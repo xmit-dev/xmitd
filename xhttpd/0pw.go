@@ -12,6 +12,7 @@ import (
 
 func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "*")
 	reader := http.MaxBytesReader(w, r.Body, 128*1024)
 	var req [][]byte
 	if err := cbor.NewDecoder(reader).Decode(&req); err != nil {
@@ -58,8 +59,16 @@ func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if err := s.store.Put(r.Context(), path, signed); err != nil {
-			internalError(w, err)
+		if r.Method == "DELETE" {
+			if len(payload) != 0 {
+				http.Error(w, "DELETE must be accompanied by an empty message", http.StatusBadRequest)
+			} else if err := s.store.Delete(r.Context(), path); err != nil {
+				internalError(w, err)
+			}
+		} else {
+			if err := s.store.Put(r.Context(), path, signed); err != nil {
+				internalError(w, err)
+			}
 		}
 		return
 	default:

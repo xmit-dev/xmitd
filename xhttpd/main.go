@@ -87,7 +87,7 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveSignaling(w, r)
 		return
 	}
-	if hostname == shared.ZeroPWDomain && r.Method == "POST" {
+	if hostname == shared.ZeroPWDomain && (r.Method == "POST" || r.Method == "DELETE") {
 		s.serveZeroPW(w, r)
 		return
 	}
