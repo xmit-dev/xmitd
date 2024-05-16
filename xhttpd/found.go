@@ -172,6 +172,7 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		if pub.MIME != "" {
 			w.Header().Set("Content-Type", pub.MIME)
 		}
+		// TODO: time.Now() is suboptimal
 		http.ServeContent(w, r, "", time.Now(), bytes.NewReader(pub.Bytes))
 	}
 }
