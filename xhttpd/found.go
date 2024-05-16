@@ -8,6 +8,7 @@ import (
 	"golang.org/x/crypto/nacl/sign"
 	"net/http"
 	"net/url"
+	"path"
 	"time"
 )
 
@@ -19,7 +20,8 @@ type foundRequest struct {
 }
 
 type foundPub struct {
-	HTML string `cbor:"html"`
+	Redir string `cbor:"redir"`
+	HTML  string `cbor:"html"`
 }
 
 type foundUpdatePayload struct {
@@ -27,7 +29,7 @@ type foundUpdatePayload struct {
 	Timestamp time.Time
 	Path      string
 	Priv      []byte
-	Pub       foundPub
+	Pub       []byte
 }
 
 type foundGetPayload struct {
@@ -36,8 +38,8 @@ type foundGetPayload struct {
 	Path      string
 }
 
-// TODO: timestamps!
-func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
+// TODO: check timestamps(?)
+func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 	reader := http.MaxBytesReader(w, r.Body, 1024*1024)
 	var req foundRequest
 	if err := cbor.NewDecoder(reader).Decode(&req); err != nil {
@@ -60,8 +62,8 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		pathPrefix := "F/" + url.PathEscape(update.Path)
-		keyPath := pathPrefix + "/key"
+		pathPrefix := path.Join("F", url.PathEscape(update.Path))
+		keyPath := path.Join(pathPrefix, "key")
 		pubKey, err := s.store.Get(r.Context(), keyPath, false)
 		if err != nil {
 			var e *awshttp.ResponseError
@@ -85,11 +87,11 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := s.store.Put(r.Context(), pathPrefix+"/priv", update.Priv); err != nil {
+		if err := s.store.Put(r.Context(), path.Join(pathPrefix, "priv"), update.Priv); err != nil {
 			internalError(w, err)
 			return
 		}
-		if err := s.store.Put(r.Context(), pathPrefix+"/html", []byte(update.Pub.HTML)); err != nil {
+		if err := s.store.Put(r.Context(), path.Join(pathPrefix, "pub"), update.Pub); err != nil {
 			internalError(w, err)
 			return
 		}
@@ -106,23 +108,22 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		pathPrefix := "F/" + url.PathEscape(get.Path)
-		keyPath := pathPrefix + "/key"
+		pathPrefix := path.Join("F", url.PathEscape(get.Path))
+		keyPath := path.Join(pathPrefix, "key")
 		pubKey, err := s.store.Get(r.Context(), keyPath, false)
 		if err != nil {
 			var e *awshttp.ResponseError
-			if errors.As(err, &e) && e.HTTPStatusCode() == http.StatusNotFound {
-				http.Error(w, "Not found", http.StatusNotFound)
-			} else {
+			if !errors.As(err, &e) || e.HTTPStatusCode() != http.StatusNotFound {
 				internalError(w, err)
+				return
 			}
-			return
+		} else {
+			if !bytes.Equal(pubKey, req.PubKey[:]) {
+				http.Error(w, "Invalid public key", http.StatusForbidden)
+				return
+			}
 		}
-		if !bytes.Equal(pubKey, req.PubKey[:]) {
-			http.Error(w, "Invalid public key", http.StatusForbidden)
-			return
-		}
-		priv, err := s.store.Get(r.Context(), pathPrefix+"/priv", false)
+		priv, err := s.store.Get(r.Context(), path.Join(pathPrefix, "priv"), false)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -133,5 +134,31 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 		http.Error(w, "Invalid code", http.StatusBadRequest)
+	}
+}
+
+func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
+	payload, err := s.store.Get(r.Context(), path.Join("F", r.URL.Path, "pub"), false)
+	if err != nil {
+		var e *awshttp.ResponseError
+		if errors.As(err, &e) && e.HTTPStatusCode() == http.StatusNotFound {
+			http.Error(w, "Not found", http.StatusNotFound)
+		} else {
+			internalError(w, err)
+		}
+		return
+	}
+	var pub foundPub
+	if err := cbor.Unmarshal(payload, &pub); err != nil {
+		internalError(w, err)
+		return
+	}
+	if pub.Redir != "" {
+		http.Redirect(w, r, pub.Redir, http.StatusFound)
+		return
+	} else {
+		w.Header().Set("Content-Type", "text/html")
+		// TODO: time.Now() is suboptimal
+		http.ServeContent(w, r, "", time.Now(), bytes.NewReader([]byte(pub.HTML)))
 	}
 }

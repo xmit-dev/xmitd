@@ -9,7 +9,8 @@ var (
 	OurDomain          = "xmit.co"
 	FreeForAllSuffixes = []string{".xmit.dev"}
 	ZeroPWDomain       = "0pw.me"
-	FoundDomain        = "be.found.as"
+	FoundDomain        = "found.as"
+	BeFoundDomain      = "be.found.as"
 	SignalingDomain    = "signali.ng"
 )
 
@@ -25,6 +26,9 @@ func init() {
 	}
 	if s, ok := os.LookupEnv("FOUND_DOMAIN"); ok {
 		FoundDomain = s
+	}
+	if s, ok := os.LookupEnv("BE_FOUND_DOMAIN"); ok {
+		BeFoundDomain = s
 	}
 	if s, ok := os.LookupEnv("SIGNALING_DOMAIN"); ok {
 		SignalingDomain = s
