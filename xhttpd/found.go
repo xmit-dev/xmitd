@@ -23,6 +23,8 @@ type foundRequest struct {
 type foundPub struct {
 	Redir string `cbor:"redir"`
 	HTML  string `cbor:"html"`
+	MIME  string `cbor:"mime"`
+	Bytes []byte `cbor:"bytes"`
 }
 
 type foundUpdatePayload struct {
@@ -41,7 +43,7 @@ type foundGetPayload struct {
 
 // TODO: check timestamps(?)
 func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
-	reader := http.MaxBytesReader(w, r.Body, 1024*1024)
+	reader := http.MaxBytesReader(w, r.Body, 1152*1024) // 1MB and then some
 	var req foundRequest
 	if err := cbor.NewDecoder(reader).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -162,9 +164,14 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 	if pub.Redir != "" {
 		http.Redirect(w, r, pub.Redir, http.StatusFound)
 		return
-	} else {
+	} else if pub.HTML != "" {
 		w.Header().Set("Content-Type", "text/html")
 		// TODO: time.Now() is suboptimal
 		http.ServeContent(w, r, "", time.Now(), bytes.NewReader([]byte(pub.HTML)))
+	} else {
+		if pub.MIME != "" {
+			w.Header().Set("Content-Type", pub.MIME)
+		}
+		http.ServeContent(w, r, "", time.Now(), bytes.NewReader(pub.Bytes))
 	}
 }
