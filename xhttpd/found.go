@@ -5,6 +5,7 @@ import (
 	"errors"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmit.co/shared"
 	"golang.org/x/crypto/nacl/sign"
 	"net/http"
 	"net/url"
@@ -125,7 +126,12 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		}
 		priv, err := s.store.Get(r.Context(), path.Join(pathPrefix, "priv"), false)
 		if err != nil {
-			internalError(w, err)
+			var e *awshttp.ResponseError
+			if !errors.As(err, &e) || e.HTTPStatusCode() != http.StatusNotFound {
+				internalError(w, err)
+			} else {
+				http.Error(w, "Not found", http.StatusNotFound)
+			}
 			return
 		}
 		if _, err := w.Write(priv); err != nil {
@@ -142,7 +148,7 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var e *awshttp.ResponseError
 		if errors.As(err, &e) && e.HTTPStatusCode() == http.StatusNotFound {
-			http.Error(w, "Not found", http.StatusNotFound)
+			http.Redirect(w, r, "https://"+shared.BeFoundDomain+r.URL.Path, http.StatusFound)
 		} else {
 			internalError(w, err)
 		}
