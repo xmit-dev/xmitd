@@ -146,7 +146,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.store.Get(r.Context(), path.Join("F", r.URL.Path, "pub"), false)
+	payload, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(r.URL.Path[1:]), "pub"), false)
 	if err != nil {
 		var e *awshttp.ResponseError
 		if errors.As(err, &e) && e.HTTPStatusCode() == http.StatusNotFound {
@@ -165,7 +165,7 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, pub.Redir, http.StatusFound)
 		return
 	} else if pub.HTML != "" {
-		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// TODO: time.Now() is suboptimal
 		http.ServeContent(w, r, "", time.Now(), bytes.NewReader([]byte(pub.HTML)))
 	} else {
