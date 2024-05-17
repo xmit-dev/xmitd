@@ -8,6 +8,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/zeebo/blake3"
+	"go.uber.org/zap"
 	"golang.org/x/crypto/nacl/sign"
 	"math"
 	"net/http"
@@ -157,6 +158,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
+	shared.Logger.Info("serveFound", zap.String("path", r.URL.Path))
 	w.Header().Set("Cache-Control", "no-cache")
 	stored, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(r.URL.Path[1:]), "pub"), false)
 	if err != nil {
