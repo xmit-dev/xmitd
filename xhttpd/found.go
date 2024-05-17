@@ -7,6 +7,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
 	"golang.org/x/crypto/nacl/sign"
+	"math"
 	"net/http"
 	"net/url"
 	"path"
@@ -41,7 +42,6 @@ type foundGetPayload struct {
 	Path      string
 }
 
-// TODO: check timestamps(?)
 func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 	reader := http.MaxBytesReader(w, r.Body, 1152*1024) // 1MB and then some
 	var req foundRequest
@@ -63,6 +63,10 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		var update foundUpdatePayload
 		if err := cbor.Unmarshal(payload, &update); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if math.Abs(time.Since(update.Timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
 			return
 		}
 		pathPrefix := path.Join("F", url.PathEscape(update.Path))
@@ -109,6 +113,10 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		var get foundGetPayload
 		if err := cbor.Unmarshal(payload, &get); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if math.Abs(time.Since(get.Timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
 			return
 		}
 		pathPrefix := path.Join("F", url.PathEscape(get.Path))
