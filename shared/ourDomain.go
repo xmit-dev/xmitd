@@ -7,7 +7,7 @@ import (
 var (
 	OurTeam            = "0"
 	OurDomain          = "xmit.co"
-	FreeForAllSuffixes = []string{".xmit.dev"}
+	FreeForAllSuffixes = []string{".xmit.dev", ".madethis.site"}
 	ZeroPWDomain       = "0pw.me"
 	FoundDomain        = "found.as"
 	BeFoundDomain      = "be.found.as"
