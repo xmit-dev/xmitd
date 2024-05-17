@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/shared"
+	"github.com/zeebo/blake3"
 	"golang.org/x/crypto/nacl/sign"
 	"math"
 	"net/http"
 	"net/url"
 	"path"
+	"strings"
 	"time"
 )
 
@@ -154,7 +157,8 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(r.URL.Path[1:]), "pub"), false)
+	w.Header().Set("Cache-Control", "no-cache")
+	stored, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(r.URL.Path[1:]), "pub"), false)
 	if err != nil {
 		var e *awshttp.ResponseError
 		if errors.As(err, &e) && e.HTTPStatusCode() == http.StatusNotFound {
@@ -165,22 +169,48 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pub foundPub
-	if err := cbor.Unmarshal(payload, &pub); err != nil {
+	if err := cbor.Unmarshal(stored, &pub); err != nil {
 		internalError(w, err)
 		return
 	}
 	if pub.Redir != "" {
 		http.Redirect(w, r, pub.Redir, http.StatusFound)
 		return
-	} else if pub.HTML != "" {
+	}
+
+	var payload []byte
+	if pub.HTML != "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		// TODO: time.Now() is suboptimal
-		http.ServeContent(w, r, "", time.Now(), bytes.NewReader([]byte(pub.HTML)))
+		payload = []byte(pub.HTML)
 	} else {
 		if pub.MIME != "" {
 			w.Header().Set("Content-Type", pub.MIME)
 		}
-		// TODO: time.Now() is suboptimal
-		http.ServeContent(w, r, "", time.Now(), bytes.NewReader(pub.Bytes))
+		payload = pub.Bytes
 	}
+	ae := r.Header.Get("Accept-Encoding")
+	brotliRequested := strings.Contains(ae, "br")
+	gzipRequested := strings.Contains(ae, "gzip")
+
+	// TODO: compression cache?
+
+	if brotliRequested {
+		compressed := shared.Brotli(payload)
+		if !compressed.Skipped {
+			w.Header().Set("Content-Encoding", "br")
+			payload = compressed.Data
+		}
+	} else if gzipRequested {
+		compressed := shared.Gzip(payload)
+		if !compressed.Skipped {
+			w.Header().Set("Content-Encoding", "gzip")
+			payload = compressed.Data
+		}
+	}
+	if r := r.Header.Get("Range"); r == "" {
+		h := blake3.Sum256(payload)
+		w.Header().Set("ETag", `"`+base64.RawURLEncoding.EncodeToString(h[:])+`"`)
+	}
+
+	http.ServeContent(w, r, "", time.Now(), bytes.NewReader(payload))
 }

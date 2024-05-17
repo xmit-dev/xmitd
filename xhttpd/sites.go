@@ -280,7 +280,6 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 				if !compressed.Skipped {
 					w.Header().Set("Content-Encoding", "br")
 					w.WriteHeader(status)
-					// TODO: time.Now() is suboptimal
 					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
 					return
 				}
@@ -296,7 +295,6 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 				if !compressed.Skipped {
 					w.Header().Set("Content-Encoding", "gzip")
 					w.WriteHeader(status)
-					// TODO: time.Now() is suboptimal
 					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
 					return
 				}
@@ -310,7 +308,6 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(status)
-	// TODO: time.Now() is suboptimal
 	http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 }
 
