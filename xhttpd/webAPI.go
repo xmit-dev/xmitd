@@ -750,12 +750,26 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 										_ = conn.sendWSError(fmt.Sprintf("Could not unmap domain: %v", err))
 									}
 								} else {
-									if teamID, err := conn.server.findTeamID(conn.ctx, domain); err != nil {
-										_ = conn.sendWSError(err.Error())
-									} else {
-										if err := model.MapDomain(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID, domain); err != nil {
-											_ = conn.sendWSError(fmt.Sprintf("Could not map domain: %v", err))
+									var teamID uint64
+									for _, suffix := range shared.FreeForAllSuffixes {
+										if strings.HasSuffix(domain, suffix) {
+											site, _, err := model.GetSite(conn.ctx, conn.server.etcd, siteID)
+											if err != nil {
+												_ = conn.sendWSError(fmt.Sprintf("Could not get site: %v", err))
+												continue
+											}
+											teamID = site.TeamID
 										}
+									}
+									if teamID == 0 {
+										var err error
+										if teamID, err = conn.server.findTeamID(conn.ctx, domain); err != nil {
+											_ = conn.sendWSError(err.Error())
+											continue
+										}
+									}
+									if err := model.MapDomain(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID, domain); err != nil {
+										_ = conn.sendWSError(fmt.Sprintf("Could not map domain: %v", err))
 									}
 								}
 								continue
