@@ -531,13 +531,15 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		uploaded = true
 	}
 
+	uploadDomain := fmt.Sprintf("%d.%d.%s", uploadID, site.ID, shared.OurDomain)
+
 	if site.Settings.PublishInstantly {
 		lastLaunch, err := model.GetLastLaunch(ctx, s.etcd, site.ID)
 		if err != nil {
 			return "", fmt.Errorf("could not get last launch: %v", err)
 		}
 		if lastLaunch != nil && lastLaunch.UploadID == uploadID {
-			return fmt.Sprintf("💤 Already latest launch (#%d), visible at https://%s", lastLaunch.ID, domain), nil
+			return fmt.Sprintf("💤 Already latest launch (#%d), visible at https://%s & https://%s", lastLaunch.ID, domain, uploadDomain), nil
 		}
 
 		launchID, err := etcd.IncAndGet(ctx, s.etcd, fmt.Sprintf("/C/s/%d/l", site.ID))
@@ -554,14 +556,14 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		}); err != nil {
 			return "", fmt.Errorf("could not create launch: %v", err)
 		}
-		return fmt.Sprintf("🚀 Launch #%d complete, visible at https://%s", launchID, domain), nil
+		return fmt.Sprintf("🚀 Launch #%d complete, visible at https://%s & https://%s", launchID, domain, uploadDomain), nil
 	}
 
 	if uploaded {
-		return fmt.Sprintf("📤 Upload #%d complete, visible at https://%d.%d.%s",
-			uploadID, uploadID, site.ID, shared.OurDomain), nil
+		return fmt.Sprintf("📤 Upload #%d complete, visible at https://%s",
+			uploadID, uploadDomain), nil
 	}
 
-	return fmt.Sprintf("💤 Already latest upload (#%d), visible at https://%d.%d.%s",
-		uploadID, uploadID, site.ID, shared.OurDomain), nil
+	return fmt.Sprintf("💤 Already latest upload (#%d), visible at https://%s",
+		uploadID, uploadDomain), nil
 }
