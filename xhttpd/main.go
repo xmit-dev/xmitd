@@ -2,22 +2,30 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/go-acme/lego/v4/certcrypto"
+	"github.com/go-acme/lego/v4/lego"
+	"github.com/go-acme/lego/v4/registration"
 	"github.com/likexian/doh-go"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
+	"github.com/xmit-co/xmit.co/certs"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 	"io"
 	"log"
 	"net"
@@ -41,6 +49,7 @@ type server struct {
 	redis  *redis.Client
 	cache  *memcache.Client
 	solver *doh.DoH
+	lego   *lego.Client
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -188,12 +197,41 @@ func main() {
 
 	solver := doh.Use(doh.CloudflareProvider, doh.GoogleProvider)
 
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		shared.Logger.Fatal("Failed to generate key", zap.Error(err))
+	}
+
+	user := certs.User{
+		Key: privateKey,
+	}
+
+	cfg := lego.NewConfig(user)
+	cfg.Certificate.KeyType = certcrypto.RSA2048
+
+	client, err := lego.NewClient(cfg)
+	if err != nil {
+		shared.Logger.Fatal("Failed to create lego client", zap.Error(err))
+	}
+
+	err = client.Challenge.SetHTTP01Provider(&certs.EtcdProvider{Client: e})
+	if err != nil {
+		shared.Logger.Fatal("Failed to set HTTP01 provider", zap.Error(err))
+	}
+
+	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	if err != nil {
+		shared.Logger.Fatal("Failed to register", zap.Error(err))
+	}
+	user.Registration = reg
+
 	srv := server{
 		store:  store,
 		etcd:   e,
 		redis:  redis.NewClient(&redis.Options{}),
 		cache:  cache,
 		solver: solver,
+		lego:   client,
 	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))

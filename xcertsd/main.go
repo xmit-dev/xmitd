@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +13,7 @@ import (
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
+	"github.com/xmit-co/xmit.co/certs"
 	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -29,7 +29,6 @@ import (
 
 type server struct {
 	sync.RWMutex
-	mode    cbor.EncMode
 	ctx     context.Context
 	lego    *lego.Client
 	etcd    *etcdc.Client
@@ -51,7 +50,7 @@ func (s *server) react(events []*etcdc.Event) {
 			if _, ok := s.stopChs[key]; !ok {
 				ch := make(chan struct{})
 				s.stopChs[key] = ch
-				go s.handle(strings.TrimPrefix(key, "/d/"), ch)
+				go s.handle(strings.TrimPrefix(key, "/c/"), ch)
 			}
 		}
 	}
@@ -114,7 +113,7 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 		Cert: res.Certificate,
 		Key:  res.PrivateKey,
 	}
-	bytes, err := s.mode.Marshal(pair)
+	bytes, err := encoding.Mode.Marshal(pair)
 	if err != nil {
 		shared.Logger.Fatal("Failed to marshal cert", zap.String("domain", domain), zap.Error(err))
 	}
@@ -128,37 +127,6 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 		return 1 * time.Minute, err
 	}
 	return time.Until(crt.NotAfter) - 168*time.Hour, nil
-}
-
-type User struct {
-	Registration *registration.Resource
-	key          crypto.PrivateKey
-}
-
-func (u User) GetEmail() string {
-	return "letsencrypt@xmit.co"
-}
-
-func (u User) GetRegistration() *registration.Resource {
-	return u.Registration
-}
-
-func (u User) GetPrivateKey() crypto.PrivateKey {
-	return u.key
-}
-
-type EtcdProvider struct {
-	client *etcdc.Client
-}
-
-func (e *EtcdProvider) Present(domain, token, keyAuth string) error {
-	_, err := e.client.Put(context.Background(), "/A/"+domain+"/"+token, keyAuth)
-	return err
-}
-
-func (e *EtcdProvider) CleanUp(domain, token, _ string) error {
-	_, err := e.client.Delete(context.Background(), "/A/"+domain+"/"+token)
-	return err
 }
 
 func main() {
@@ -201,8 +169,8 @@ func main() {
 		shared.Logger.Fatal("Failed to generate key", zap.Error(err))
 	}
 
-	user := User{
-		key: privateKey,
+	user := certs.User{
+		Key: privateKey,
 	}
 
 	cfg := lego.NewConfig(user)
@@ -213,7 +181,7 @@ func main() {
 		shared.Logger.Fatal("Failed to create lego client", zap.Error(err))
 	}
 
-	err = client.Challenge.SetHTTP01Provider(&EtcdProvider{etcd})
+	err = client.Challenge.SetHTTP01Provider(&certs.EtcdProvider{Client: etcd})
 	if err != nil {
 		shared.Logger.Fatal("Failed to set HTTP01 provider", zap.Error(err))
 	}
@@ -225,23 +193,24 @@ func main() {
 	user.Registration = reg
 
 	srv := &server{
-		mode:    encoding.Mode,
 		ctx:     ctx,
 		etcd:    etcd,
 		lego:    client,
 		stopChs: make(map[string]chan struct{}),
 	}
 
-	kvs, err := etcd.Get(ctx, "/d/", etcdc.WithPrefix())
+	kvs, err := etcd.Get(ctx, "/c/", etcdc.WithPrefix(), etcdc.WithKeysOnly(), etcdc.WithSerializable())
 	if err != nil {
 		shared.Logger.Fatal("Initial get failed", zap.Error(err))
 	}
+	var evs []*etcdc.Event
 	for kv := range kvs.Kvs {
-		srv.react([]*etcdc.Event{{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]}})
+		evs = append(evs, &etcdc.Event{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]})
 	}
+	srv.react(evs)
 
 	go func() {
-		ch := etcd.Watch(ctx, "/d/",
+		ch := etcd.Watch(ctx, "/c/",
 			etcdc.WithPrefix(),
 			etcdc.WithKeysOnly(),
 			etcdc.WithRev(kvs.Header.Revision))

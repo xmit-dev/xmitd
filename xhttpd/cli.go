@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/go-acme/lego/v4/certificate"
 	"github.com/klauspost/compress/zstd"
 	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/etcd"
@@ -406,9 +407,104 @@ func sanitizeAndExtractSuffix(in string) (sanitized string, teamID uint64, err e
 	return
 }
 
+func (s server) ensureCert(ctx context.Context, domain string) error {
+	certKvs, err := s.etcd.Get(ctx, fmt.Sprintf("/c/%s", domain), etcdc.WithKeysOnly(), etcdc.WithSerializable())
+	if err != nil {
+		return fmt.Errorf("could not get certs: %v", err)
+	}
+	if len(certKvs.Kvs) == 0 {
+		var domains []string
+		if strings.HasPrefix(domain, "www.") {
+			domains = []string{domain}
+		} else {
+			domains = []string{domain, "www." + domain}
+		}
+		res, err := s.lego.Certificate.Obtain(certificate.ObtainRequest{
+			Domains: domains,
+			Bundle:  true,
+		})
+		if err != nil {
+			return fmt.Errorf("could not obtain cert: %v", err)
+		}
+		pair := shared.CertPair{
+			Cert: res.Certificate,
+			Key:  res.PrivateKey,
+		}
+		b, err := encoding.Mode.Marshal(pair)
+		if err != nil {
+			return fmt.Errorf("could not marshal cert: %v", err)
+		}
+		_, err = s.etcd.Put(ctx, "/c/"+domain, string(b))
+		if err != nil {
+			return fmt.Errorf("could not save cert: %v", err)
+		}
+	}
+	return nil
+}
+
+func (s server) createUpload(ctx context.Context, siteID uint64, u *model.Upload) error {
+	b, err := encoding.Mode.Marshal(u)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	domainName := fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain)
+	if err := s.ensureCert(ctx, domainName); err != nil {
+		return err
+	}
+	domain := model.Domain{
+		Name:   domainName,
+		SiteID: siteID,
+		Bundle: &(u.Bundle),
+	}
+	db, err := encoding.Mode.Marshal(domain)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	for {
+		site, sm, err := model.GetSite(ctx, s.etcd, siteID)
+		if err != nil {
+			return fmt.Errorf("get site failed: %v", err)
+		}
+		if site == nil {
+			return fmt.Errorf("site not found")
+		}
+		if site.Uploads == nil {
+			site.Uploads = make(map[uint64]struct{})
+		}
+		site.Uploads[u.ID] = struct{}{}
+		sb, err := encoding.Mode.Marshal(site)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		siteKey := fmt.Sprintf("/s/%d", siteID)
+		txn, err := s.etcd.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
+			Then(etcdc.OpPut(siteKey, string(sb)),
+				etcdc.OpPut(fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b)),
+				etcdc.OpPut(fmt.Sprintf("/d/%s", domain.Name), string(db))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txn.Succeeded {
+			break
+		}
+	}
+	return nil
+}
+
 // Create upload, maybe create launch
 func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bundle protocol.Hash, domainInput string) (string, error) {
 	now := time.Now()
+
+	domain, _, err := sanitizeAndExtractSuffix(domainInput)
+	if err != nil {
+		return "", fmt.Errorf("could not sanitize domain %s: %v", domain, err)
+	}
+
+	if err := s.ensureCert(ctx, domain); err != nil {
+		return "", err
+	}
 
 	var uploadID uint64
 	uploaded := false
@@ -423,7 +519,7 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		if err != nil {
 			return "", fmt.Errorf("could not allocate upload: %v", err)
 		}
-		if err = model.CreateUpload(ctx, s.etcd, site.ID, &model.Upload{
+		if err = s.createUpload(ctx, site.ID, &model.Upload{
 			ID:     uploadID,
 			Bundle: bundle,
 			At:     now,
@@ -433,11 +529,6 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 			return "", fmt.Errorf("could not create upload: %v", err)
 		}
 		uploaded = true
-	}
-
-	domain, _, err := sanitizeAndExtractSuffix(domainInput)
-	if err != nil {
-		return "", fmt.Errorf("could not sanitize domain %s: %v", domain, err)
 	}
 
 	if site.Settings.PublishInstantly {

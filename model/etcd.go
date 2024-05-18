@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/encoding"
-	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -444,53 +443,6 @@ func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 	_, err = etcd.Put(ctx, fmt.Sprintf("/d/%s", d.Name), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
-	}
-	return nil
-}
-
-func CreateUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, u *Upload) error {
-	b, err := encoding.Mode.Marshal(u)
-	if err != nil {
-		return fmt.Errorf("cbor marshal failed: %v", err)
-	}
-	dom := Domain{
-		Name:   fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain),
-		SiteID: siteID,
-		Bundle: &(u.Bundle),
-	}
-	db, err := encoding.Mode.Marshal(dom)
-	if err != nil {
-		return fmt.Errorf("cbor marshal failed: %v", err)
-	}
-	for {
-		site, sm, err := GetSite(ctx, etcd, siteID)
-		if err != nil {
-			return fmt.Errorf("get site failed: %v", err)
-		}
-		if site == nil {
-			return fmt.Errorf("site not found")
-		}
-		if site.Uploads == nil {
-			site.Uploads = make(map[uint64]struct{})
-		}
-		site.Uploads[u.ID] = struct{}{}
-		sb, err := encoding.Mode.Marshal(site)
-		if err != nil {
-			return fmt.Errorf("cbor marshal failed: %v", err)
-		}
-		siteKey := fmt.Sprintf("/s/%d", siteID)
-		txn, err := etcd.Txn(ctx).
-			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
-			Then(etcdc.OpPut(siteKey, string(sb)),
-				etcdc.OpPut(fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b)),
-				etcdc.OpPut(fmt.Sprintf("/d/%s", dom.Name), string(db))).
-			Commit()
-		if err != nil {
-			return fmt.Errorf("etcd write failed: %v", err)
-		}
-		if txn.Succeeded {
-			break
-		}
 	}
 	return nil
 }

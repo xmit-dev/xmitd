@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/go-acme/lego/v4/certificate"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/auth"
 	"github.com/xmit-co/xmit.co/encoding"
@@ -765,6 +766,41 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 										var err error
 										if teamID, err = conn.server.findTeamID(conn.ctx, domain); err != nil {
 											_ = conn.sendWSError(err.Error())
+											continue
+										}
+									}
+									certKvs, err := conn.server.etcd.Get(conn.ctx, fmt.Sprintf("/c/%s", domain), etcdc.WithKeysOnly(), etcdc.WithSerializable())
+									if err != nil {
+										_ = conn.sendWSError(fmt.Sprintf("Could not get cert: %v", err))
+										continue
+									}
+									if len(certKvs.Kvs) == 0 {
+										var domains []string
+										if strings.HasPrefix(domain, "www.") {
+											domains = []string{domain}
+										} else {
+											domains = []string{domain, "www." + domain}
+										}
+										res, err := conn.server.lego.Certificate.Obtain(certificate.ObtainRequest{
+											Domains: domains,
+											Bundle:  true,
+										})
+										if err != nil {
+											_ = conn.sendWSError(fmt.Sprintf("Could not obtain cert: %v", err))
+											continue
+										}
+										pair := shared.CertPair{
+											Cert: res.Certificate,
+											Key:  res.PrivateKey,
+										}
+										b, err := encoding.Mode.Marshal(pair)
+										if err != nil {
+											_ = conn.sendWSError(fmt.Sprintf("Could not marshal cert: %v", err))
+											continue
+										}
+										_, err = conn.server.etcd.Put(conn.ctx, "/c/"+domain, string(b))
+										if err != nil {
+											_ = conn.sendWSError(fmt.Sprintf("Could not save cert: %v", err))
 											continue
 										}
 									}
