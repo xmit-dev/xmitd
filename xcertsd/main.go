@@ -68,6 +68,7 @@ func (s *server) handle(domain string, ch chan struct{}) {
 			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
 				shared.Logger.Error("Failed to get certs", zap.String("domain", domain), zap.Error(err))
+				continue
 			}
 			if len(kvs.Kvs) == 0 || sleep < 0 {
 				sleep, err = s.getCert(domain)
