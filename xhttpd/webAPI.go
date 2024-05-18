@@ -146,6 +146,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 	go func() {
 		if err := s.keepSessionSynced(conn); err != nil {
 			log.Printf("Error syncing session: %v", err)
+			_ = c.Close(websocket.StatusInternalError, "sync error")
 		}
 	}()
 
