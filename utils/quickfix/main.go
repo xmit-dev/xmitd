@@ -39,6 +39,7 @@ func main() {
 		BaseEndpoint: &endpoint,
 		UsePathStyle: true,
 		Credentials:  creds,
+		Region:       "us-east-1",
 	}, func(o *s3.Options) {})
 
 	var marker *string
