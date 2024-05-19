@@ -46,6 +46,13 @@ type foundGetPayload struct {
 	Path      string
 }
 
+type foundRekeyPayload struct {
+	_         struct{} `cbor:",toarray"`
+	Timestamp time.Time
+	Path      string
+	NewKey    [32]byte
+}
+
 func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 	reader := http.MaxBytesReader(w, r.Body, 1152*1024) // 1MB and then some
 	var req foundRequest
@@ -152,6 +159,40 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 			internalError(w, err)
 		}
 		return
+	case 3:
+		destination := make([]byte, 0, len(req.Signed)-sign.Overhead)
+		payload, ok := sign.Open(destination, req.Signed, &req.PubKey)
+		if !ok {
+			http.Error(w, "Invalid signature", http.StatusBadRequest)
+			return
+		}
+		var rekey foundRekeyPayload
+		if err := cbor.Unmarshal(payload, &rekey); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if math.Abs(time.Since(rekey.Timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
+			return
+		}
+		keyPath := path.Join("F", url.PathEscape(rekey.Path), "key")
+		oldKey, err := s.store.Get(r.Context(), keyPath, false)
+		if err != nil {
+			var e *awshttp.ResponseError
+			if !errors.As(err, &e) || e.HTTPStatusCode() != http.StatusNotFound {
+				internalError(w, err)
+				return
+			}
+		} else {
+			if !bytes.Equal(oldKey, req.PubKey[:]) {
+				http.Error(w, "Invalid public key", http.StatusForbidden)
+				return
+			}
+		}
+		if err := s.store.Put(r.Context(), keyPath, rekey.NewKey[:]); err != nil {
+			internalError(w, err)
+			return
+		}
 	default:
 		http.Error(w, "Invalid code", http.StatusBadRequest)
 	}
