@@ -193,6 +193,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 			internalError(w, err)
 			return
 		}
+		return
 	default:
 		http.Error(w, "Invalid code", http.StatusBadRequest)
 	}

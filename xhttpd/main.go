@@ -2,18 +2,13 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
-	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/lego"
-	"github.com/go-acme/lego/v4/registration"
 	"github.com/likexian/doh-go"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -197,33 +192,10 @@ func main() {
 
 	solver := doh.Use(doh.CloudflareProvider, doh.GoogleProvider)
 
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	legoClient, err := certs.Launch(e)
 	if err != nil {
-		shared.Logger.Fatal("Failed to generate key", zap.Error(err))
+		shared.Logger.Fatal("Failed to launch lego", zap.Error(err))
 	}
-
-	user := certs.User{
-		Key: privateKey,
-	}
-
-	cfg := lego.NewConfig(user)
-	cfg.Certificate.KeyType = certcrypto.RSA2048
-
-	client, err := lego.NewClient(cfg)
-	if err != nil {
-		shared.Logger.Fatal("Failed to create lego client", zap.Error(err))
-	}
-
-	err = client.Challenge.SetHTTP01Provider(&certs.EtcdProvider{Client: e})
-	if err != nil {
-		shared.Logger.Fatal("Failed to set HTTP01 provider", zap.Error(err))
-	}
-
-	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-	if err != nil {
-		shared.Logger.Fatal("Failed to register", zap.Error(err))
-	}
-	user.Registration = reg
 
 	srv := server{
 		store:  store,
@@ -231,7 +203,7 @@ func main() {
 		redis:  redis.NewClient(&redis.Options{}),
 		cache:  cache,
 		solver: solver,
-		lego:   client,
+		lego:   legoClient,
 	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
