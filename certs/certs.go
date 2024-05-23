@@ -54,7 +54,7 @@ func Launch(etcd *etcdc.Client) (*lego.Client, error) {
 	}
 
 	cfg := lego.NewConfig(user)
-	cfg.Certificate.KeyType = certcrypto.RSA2048
+	cfg.Certificate.KeyType = certcrypto.EC384
 
 	client, err := lego.NewClient(cfg)
 	if err != nil {
