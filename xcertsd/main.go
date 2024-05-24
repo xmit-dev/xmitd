@@ -58,7 +58,6 @@ func (s *server) handle(domain string, ch chan struct{}) {
 		case <-ch:
 			return
 		case <-time.After(sleep):
-			sleep = 1 * time.Hour
 			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
 				shared.Logger.Error("Failed to get certs", zap.String("domain", domain), zap.Error(err))
