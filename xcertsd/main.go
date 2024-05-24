@@ -60,13 +60,13 @@ func (s *server) handle(domain string, ch chan struct{}) {
 		case <-time.After(sleep):
 			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
-				shared.Logger.Error("Failed to get certs", zap.String("domain", domain), zap.Error(err))
+				shared.Logger.Error("Failed to get current cert", zap.String("domain", domain), zap.Error(err))
 				continue
 			}
 			if len(kvs.Kvs) == 0 || sleep < 0 {
 				sleep, err = s.getCert(domain)
 				if err != nil {
-					shared.Logger.Warn("Failed to get cert", zap.String("domain", domain), zap.Error(err))
+					shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
 				}
 			} else {
 				v := kvs.Kvs[0].Value
