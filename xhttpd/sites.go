@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -245,32 +246,22 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ae := r.Header.Get("Accept-Encoding")
-	brotliRequested := strings.Contains(ae, "br")
-	gzipRequested := strings.Contains(ae, "gzip")
-	b64hash := base64.RawURLEncoding.EncodeToString(hash[:])
-	rangeEtag := ""
-	if r := r.Header.Get("Range"); r != "" {
-		rh := blake3.Sum256([]byte(r))
-		rangeEtag = base64.RawURLEncoding.EncodeToString(rh[:])
-	}
+	brotliRequested := slices.Contains(r.TransferEncoding, "br")
+	gzipRequested := slices.Contains(r.TransferEncoding, "gzip")
+	identityRequested := slices.Contains(r.TransferEncoding, "identity")
 	var etag string
 	if brotliRequested {
-		etag = fmt.Sprintf("\"%sb%s\"", b64hash, rangeEtag)
-	} else if gzipRequested {
-		etag = fmt.Sprintf("\"%sz%s\"", b64hash, rangeEtag)
-	} else {
-		etag = fmt.Sprintf("\"%s%s\"", b64hash, rangeEtag)
+		etag = etag + "b"
 	}
+	if gzipRequested {
+		etag = etag + "z"
+	}
+	if identityRequested {
+		etag = etag + "p"
+	}
+	b64hash := base64.RawURLEncoding.EncodeToString(hash[:])
+	etag = etag + b64hash
 	w.Header().Set("ETag", etag)
-
-	matches := strings.Split(r.Header.Get("If-None-Match"), ", ")
-	for _, match := range matches {
-		if match == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
 
 	if brotliRequested {
 		b, err := s.store.Get(ctx, fmt.Sprintf("%d/B/%s", domain.SiteID, b64hash), true)
@@ -279,7 +270,9 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			if err := cbor.Unmarshal(b, &compressed); err == nil {
 				if !compressed.Skipped {
 					w.Header().Set("Content-Encoding", "br")
-					w.WriteHeader(status)
+					if status != http.StatusOK {
+						w.WriteHeader(status)
+					}
 					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
 					return
 				}
@@ -294,7 +287,9 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			if err := cbor.Unmarshal(b, &compressed); err == nil {
 				if !compressed.Skipped {
 					w.Header().Set("Content-Encoding", "gzip")
-					w.WriteHeader(status)
+					if status != http.StatusOK {
+						w.WriteHeader(status)
+					}
 					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
 					return
 				}
@@ -307,7 +302,9 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	w.WriteHeader(status)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
 	http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 }
 
