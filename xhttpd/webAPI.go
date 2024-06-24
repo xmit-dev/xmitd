@@ -128,9 +128,6 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 		internalError(w, err)
 		return
 	}
-	defer func() {
-		_ = c.Close(websocket.StatusNormalClosure, "bye")
-	}()
 
 	conn := s.createConnection(ctx, c, sessionHash)
 
@@ -160,17 +157,13 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 			return
 		}
 		if t == websocket.MessageText {
-			if err = conn.sendWSError("expected binary message"); err != nil {
-				log.Printf("Error sending error: %v", err)
-				return
-			}
+			_ = c.Close(websocket.StatusProtocolError, "expected binary message")
+			return
 		}
 		var m WSMessage
 		if err := cbor.Unmarshal(b, &m); err != nil {
-			if err = conn.sendWSError("couldn't parse message"); err != nil {
-				log.Printf("Error sending error: %v", err)
-				return
-			}
+			_ = c.Close(websocket.StatusProtocolError, "invalid CBOR")
+			return
 		}
 		if m.Errors != nil {
 			for _, e := range m.Errors {
