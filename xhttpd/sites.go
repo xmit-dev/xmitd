@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
@@ -10,7 +11,6 @@ import (
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
-	"github.com/zeebo/blake3"
 	"go.opentelemetry.io/otel"
 	"go.uber.org/zap"
 	"mime"
@@ -24,7 +24,8 @@ import (
 )
 
 var (
-	siteTracer = otel.Tracer("site")
+	siteTracer     = otel.Tracer("site")
+	bundleQueryPat = regexp.MustCompile("^:([0-9a-f]{64}):(.*)")
 )
 
 type Redirect struct {
@@ -98,36 +99,35 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	// Specific bundle requested -> xmit.co auth required
 	if domain.Bundle != nil {
-		redirURL := "https://" + shared.OurDomain + "/signin/" + url.PathEscape("https://"+r.Host+r.URL.Path)
-		var sessionKey []byte
-		if sessionCookie, err := r.Cookie("xmit"); err == nil {
-			sessionKey, err = base64.RawURLEncoding.DecodeString(sessionCookie.Value)
-			if err != nil {
-				http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
+		if inURL := bundleQueryPat.FindStringSubmatch(r.URL.RawQuery); inURL != nil {
+			offeredBundle, err := hex.DecodeString(inURL[1])
+			if err == nil && bytes.Equal(domain.Bundle[:], offeredBundle) {
+				http.SetCookie(w, &http.Cookie{
+					Name:     "bundle",
+					Value:    inURL[1],
+					Domain:   r.Host,
+					Path:     "/",
+					Secure:   true,
+					HttpOnly: true,
+				})
+				r.URL.RawQuery = inURL[2]
+				http.Redirect(w, r, "https://"+r.Host+r.URL.String(), http.StatusFound)
+				return
+			} else {
+				http.Error(w, "Invalid bundle ID", http.StatusBadRequest)
 				return
 			}
 		}
-		sessionHash := blake3.Sum256(sessionKey)
-		session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
-		if err != nil {
-			internalError(w, err)
-			return
+		authorized := false
+		if bundleCookie, err := r.Cookie("bundle"); err == nil {
+			offeredBundle, err := hex.DecodeString(bundleCookie.Value)
+			if err == nil && bytes.Equal(domain.Bundle[:], offeredBundle) {
+				authorized = true
+			}
 		}
-		if session == nil {
-			http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
+		if !authorized {
+			http.Redirect(w, r, "https://"+shared.OurDomain+"/signin/"+url.PathEscape("https://"+r.Host+r.URL.String()), http.StatusTemporaryRedirect)
 			return
-		}
-		user, _, err := model.GetUser(r.Context(), s.etcd, session.UserID)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		if user == nil {
-			http.Redirect(w, r, redirURL, http.StatusTemporaryRedirect)
-			return
-		}
-		if _, ok := user.Teams[site.TeamID]; !ok {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		}
 	}
 

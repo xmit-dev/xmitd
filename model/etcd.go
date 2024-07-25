@@ -77,6 +77,7 @@ type Launch struct {
 	At       time.Time `cbor:"3,keyasint,omitempty"`
 	By       uint64    `cbor:"4,keyasint,omitempty"`
 	SiteID   uint64    `cbor:"5,keyasint,omitempty"`
+	Secret   string    `cbor:"6,keyasint,omitempty"`
 }
 
 // Team is stored at /t/{ID}
