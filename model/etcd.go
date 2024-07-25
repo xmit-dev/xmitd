@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/go-acme/lego/v4/registration"
 	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
@@ -18,6 +19,12 @@ const (
 )
 
 // ACME challenge is stored at /A/key -> token
+
+// Legos are stored at /R/{host}
+type Legos struct {
+	Key      []byte
+	Resource registration.Resource
+}
 
 type Enrollment struct {
 	ID                string `cbor:"1,keyasint"`
@@ -261,6 +268,21 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, 
 	return &s, kvs.Kvs[0].ModRevision, nil
 }
 
+func GetLegos(ctx context.Context, etcd *etcdc.Client, host string) (*Legos, int64, error) {
+	kvs, err := etcd.Get(ctx, fmt.Sprintf("/R/%s", host), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var l Legos
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &l); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &l, kvs.Kvs[0].ModRevision, nil
+}
+
 func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, int64, error) {
 	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom), etcdc.WithSerializable())
 	if err != nil {
@@ -386,6 +408,18 @@ func LookupAPIKeyByHash(ctx context.Context, etcd *etcdc.Client, hash protocol.H
 		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &a, nil
+}
+
+func CreateLegos(ctx context.Context, etcd *etcdc.Client, host string, l *Legos) error {
+	b, err := encoding.Mode.Marshal(l)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, fmt.Sprintf("/R/%s", host), string(b))
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }
 
 func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, keyHash protocol.Hash, a *APIKeyLookup) error {

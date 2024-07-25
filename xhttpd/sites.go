@@ -111,7 +111,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 					HttpOnly: true,
 				})
 				r.URL.RawQuery = inURL[2]
-				http.Redirect(w, r, "https://"+r.Host+r.URL.String(), http.StatusFound)
+				http.Redirect(w, r, r.URL.String(), http.StatusFound)
 				return
 			} else {
 				http.Error(w, "Invalid bundle ID", http.StatusBadRequest)

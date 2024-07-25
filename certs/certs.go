@@ -6,10 +6,14 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"fmt"
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
+	"github.com/xmit-co/xmit.co/model"
 	etcdc "go.etcd.io/etcd/client/v3"
+	"os"
 )
 
 type User struct {
@@ -44,11 +48,23 @@ func (e *EtcdProvider) CleanUp(domain, token, _ string) error {
 }
 
 func Launch(etcd *etcdc.Client) (*lego.Client, error) {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	hostname, err := os.Hostname()
+	if err != nil {
+		return nil, fmt.Errorf("could not get hostname: %v", err)
+	}
+	legos, _, err := model.GetLegos(context.Background(), etcd, hostname)
+	if err != nil {
+		return nil, fmt.Errorf("could not get legos: %v", err)
+	}
+	var privateKey *ecdsa.PrivateKey
+	if legos != nil {
+		privateKey, err = x509.ParseECPrivateKey(legos.Key)
+	} else {
+		privateKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
 	if err != nil {
 		return nil, err
 	}
-
 	user := User{
 		Key: privateKey,
 	}
@@ -66,10 +82,26 @@ func Launch(etcd *etcdc.Client) (*lego.Client, error) {
 		return nil, err
 	}
 
-	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-	if err != nil {
-		return nil, err
+	var reg *registration.Resource
+	if legos != nil {
+		reg = &legos.Resource
+	} else {
+		reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		if err != nil {
+			return nil, fmt.Errorf("could not register ACME client: %v", err)
+		}
+		kb, err := x509.MarshalECPrivateKey(privateKey)
+		if err != nil {
+			return nil, fmt.Errorf("could not marshal key: %v", err)
+		}
+		if err := model.CreateLegos(context.Background(), etcd, hostname, &model.Legos{
+			Key:      kb,
+			Resource: registration.Resource{},
+		}); err != nil {
+			return nil, fmt.Errorf("could not create legos: %v", err)
+		}
 	}
+
 	user.Registration = reg
 
 	return client, nil
