@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
-	"github.com/go-acme/lego/v4/registration"
 	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
@@ -22,8 +21,7 @@ const (
 
 // Legos are stored at /R/{host}
 type Legos struct {
-	Key      []byte
-	Resource registration.Resource
+	Key []byte
 }
 
 type Enrollment struct {

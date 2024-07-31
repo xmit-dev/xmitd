@@ -84,7 +84,10 @@ func Launch(etcd *etcdc.Client) (*lego.Client, error) {
 
 	var reg *registration.Resource
 	if legos != nil {
-		reg = &legos.Resource
+		reg, err = client.Registration.ResolveAccountByKey()
+		if err != nil {
+			return nil, fmt.Errorf("could not resolve account by key: %v", err)
+		}
 	} else {
 		reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 		if err != nil {
@@ -95,8 +98,7 @@ func Launch(etcd *etcdc.Client) (*lego.Client, error) {
 			return nil, fmt.Errorf("could not marshal key: %v", err)
 		}
 		if err := model.CreateLegos(context.Background(), etcd, hostname, &model.Legos{
-			Key:      kb,
-			Resource: registration.Resource{},
+			Key: kb,
 		}); err != nil {
 			return nil, fmt.Errorf("could not create legos: %v", err)
 		}
