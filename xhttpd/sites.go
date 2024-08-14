@@ -5,6 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
@@ -13,14 +20,6 @@ import (
 	"github.com/xmit-co/xmit/protocol"
 	"go.opentelemetry.io/otel"
 	"go.uber.org/zap"
-	"mime"
-	"net/http"
-	"net/url"
-	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
-	"time"
 )
 
 var (
@@ -236,14 +235,6 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	if hash == nil {
 		http.NotFound(w, r)
 		return
-	}
-	if w.Header().Get("Content-Type") == "" {
-		contentType := mime.TypeByExtension(filepath.Ext(name))
-		if contentType != "" {
-			w.Header().Set("Content-Type", contentType)
-		} else {
-			w.Header().Set("Content-Type", "application/octet-stream")
-		}
 	}
 
 	brotliRequested := slices.Contains(r.TransferEncoding, "br")
