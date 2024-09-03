@@ -49,7 +49,7 @@ type XmitTOML struct {
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ctx, span := siteTracer.Start(r.Context(), "site")
 	defer span.End()
-	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path))
+	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path), zap.String("client", r.RemoteAddr))
 
 	ictx, ispan := siteTracer.Start(ctx, "domain")
 	domain, _, err := model.GetDomain(ictx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
