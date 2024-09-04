@@ -237,9 +237,10 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	brotliRequested := slices.Contains(r.TransferEncoding, "br")
-	gzipRequested := slices.Contains(r.TransferEncoding, "gzip")
-	identityRequested := slices.Contains(r.TransferEncoding, "identity")
+	acceptEncoding := strings.Split(r.Header.Get("Accept-Encoding"), ", ")
+	brotliRequested := slices.Contains(acceptEncoding, "br")
+	gzipRequested := slices.Contains(acceptEncoding, "gzip")
+	identityRequested := slices.Contains(acceptEncoding, "identity")
 	var etag string
 	if brotliRequested {
 		etag = etag + "b"
