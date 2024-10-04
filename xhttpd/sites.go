@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/mail"
+	"net/smtp"
 	"net/url"
 	"regexp"
 	"slices"
@@ -39,11 +41,18 @@ type Header struct {
 	On    *string `toml:"on"`
 }
 
+type Form struct {
+	From string `toml:"from"`
+	To   string `toml:"to"`
+	Then string `toml:"then"`
+}
+
 type XmitTOML struct {
 	Fallback  string     `toml:"fallback"`
 	FourOFour string     `toml:"404"`
 	Headers   []Header   `toml:"headers"`
 	Redirects []Redirect `toml:"redirects"`
+	Forms     []Form     `toml:"forms"`
 }
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +206,21 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if r.Method == http.MethodPost {
+		for _, form := range cfg.Forms {
+			if form.From == r.URL.Path {
+				if err := sendFormByMail(r, form.To); err != nil {
+					internalError(w, err)
+					return
+				}
+				http.Redirect(w, r, form.Then, http.StatusSeeOther)
+				return
+			}
+		}
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	var hash *protocol.Hash
 	var name string
 	status := http.StatusOK
@@ -324,6 +348,53 @@ search:
 		}
 	}
 	return nil, ""
+}
+
+func sendFormByMail(r *http.Request, to string) error {
+	r.ParseForm()
+	replyTo := r.Form.Get("email")
+	_, err := mail.ParseAddress(replyTo)
+	var from string
+	if err != nil {
+		replyTo = "noreply@forms.xmit.co"
+		from = "noreply@forms.xmit.co"
+	} else {
+		from = strings.Replace(replyTo, "@", ".", 1) + "@forms.xmit.co"
+	}
+	fromName := r.Form.Get("name")
+	if fromName == "" {
+		fromName = r.Host
+	}
+	subject := r.Form.Get("subject")
+	if subject == "" {
+		subject = "Form submission"
+	}
+	subject = fmt.Sprintf("[%s] %s", r.Host, subject)
+	var body strings.Builder
+	printed := false
+	for k, v := range r.Form {
+		if k == "email" || k == "name" || k == "subject" || k == "message" {
+			continue
+		}
+		if !printed {
+			body.WriteString("---\n")
+			printed = true
+		}
+		for len(v) >= 1 {
+			body.WriteString(k)
+			body.WriteString(": ")
+			body.WriteString(strings.ReplaceAll(v[0], "\n", "\r\n"))
+			body.WriteString("\r\n")
+			v = v[1:]
+		}
+	}
+	if printed {
+		body.WriteString("---\n")
+	}
+
+	body.WriteString(r.Form.Get("message"))
+
+	return smtp.SendMail("localhost:25", nil, replyTo, []string{to}, []byte(fmt.Sprintf("From: %s <%s>\r\nReply-To: %s <%s>\r\nTo: %s\r\nSubject: %s\r\n\r\n%s", fromName, from, fromName, replyTo, to, subject, body.String())))
 }
 
 func internalError(w http.ResponseWriter, err error) {

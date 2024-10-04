@@ -42,12 +42,11 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 				Txt: []string{"https://github.com/publicsuffix/list/pull/1899"},
 			})
-		case "xmit.co.":
-			m.Answer = append(m.Answer, &dns.TXT{
-				Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-				Txt: []string{"v=spf1 include:_spf.xmit.dev ~all"},
-			})
 		}
+		m.Answer = append(m.Answer, &dns.TXT{
+			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+			Txt: []string{"v=spf1 include:_spf.xmit.dev ~all"},
+		})
 	} else if r.Question[0].Qtype == dns.TypeSOA {
 		m.Answer = append(m.Answer, &dns.SOA{
 			Hdr:     dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
