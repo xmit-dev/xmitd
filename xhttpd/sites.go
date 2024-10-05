@@ -5,9 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/mail"
-	"net/smtp"
 	"net/url"
 	"regexp"
 	"slices"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
+	gomail "github.com/go-mail/mail"
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/xmit-co/xmit.co/model"
@@ -207,18 +208,24 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost {
+		matched := false
 		for _, form := range cfg.Forms {
 			if form.From == r.URL.Path {
+				matched = true
 				if err := sendFormByMail(r, form.To); err != nil {
 					internalError(w, err)
 					return
 				}
-				http.Redirect(w, r, form.Then, http.StatusSeeOther)
-				return
+				if form.Then != "" {
+					http.Redirect(w, r, form.Then, http.StatusFound)
+					return
+				}
 			}
 		}
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
+		if !matched {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 	}
 
 	var hash *protocol.Hash
@@ -351,7 +358,15 @@ search:
 }
 
 func sendFormByMail(r *http.Request, to string) error {
-	r.ParseForm()
+	if r.Header.Get("Content-Type") == "multipart/form-data" {
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
+			return err
+		}
+	} else {
+		if err := r.ParseForm(); err != nil {
+			return err
+		}
+	}
 	replyTo := r.Form.Get("email")
 	_, err := mail.ParseAddress(replyTo)
 	var from string
@@ -370,31 +385,54 @@ func sendFormByMail(r *http.Request, to string) error {
 		subject = "Form submission"
 	}
 	subject = fmt.Sprintf("[%s] %s", r.Host, subject)
+
 	var body strings.Builder
-	printed := false
+	header := make(map[string]interface{})
 	for k, v := range r.Form {
-		if k == "email" || k == "name" || k == "subject" || k == "message" {
+		if k == "email" || k == "name" || k == "subject" || k == "message" || (r.MultipartForm != nil && r.MultipartForm.File[k] != nil) {
 			continue
 		}
-		if !printed {
-			body.WriteString("---\n")
-			printed = true
-		}
-		for len(v) >= 1 {
-			body.WriteString(k)
-			body.WriteString(": ")
-			body.WriteString(strings.ReplaceAll(v[0], "\n", "\r\n"))
-			body.WriteString("\r\n")
-			v = v[1:]
+		if len(v) == 1 {
+			header[k] = v[0]
+		} else {
+			header[k] = v
 		}
 	}
-	if printed {
+	if len(header) > 0 {
+		body.WriteString("---\n")
+		if err := toml.NewEncoder(&body).Encode(header); err != nil {
+			return err
+		}
 		body.WriteString("---\n")
 	}
-
 	body.WriteString(r.Form.Get("message"))
 
-	return smtp.SendMail("localhost:25", nil, replyTo, []string{to}, []byte(fmt.Sprintf("From: %s <%s>\r\nReply-To: %s <%s>\r\nTo: %s\r\nSubject: %s\r\n\r\n%s", fromName, from, fromName, replyTo, to, subject, body.String())))
+	m := gomail.NewMessage()
+	m.SetHeader("From", fmt.Sprintf("%s <%s>", fromName, from))
+	m.SetHeader("Reply-To", fmt.Sprintf("%s <%s>", fromName, replyTo))
+	m.SetHeader("To", to)
+	m.SetHeader("Subject", subject)
+	m.SetBody("text/plain", body.String())
+
+	if r.MultipartForm != nil {
+		for prefix, headers := range r.MultipartForm.File {
+			for _, header := range headers {
+				file, err := header.Open()
+				if err != nil {
+					return err
+				}
+				content, err := io.ReadAll(file)
+				_ = file.Close()
+				if err != nil {
+					return err
+				}
+				m.AttachReader(prefix+"_"+header.Filename, bytes.NewReader(content))
+			}
+		}
+	}
+
+	dialer := gomail.NewDialer("localhost", 25, "", "")
+	return dialer.DialAndSend(m)
 }
 
 func internalError(w http.ResponseWriter, err error) {
