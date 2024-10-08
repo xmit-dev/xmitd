@@ -3,9 +3,6 @@ ExecStart=/usr/local/bin/xit
 NoNewPrivileges=true
 Restart=always
 RestartSec=1s
-User=xit
-Group=xit
-AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

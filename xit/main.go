@@ -5,31 +5,58 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	_ "embed"
 	"flag"
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/mail"
+	"net/smtp"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
+	"text/template"
+	"time"
 
+	"github.com/gosimple/slug"
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	_ "modernc.org/sqlite"
 )
 
+//go:embed claim-success.txt
+var claimSuccessTemplate string
+
+//go:embed claim-failure.txt
+var claimFailureTemplate string
+
+//go:embed unknown-mailbox.txt
+var unknownMailboxTemplate string
+
 var (
-	httpPort  = flag.Int("http-port", 80, "Port for HTTP to bind to")
-	httpsPort = flag.Int("https-port", 443, "Port for HTTPS to bind to")
-	mailPort  = flag.Int("mail-port", 8080, "Port for xmail to connect to")
-	certFile  = flag.String("cert-file", "/etc/letsencrypt/live/xmit.it/fullchain.pem", "Certificate file")
-	keyFile   = flag.String("key-file", "/etc/letsencrypt/live/xmit.it/privkey.pem", "Key file")
-	dbDir     = flag.String("db-dir", "/srv/xit", "Directory for the databases")
+	httpPort       = flag.Int("http-port", 80, "Port for HTTP to bind to")
+	httpsPort      = flag.Int("https-port", 443, "Port for HTTPS to bind to")
+	mailPort       = flag.Int("mail-port", 8080, "Port for xmail to connect to")
+	smtpAddr       = flag.String("smtp-addr", "xmit.it:25", "Address for SMTP to connect to")
+	certFile       = flag.String("cert-file", "/etc/letsencrypt/live/xmit.it/fullchain.pem", "Certificate file")
+	keyFile        = flag.String("key-file", "/etc/letsencrypt/live/xmit.it/privkey.pem", "Key file")
+	dbDir          = flag.String("db-dir", "/srv/xit", "Directory for the databases")
+	claimSuccess   = template.Must(template.New("claim-success").Parse(strings.ReplaceAll(claimSuccessTemplate, "\n", "\r\n")))
+	claimFailure   = template.Must(template.New("claim-failure").Parse(strings.ReplaceAll(claimFailureTemplate, "\n", "\r\n")))
+	unknownMailbox = template.Must(template.New("unknown-mailbox").Parse(strings.ReplaceAll(unknownMailboxTemplate, "\n", "\r\n")))
 )
+
+type Mail struct {
+	Domain    string
+	Name      string
+	InReplyTo string
+	To        string
+	MessageID string
+}
 
 type httpHandler struct {
 }
@@ -41,14 +68,22 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type httpsHandler struct{}
 
 func (h *httpsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// HSTS
+	header := w.Header()
+	header.Add("Server", "xmit")
+	header.Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
+	header.Add("X-Frame-Options", "SAMEORIGIN")
+	header.Add("X-Content-Type-Options", "nosniff")
+	header.Add("Referrer-Policy", "no-referrer")
+	header.Add("Alt-Svc", "h3=\":443\"; ma=3600")
+	header.Add("Accept-Ranges", "bytes")
+	http.Error(w, "Coming soon!", http.StatusNotImplemented)
 }
 
 type mailHandler struct {
 }
 
 func openDB(domain string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", *dbDir+"/"+domain+".db")
+	db, err := sql.Open("sqlite", "file:"+*dbDir+"/"+domain+".db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -71,10 +106,22 @@ func openDB(domain string) (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS mail (id INTEGER PRIMARY KEY, mid STRING, raw TEXT)"); err != nil {
+		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS mail (id INTEGER PRIMARY KEY, name STRING, time INTEGER, mid STRING, raw TEXT)"); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS mail_name_time ON mail (name, time)"); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS mail_mid ON mail (mid)"); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS member (email STRING PRIMARY KEY, flags INTEGER)"); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS kv (key STRING PRIMARY KEY, value BLOB)"); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS slug (slug STRING PRIMARY KEY, mail_id INTEGER, FOREIGN KEY(mail_id) REFERENCES mail(id))"); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
@@ -98,11 +145,29 @@ func (h *mailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	domain, err := findDomain(msg)
+	name, domain, err := findNameAndDomain(msg)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	from, err := msg.Header.AddressList("From")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(from) == 0 {
+		http.Error(w, "No From header", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	t, err := msg.Header.Date()
+	if err != nil {
+		t = time.Now()
+	}
+
 	db, err := openDB(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -113,64 +178,219 @@ func (h *mailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Fatal(err)
 		}
 	}()
+	var middleID *string
 	mid := msg.Header.Get("Message-ID")
-	if mid == "" {
-		http.Error(w, "No Message-ID", http.StatusBadRequest)
-		return
+	if mid != "" {
+		middleID = &mid
 	}
+	replyID := fmt.Sprintf("<%s@%s>", time.Now().Format(time.RFC3339), domain)
 	tx, err := db.Begin()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	res, err := tx.Query("SELECT 1 FROM mail WHERE mid = ?", mid)
-	if err != nil {
+
+	retain := false
+	insertSlug := false
+	unknownUsage := false
+
+	switch name {
+	case "subscribe":
+		_, err := tx.Exec("INSERT INTO member (email, flags) VALUES (?, 1) ON CONFLICT(email) DO UPDATE SET flags = flags | 1", from[0].Address)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	case "unsubscribe":
+		// If there is a record, set flags to & ~1. If there is none, do nothing.
+		res, err := tx.Query("UPDATE member SET flags = flags & ~1 WHERE email = ? AND flags & 1 = 1 RETURNING flags", from[0].Address)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			if err := res.Close(); err != nil {
+				log.Fatal(err)
+			}
+		}()
+		if res.Next() {
+			var flags int
+			if err := res.Scan(&flags); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if flags == 0 {
+				if _, err := tx.Exec("DELETE FROM member WHERE email = ?", from[0].Address); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}
+		}
+	case "claim":
+		retain = true
+		// If there are no members, start as a member with flag 4. Otherwise, ignore.
+		res, err := tx.Query("SELECT 1 FROM member")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			if err := res.Close(); err != nil {
+				log.Fatal(err)
+			}
+		}()
+		var msg bytes.Buffer
+		if !res.Next() {
+			if _, err := tx.Exec("INSERT INTO member (email, flags) VALUES (?, 4)", from[0].Address); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			err = claimSuccess.Execute(&msg, Mail{domain, name, mid, from[0].Address, replyID})
+		} else {
+			err = claimFailure.Execute(&msg, Mail{domain, name, mid, from[0].Address, replyID})
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := smtp.SendMail(*smtpAddr, nil, name+"@"+domain, []string{from[0].Address}, msg.Bytes()); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	case "post":
+		retain = true
+		insertSlug = true
+	default:
+		retain = true
+		unknownUsage = true
+	}
+
+	if retain {
+		if middleID != nil {
+			res, err := tx.Query("SELECT 1 FROM mail WHERE mid = ?", mid)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			defer func() {
+				if err := res.Close(); err != nil {
+					log.Fatal(err)
+				}
+			}()
+			if res.Next() {
+				if err := tx.Commit(); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				http.Error(w, "Message already exists", http.StatusConflict)
+				return
+			}
+			if err := res.Err(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		raw := string(b)
+		res, err := tx.Query("INSERT INTO mail (name, time, mid, raw) VALUES (?, ?, ?, ?) RETURNING id", name, t.Unix(), middleID, raw)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			if err := res.Close(); err != nil {
+				log.Fatal(err)
+			}
+		}()
+		if !res.Next() {
+			http.Error(w, "Could not insert message", http.StatusInternalServerError)
+			return
+		}
+		var id int
+		if err := res.Scan(&id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if insertSlug {
+			s, err := findSlug(msg, tx)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if _, err := tx.Exec("INSERT INTO slug (slug, mail_id) VALUES (?, ?)", s, id); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if unknownUsage {
+		var msg bytes.Buffer
+		if err := unknownMailbox.Execute(&msg, Mail{domain, name, mid, from[0].Address, replyID}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := smtp.SendMail(*smtpAddr, nil, "support@xmit.it", []string{from[0].Address}, msg.Bytes()); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func findNameAndDomain(msg *mail.Message) (string, string, error) {
+	deliveredTo, err := msg.Header.AddressList("Delivered-To")
+	if err != nil {
+		return "", "", err
+	}
+	if len(deliveredTo) == 0 {
+		return "", "", io.EOF
+	}
+	addr := deliveredTo[0]
+	at := strings.LastIndex(addr.Address, "@")
+	if at == -1 {
+		return "", "", io.EOF
+	}
+	return addr.Address[:at], addr.Address[at+1:], nil
+}
+
+func findSlug(msg *mail.Message, tx *sql.Tx) (string, error) {
+	subject := msg.Header.Get("Subject")
+	if subject == "" {
+		subject = time.Now().Format(time.RFC3339)
+	}
+	start := slug.Make(subject)
+	res, err := tx.Query("SELECT slug FROM slug WHERE slug MATCH ?", start+"*")
+	if err != nil {
+		return "", err
 	}
 	defer func() {
 		if err := res.Close(); err != nil {
 			log.Fatal(err)
 		}
 	}()
-	if res.Next() {
-		if err := tx.Commit(); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+	seen := make(map[string]struct{})
+	for res.Next() {
+		var found string
+		if err := res.Scan(&found); err != nil {
+			return "", err
 		}
-		http.Error(w, "Message already exists", http.StatusConflict)
-		return
+		seen[found] = struct{}{}
 	}
 	if err := res.Err(); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	raw := string(b)
-	if _, err := tx.Exec("INSERT INTO mail (mid, raw) VALUES (?, ?)", mid, raw); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
-}
-
-func findDomain(msg *mail.Message) (string, error) {
-	deliveredTo := msg.Header.Get("Delivered-To")
-	if deliveredTo == "" {
-		return "", io.EOF
-	}
-	addr, err := mail.ParseAddress(deliveredTo)
-	if err != nil {
 		return "", err
 	}
-	at := strings.LastIndex(addr.Address, '@')
-	if at == -1 {
-		return "", io.EOF
+	if _, ok := seen[start]; !ok {
+		return start, nil
 	}
-	return addr.Address[at+1:], nil
+	for i := 1; ; i++ {
+		candidate := start + "-" + strconv.Itoa(i)
+		if _, ok := seen[candidate]; !ok {
+			return candidate, nil
+		}
+	}
 }
 
 func main() {

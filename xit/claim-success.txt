@@ -1,0 +1,17 @@
+From: claim@{{ .Domain }}
+To: {{ .To }}
+Message-ID: {{ .MessageID }}
+In-Reply-To: {{ .InReplyTo }}
+References: {{ .InReplyTo }}
+Subject: Congrats! You own {{ .Domain }}!
+
+You can start posting to post@{{ .Domain }} right away!
+
+Soon there'll be an archive on https://{{ .Domain }}.
+
+Please don't expect this to remain entirely free forever.
+
+Best,
+
+--
+xmit team

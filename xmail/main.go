@@ -22,7 +22,7 @@ func main() {
 			log.Fatalf("Upload failure on close (%v)", err)
 		}
 	}()
-	if res.StatusCode != http.StatusCreated {
+	if res.StatusCode != http.StatusOK {
 		body, err := io.ReadAll(res.Body)
 		if err != nil {
 			log.Fatalf("%v: %v", res.StatusCode, res.Status)
