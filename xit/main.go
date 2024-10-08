@@ -34,20 +34,16 @@ var claimSuccessTemplate string
 //go:embed claim-failure.txt
 var claimFailureTemplate string
 
-//go:embed unknown-mailbox.txt
-var unknownMailboxTemplate string
-
 var (
-	httpPort       = flag.Int("http-port", 80, "Port for HTTP to bind to")
-	httpsPort      = flag.Int("https-port", 443, "Port for HTTPS to bind to")
-	mailPort       = flag.Int("mail-port", 8080, "Port for xmail to connect to")
-	smtpAddr       = flag.String("smtp-addr", "xmit.it:25", "Address for SMTP to connect to")
-	certFile       = flag.String("cert-file", "/etc/letsencrypt/live/xmit.it/fullchain.pem", "Certificate file")
-	keyFile        = flag.String("key-file", "/etc/letsencrypt/live/xmit.it/privkey.pem", "Key file")
-	dbDir          = flag.String("db-dir", "/srv/xit", "Directory for the databases")
-	claimSuccess   = template.Must(template.New("claim-success").Parse(strings.ReplaceAll(claimSuccessTemplate, "\n", "\r\n")))
-	claimFailure   = template.Must(template.New("claim-failure").Parse(strings.ReplaceAll(claimFailureTemplate, "\n", "\r\n")))
-	unknownMailbox = template.Must(template.New("unknown-mailbox").Parse(strings.ReplaceAll(unknownMailboxTemplate, "\n", "\r\n")))
+	httpPort     = flag.Int("http-port", 80, "Port for HTTP to bind to")
+	httpsPort    = flag.Int("https-port", 443, "Port for HTTPS to bind to")
+	mailPort     = flag.Int("mail-port", 8080, "Port for xmail to connect to")
+	smtpAddr     = flag.String("smtp-addr", "xmit.it:25", "Address for SMTP to connect to")
+	certFile     = flag.String("cert-file", "/etc/letsencrypt/live/xmit.it/fullchain.pem", "Certificate file")
+	keyFile      = flag.String("key-file", "/etc/letsencrypt/live/xmit.it/privkey.pem", "Key file")
+	dbDir        = flag.String("db-dir", "/srv/xit", "Directory for the databases")
+	claimSuccess = template.Must(template.New("claim-success").Parse(strings.ReplaceAll(claimSuccessTemplate, "\n", "\r\n")))
+	claimFailure = template.Must(template.New("claim-failure").Parse(strings.ReplaceAll(claimFailureTemplate, "\n", "\r\n")))
 )
 
 type Mail struct {
@@ -192,7 +188,6 @@ func (h *mailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	retain := false
 	insertSlug := false
-	unknownUsage := false
 
 	switch name {
 	case "subscribe":
@@ -262,7 +257,6 @@ func (h *mailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		insertSlug = true
 	default:
 		retain = true
-		unknownUsage = true
 	}
 
 	if retain {
@@ -325,17 +319,6 @@ func (h *mailHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
-	}
-	if unknownUsage {
-		var msg bytes.Buffer
-		if err := unknownMailbox.Execute(&msg, Mail{domain, name, mid, from[0].Address, replyID}); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if err := smtp.SendMail(*smtpAddr, nil, "support@xmit.it", []string{from[0].Address}, msg.Bytes()); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
 	}
 	w.WriteHeader(http.StatusOK)
 }

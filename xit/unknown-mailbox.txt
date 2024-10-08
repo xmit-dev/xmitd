@@ -7,7 +7,7 @@ Subject: Use of a novel address, {{ .Name }}@{{ .Domain }}
 
 Hi! We don't know how to handle E-mails to {{ .Name }}@{{ .Domain }} yet.
 
-Could you please let us know what you expected to happen? We love to meet our users' expectations!
+Could you please let us know what you wanted to happen? We'd love to meet expectations!
 
 Best,
 
