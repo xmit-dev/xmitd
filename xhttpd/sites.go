@@ -149,7 +149,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	cfg := config.XmitTOML{}
 	if len(nodes) > 0 {
-		if cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}); cfgHash != nil {
+		if cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
 			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
 			if err != nil {
 				internalError(w, err)
@@ -209,10 +209,10 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	p := strings.Trim(r.URL.Path, "/")
 	if p != "xmit.toml" {
-		hash, name = findAssetInNodes(nodes, strings.Split(p, "/"))
+		hash, name = findAssetInNodes(nodes, strings.Split(p, "/"), true)
 	}
 	if hash == nil {
-		hash, name = findAssetInNodes(nodes, strings.Split(p+".html", "/"))
+		hash, name = findAssetInNodes(nodes, strings.Split(p+".html", "/"), false)
 	}
 	if hash == nil {
 		for _, redirect := range cfg.Redirects {
@@ -232,10 +232,10 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if hash == nil && cfg.Fallback != "" {
-		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"))
+		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"), true)
 	}
 	if hash == nil && cfg.FourOFour != "" {
-		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"))
+		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"), true)
 		status = http.StatusNotFound
 	}
 	if hash == nil {
@@ -306,7 +306,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
 }
 
-func findAssetInNodes(nodes []*protocol.Node, path []string) (*protocol.Hash, string) {
+func findAssetInNodes(nodes []*protocol.Node, path []string, indexFallback bool) (*protocol.Hash, string) {
 search:
 	for _, candidate := range nodes {
 		var lastPart string
@@ -321,7 +321,7 @@ search:
 				continue search
 			}
 		}
-		if candidate.Hash == nil {
+		if candidate.Hash == nil && indexFallback {
 			if index, ok := candidate.Children["index.html"]; ok {
 				return index.Hash, "index.html"
 			}
