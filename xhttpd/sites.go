@@ -20,6 +20,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmit/config"
 	"github.com/xmit-co/xmit/protocol"
 	"go.opentelemetry.io/otel"
 	"go.uber.org/zap"
@@ -29,32 +30,6 @@ var (
 	siteTracer     = otel.Tracer("site")
 	bundleQueryPat = regexp.MustCompile("^:([0-9a-f]{64}):(.*)")
 )
-
-type Redirect struct {
-	From      string `toml:"from"`
-	To        string `toml:"to"`
-	Permanent bool   `toml:"permanent"`
-}
-
-type Header struct {
-	Name  string  `toml:"name"`
-	Value *string `toml:"value"`
-	On    *string `toml:"on"`
-}
-
-type Form struct {
-	From string `toml:"from"`
-	To   string `toml:"to"`
-	Then string `toml:"then"`
-}
-
-type XmitTOML struct {
-	Fallback  string     `toml:"fallback"`
-	FourOFour string     `toml:"404"`
-	Headers   []Header   `toml:"headers"`
-	Redirects []Redirect `toml:"redirects"`
-	Forms     []Form     `toml:"forms"`
-}
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ctx, span := siteTracer.Start(r.Context(), "site")
@@ -172,7 +147,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	ispan.End()
 
-	cfg := XmitTOML{}
+	cfg := config.XmitTOML{}
 	if len(nodes) > 0 {
 		if cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}); cfgHash != nil {
 			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
