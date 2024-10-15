@@ -410,14 +410,23 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 				Success: true,
 			},
 		}
+		hashes := make(map[string]struct{})
 		for _, h := range req.Hashes {
-			partPath := fmt.Sprintf("%d/p/%s", site.ID, base64.RawURLEncoding.EncodeToString(h[:]))
+			hashes[base64.RawURLEncoding.EncodeToString(h[:])] = struct{}{}
+		}
+		size := 0
+		for h := range hashes {
+			partPath := fmt.Sprintf("%d/p/%s", site.ID, h)
 			part, err := s.store.Get(ctx, partPath, true)
 			if err != nil {
 				sendCLIError(w, err)
 				return
 			}
 			resp.Parts = append(resp.Parts, part)
+			size += len(part)
+			if size > 1<<28 {
+				break
+			}
 		}
 		if err = respondCBORZ(w, resp); err != nil {
 			log.Printf("Failed to respond: %v", err)
