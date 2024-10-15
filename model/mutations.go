@@ -1310,9 +1310,10 @@ func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 	}
 }
 
-func AskForCert(ctx context.Context, e *etcdc.Client, domain string) error {
-	if _, err := e.Put(ctx, "/c/"+domain, ""); err != nil {
-		return fmt.Errorf("etcd write failed: %v", err)
+func AskForCert(ctx context.Context, e *etcdc.Client, domain string) (int64, error) {
+	resp, err := e.Put(ctx, "/c/"+domain, "")
+	if err != nil {
+		return 0, fmt.Errorf("etcd write failed: %v", err)
 	}
-	return nil
+	return resp.Header.Revision, nil
 }

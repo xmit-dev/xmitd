@@ -25,7 +25,6 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmit.co/certs"
-	"github.com/xmit-co/xmit.co/model"
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit.co/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -303,12 +302,8 @@ func main() {
 					return nil, err
 				}
 			}
-			if len(resp.Kvs) == 0 {
-				err := model.AskForCert(info.Context(), e, certName)
-				if err != nil {
-					return nil, err
-				}
-				ch := e.Watch(info.Context(), "/c/"+certName, etcdc.WithRev(resp.Header.Revision))
+			if resp.Kvs[0].Value == nil {
+				ch := e.Watch(info.Context(), "/c/"+certName, etcdc.WithRev(resp.Kvs[0].ModRevision+1))
 				select {
 				case <-ch:
 					resp, err = e.Get(info.Context(), "/c/"+certName, etcdc.WithSerializable())

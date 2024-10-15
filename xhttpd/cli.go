@@ -449,7 +449,7 @@ func (s server) createUpload(ctx context.Context, siteID uint64, u *model.Upload
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	domainName := fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain)
-	if err := model.AskForCert(ctx, s.etcd, domainName); err != nil {
+	if _, err := model.AskForCert(ctx, s.etcd, domainName); err != nil {
 		return fmt.Errorf("ask for cert failed: %v", err)
 	}
 	domain := model.Domain{
