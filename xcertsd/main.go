@@ -5,6 +5,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/lego"
@@ -14,12 +21,6 @@ import (
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 	"go.uber.org/zap"
-	"os"
-	"os/signal"
-	"strings"
-	"sync"
-	"syscall"
-	"time"
 )
 
 type server struct {
@@ -70,6 +71,10 @@ func (s *server) handle(domain string, ch chan struct{}) {
 				}
 			} else {
 				v := kvs.Kvs[0].Value
+				if len(v) == 0 {
+					sleep = 0
+					continue
+				}
 				t := shared.CertPair{}
 				err = cbor.Unmarshal(v, &t)
 				if err != nil {

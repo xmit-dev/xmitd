@@ -5,6 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/klauspost/compress/zstd"
@@ -16,11 +22,6 @@ import (
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"golang.org/x/net/idna"
-	"log"
-	"net/http"
-	"strconv"
-	"strings"
-	"time"
 )
 
 func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model.Site, uint64, error) {
@@ -448,8 +449,8 @@ func (s server) createUpload(ctx context.Context, siteID uint64, u *model.Upload
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
 	domainName := fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain)
-	if err := s.ensureCert(ctx, domainName); err != nil {
-		return err
+	if err := model.AskForCert(ctx, s.etcd, domainName); err != nil {
+		return fmt.Errorf("ask for cert failed: %v", err)
 	}
 	domain := model.Domain{
 		Name:   domainName,

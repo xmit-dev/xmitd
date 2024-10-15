@@ -6,6 +6,8 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"fmt"
+	"time"
+
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit.co/encoding"
 	"github.com/xmit-co/xmit.co/etcd"
@@ -13,7 +15,6 @@ import (
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
-	"time"
 )
 
 type UserMutation struct {
@@ -1307,4 +1308,11 @@ func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 			return nil
 		}
 	}
+}
+
+func AskForCert(ctx context.Context, e *etcdc.Client, domain string) error {
+	if _, err := e.Put(ctx, "/c/"+domain, ""); err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
 }
