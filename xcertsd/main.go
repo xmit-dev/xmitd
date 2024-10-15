@@ -64,7 +64,7 @@ func (s *server) handle(domain string, ch chan struct{}) {
 				shared.Logger.Error("Failed to get current cert", zap.String("domain", domain), zap.Error(err))
 				continue
 			}
-			if len(kvs.Kvs) == 0 || sleep < 0 {
+			if len(kvs.Kvs) == 0 || sleep <= 0 {
 				sleep, err = s.getCert(domain)
 				if err != nil {
 					shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
