@@ -40,12 +40,13 @@ var (
 )
 
 type server struct {
-	store  storage.Storage
-	etcd   *etcdc.Client
-	redis  *redis.Client
-	cache  *memcache.Client
-	solver *doh.DoH
-	lego   *lego.Client
+	store        storage.Storage
+	etcd         *etcdc.Client
+	redis        *redis.Client
+	cache        *memcache.Client
+	solver       *doh.DoH
+	lego         *lego.Client
+	cliSemaphore chan struct{}
 }
 
 func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -198,12 +199,13 @@ func main() {
 	}
 
 	srv := server{
-		store:  store,
-		etcd:   e,
-		redis:  redis.NewClient(&redis.Options{}),
-		cache:  cache,
-		solver: solver,
-		lego:   legoClient,
+		store:        store,
+		etcd:         e,
+		redis:        redis.NewClient(&redis.Options{}),
+		cache:        cache,
+		solver:       solver,
+		lego:         legoClient,
+		cliSemaphore: make(chan struct{}, 64),
 	}
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))

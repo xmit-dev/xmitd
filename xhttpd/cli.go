@@ -187,6 +187,10 @@ func sendCLIError(w http.ResponseWriter, err error) {
 }
 
 func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
+	s.cliSemaphore <- struct{}{}
+	defer func() {
+		<-s.cliSemaphore
+	}()
 	ctx, span := cliTracer.Start(r.Context(), "cli")
 	defer span.End()
 
@@ -337,6 +341,85 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 				Success:  true,
 			},
 		}); err != nil {
+			log.Printf("Failed to respond: %v", err)
+		}
+	case "/api/cli/0/dl/bundle":
+		span.SetName("dl-bundle")
+		var req protocol.BundleDownloadRequest
+		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+			sendCLIError(w, fmt.Errorf("decoding request: %v", err))
+			return
+		}
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		if err != nil {
+			sendCLIError(w, fmt.Errorf("getting site: %v", err))
+			return
+		}
+		var upload *model.Upload
+		if req.ID == "" {
+			upload, err = model.GetLastUpload(ctx, s.etcd, site.ID)
+			if err != nil {
+				sendCLIError(w, fmt.Errorf("getting last upload: %v", err))
+				return
+			}
+		} else {
+			uploadID, err := strconv.ParseUint(req.ID, 10, 64)
+			if err != nil {
+				sendCLIError(w, fmt.Errorf("invalid upload ID: %v", err))
+				return
+			}
+			upload, err = model.GetUpload(ctx, s.etcd, site.ID, uploadID)
+			if err != nil {
+				sendCLIError(w, fmt.Errorf("getting upload: %v", err))
+				return
+			}
+		}
+		if upload == nil {
+			sendCLIError(w, fmt.Errorf("upload not found (ID: %v)", req.ID))
+			return
+		}
+		bh := upload.Bundle
+		bundlePath := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
+		bundle, err := s.store.Get(ctx, bundlePath, true)
+		if err != nil {
+			sendCLIError(w, fmt.Errorf("fetching bundle: %v", err))
+			return
+		}
+		if err = respondCBORZ(w, &protocol.BundleDownloadResponse{
+			Response: protocol.Response{
+				Success: true,
+			},
+			Bundle: bundle,
+		}); err != nil {
+			log.Printf("Failed to respond: %v", err)
+		}
+	case "/api/cli/0/dl/parts":
+		span.SetName("dl-parts")
+		var req protocol.PartsDownloadRequest
+		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+			sendCLIError(w, err)
+			return
+		}
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		if err != nil {
+			sendCLIError(w, err)
+			return
+		}
+		resp := &protocol.PartsDownloadResponse{
+			Response: protocol.Response{
+				Success: true,
+			},
+		}
+		for _, h := range req.Hashes {
+			partPath := fmt.Sprintf("%d/p/%s", site.ID, base64.RawURLEncoding.EncodeToString(h[:]))
+			part, err := s.store.Get(ctx, partPath, true)
+			if err != nil {
+				sendCLIError(w, err)
+				return
+			}
+			resp.Parts = append(resp.Parts, part)
+		}
+		if err = respondCBORZ(w, resp); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
 	default:

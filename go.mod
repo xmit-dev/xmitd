@@ -17,7 +17,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.2.3
 	github.com/quic-go/quic-go v0.43.1
 	github.com/redis/go-redis/v9 v9.5.1
-	github.com/xmit-co/xmit v0.3.0
+	github.com/xmit-co/xmit v0.3.2-0.20241015191812-855d67a38f10
 	github.com/zeebo/blake3 v0.2.4
 	go.etcd.io/etcd/client/v3 v3.5.13
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.46.1
