@@ -304,7 +304,7 @@ func main() {
 					return nil, err
 				}
 			}
-			if resp.Kvs[0].Value == nil {
+			if len(resp.Kvs) == 0 || resp.Kvs[0].Value == nil {
 				ch := e.Watch(info.Context(), "/c/"+certName, etcdc.WithRev(resp.Kvs[0].ModRevision+1))
 				select {
 				case <-ch:

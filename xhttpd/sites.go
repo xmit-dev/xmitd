@@ -237,6 +237,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	if hash == nil && cfg.FourOFour != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"), true)
 		status = http.StatusNotFound
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
 	if hash == nil {
 		http.NotFound(w, r)
