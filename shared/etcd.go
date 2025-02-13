@@ -3,12 +3,11 @@ package shared
 import (
 	"crypto/tls"
 	"crypto/x509"
-	etcdc "go.etcd.io/etcd/client/v3"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"google.golang.org/grpc"
 	"os"
 	"strings"
 	"time"
+
+	etcdc "go.etcd.io/etcd/client/v3"
 )
 
 var (
@@ -49,9 +48,6 @@ func init() {
 			RootCAs:      ca,
 		},
 		DialTimeout: 5 * time.Second,
-		DialOptions: []grpc.DialOption{
-			grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
-		},
-		Logger: Logger,
+		Logger:      Logger,
 	}
 }

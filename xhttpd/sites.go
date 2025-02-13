@@ -22,28 +22,22 @@ import (
 	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/config"
 	"github.com/xmit-co/xmit/protocol"
-	"go.opentelemetry.io/otel"
 	"go.uber.org/zap"
 )
 
 var (
-	siteTracer     = otel.Tracer("site")
 	bundleQueryPat = regexp.MustCompile("^:([0-9a-f]{64}):(.*)")
 )
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
-	ctx, span := siteTracer.Start(r.Context(), "site")
-	defer span.End()
+	ctx := r.Context()
 	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path), zap.String("client", r.RemoteAddr), zap.Any("headers", r.Header))
 
-	ictx, ispan := siteTracer.Start(ctx, "domain")
-	domain, _, err := model.GetDomain(ictx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
+	domain, _, err := model.GetDomain(ctx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
 	if err != nil {
 		internalError(w, err)
-		ispan.End()
 		return
 	}
-	ispan.End()
 
 	if domain == nil {
 		if strings.HasPrefix(r.Host, "www.") {
@@ -54,14 +48,11 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ictx, ispan = siteTracer.Start(ctx, "site")
-	site, _, err := model.GetSite(ictx, s.etcd, domain.SiteID)
+	site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
 	if err != nil {
 		internalError(w, err)
-		ispan.End()
 		return
 	}
-	ispan.End()
 
 	if site == nil {
 		http.NotFound(w, r)
@@ -115,25 +106,21 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ictx, ispan = siteTracer.Start(ctx, "bundles")
 	var bundles []protocol.Hash
 	if domain.Bundle != nil {
 		bundles = []protocol.Hash{*domain.Bundle}
 	} else {
-		bundles, err = model.GetActiveBundles(ictx, s.etcd, domain.SiteID)
+		bundles, err = model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
 		if err != nil {
 			internalError(w, err)
-			ispan.End()
 			return
 		}
 	}
-	ispan.End()
 
-	ictx, ispan = siteTracer.Start(ctx, "nodes")
 	var nodes []*protocol.Node
 	for _, h := range bundles {
 		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(h[:]))
-		b, err := s.store.Get(ictx, p, true)
+		b, err := s.store.Get(ctx, p, true)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -145,7 +132,6 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 		nodes = append(nodes, &node)
 	}
-	ispan.End()
 
 	cfg := config.XmitTOML{}
 	if len(nodes) > 0 {

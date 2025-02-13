@@ -6,6 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/redis/go-redis/v9"
@@ -17,19 +25,6 @@ import (
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
-	"go.opentelemetry.io/otel"
-	"io"
-	"log"
-	"math"
-	"net/http"
-	"nhooyr.io/websocket"
-	"strings"
-	"time"
-)
-
-var (
-	wsTracer  = otel.Tracer("ws")
-	cliTracer = otel.Tracer("cli")
 )
 
 type connection struct {
@@ -115,9 +110,6 @@ func (conn *connection) sendWSError(message string) error {
 }
 
 func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
-	ctx, span := wsTracer.Start(r.Context(), "ws")
-	defer span.End()
-
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{
 			shared.OurDomain,
@@ -129,7 +121,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 		return
 	}
 
-	conn := s.createConnection(ctx, c, sessionHash)
+	conn := s.createConnection(r.Context(), c, sessionHash)
 
 	if sessionHash == (protocol.Hash{}) {
 		if err := conn.send(&WSMessage{
@@ -148,7 +140,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 	}()
 
 	for {
-		t, b, err := c.Read(ctx)
+		t, b, err := c.Read(conn.ctx)
 		if err != nil {
 			if websocket.CloseStatus(err) != -1 {
 				return
@@ -497,10 +489,8 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 }
 
 func (conn *connection) syncState(sendLoaded bool) error {
-	ctx, span := wsTracer.Start(conn.ctx, "syncState")
-	defer span.End()
 	t := &traversal{
-		ctx:   ctx,
+		ctx:   conn.ctx,
 		conn:  conn,
 		seen:  make(map[string]struct{}),
 		built: make(map[string][]byte),
@@ -535,7 +525,7 @@ func (conn *connection) syncState(sendLoaded bool) error {
 		conn.exposed = t.built
 	}
 	if len(dropped) > 0 {
-		if err := conn.ps.Unsubscribe(ctx, dropped...); err != nil {
+		if err := conn.ps.Unsubscribe(conn.ctx, dropped...); err != nil {
 			return err
 		}
 		for _, u := range dropped {
