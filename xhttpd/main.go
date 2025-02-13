@@ -305,7 +305,7 @@ func main() {
 				}
 			}
 			if len(resp.Kvs) == 0 || resp.Kvs[0].Value == nil {
-				ch := e.Watch(info.Context(), "/c/"+certName, etcdc.WithRev(resp.Kvs[0].ModRevision+1))
+				ch := e.Watch(info.Context(), "/c/"+certName, etcdc.WithRev(resp.Header.Revision))
 				select {
 				case <-ch:
 					resp, err = e.Get(info.Context(), "/c/"+certName, etcdc.WithSerializable())
