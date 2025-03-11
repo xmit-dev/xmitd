@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -320,7 +321,9 @@ search:
 }
 
 func sendFormByMail(r *http.Request, to string) error {
-	if r.Header.Get("Content-Type") == "multipart/form-data" {
+	contentTypeHeader := r.Header.Get("Content-Type")
+	contentType, _, _ := mime.ParseMediaType(contentTypeHeader)
+	if contentType == "multipart/form-data" {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			return err
 		}
