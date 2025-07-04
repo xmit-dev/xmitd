@@ -19,10 +19,10 @@ import (
 	gomail "github.com/go-mail/mail"
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
-	"github.com/xmit-co/xmit.co/model"
-	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/config"
 	"github.com/xmit-co/xmit/protocol"
+	"github.com/xmit-co/xmitd/model"
+	"github.com/xmit-co/xmitd/shared"
 	"go.uber.org/zap"
 )
 
@@ -169,6 +169,22 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	for _, redirect := range cfg.Redirects {
+		from, err := regexp.Compile(redirect.From)
+		if err != nil {
+			continue
+		}
+		if from.MatchString(r.URL.Path) {
+			to := from.ReplaceAllString(r.URL.Path, redirect.To)
+			code := http.StatusTemporaryRedirect
+			if redirect.Permanent {
+				code = http.StatusMovedPermanently
+			}
+			http.Redirect(w, r, to, code)
+			return
+		}
+	}
+
 	if r.Method == http.MethodPost {
 		matched := false
 		for _, form := range cfg.Forms {
@@ -200,23 +216,6 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if hash == nil {
 		hash, name = findAssetInNodes(nodes, strings.Split(p+".html", "/"), false)
-	}
-	if hash == nil {
-		for _, redirect := range cfg.Redirects {
-			from, err := regexp.Compile(redirect.From)
-			if err != nil {
-				continue
-			}
-			if from.MatchString(r.URL.Path) {
-				to := from.ReplaceAllString(r.URL.Path, redirect.To)
-				code := http.StatusTemporaryRedirect
-				if redirect.Permanent {
-					code = http.StatusMovedPermanently
-				}
-				http.Redirect(w, r, to, code)
-				return
-			}
-		}
 	}
 	if hash == nil && cfg.Fallback != "" {
 		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"), true)

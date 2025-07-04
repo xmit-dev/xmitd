@@ -2,8 +2,8 @@ package main
 
 import (
 	"github.com/go-acme/lego/v4/certificate"
-	"github.com/xmit-co/xmit.co/certs"
-	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmitd/certs"
+	"github.com/xmit-co/xmitd/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 )

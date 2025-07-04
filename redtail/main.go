@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/redis/go-redis/v9"
-	"github.com/xmit-co/xmit.co/model"
+	"github.com/xmit-co/xmitd/model"
 	"log"
 )
 

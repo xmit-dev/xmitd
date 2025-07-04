@@ -24,9 +24,9 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
-	"github.com/xmit-co/xmit.co/certs"
-	"github.com/xmit-co/xmit.co/shared"
-	"github.com/xmit-co/xmit.co/storage"
+	"github.com/xmit-co/xmitd/certs"
+	"github.com/xmit-co/xmitd/shared"
+	"github.com/xmit-co/xmitd/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 )

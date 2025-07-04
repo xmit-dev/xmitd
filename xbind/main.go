@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
-	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmitd/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 

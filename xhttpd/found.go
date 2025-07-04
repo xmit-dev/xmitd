@@ -6,7 +6,7 @@ import (
 	"errors"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/fxamacker/cbor/v2"
-	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmitd/shared"
 	"github.com/zeebo/blake3"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/nacl/sign"

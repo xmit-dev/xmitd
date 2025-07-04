@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"github.com/redis/go-redis/v9"
-	"github.com/xmit-co/xmit.co/encoding"
-	"github.com/xmit-co/xmit.co/model"
-	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmitd/encoding"
+	"github.com/xmit-co/xmitd/model"
+	"github.com/xmit-co/xmitd/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"log"
 )

@@ -9,7 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bradfitz/gomemcache/memcache"
-	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmitd/shared"
 )
 
 type Storage interface {

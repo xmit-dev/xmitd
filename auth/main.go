@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/fxamacker/webauthn"
-	"github.com/xmit-co/xmit.co/model"
-	"github.com/xmit-co/xmit.co/shared"
+	"github.com/xmit-co/xmitd/model"
+	"github.com/xmit-co/xmitd/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 

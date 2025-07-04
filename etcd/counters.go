@@ -3,7 +3,7 @@ package etcd
 import (
 	"context"
 	"github.com/fxamacker/cbor/v2"
-	"github.com/xmit-co/xmit.co/encoding"
+	"github.com/xmit-co/xmitd/encoding"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 

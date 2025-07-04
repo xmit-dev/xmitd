@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/bradfitz/gomemcache/memcache"
-	"github.com/xmit-co/xmit.co/storage"
+	"github.com/xmit-co/xmitd/storage"
 	"log"
 	"os"
 )

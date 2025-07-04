@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/xmit-co/xmit.co/encoding"
-	"github.com/xmit-co/xmit.co/etcd"
-	"github.com/xmit-co/xmit.co/shared"
 	"github.com/xmit-co/xmit/protocol"
+	"github.com/xmit-co/xmitd/encoding"
+	"github.com/xmit-co/xmitd/etcd"
+	"github.com/xmit-co/xmitd/shared"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
