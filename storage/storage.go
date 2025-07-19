@@ -3,11 +3,13 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/xmit-co/xmitd/shared"
 )
@@ -19,6 +21,8 @@ type Storage interface {
 	Delete(ctx context.Context, key string) error
 	KeysOfPrefix(ctx context.Context, prefix string) ([]string, error)
 }
+
+var ErrMissing = errors.New("no such key")
 
 type S3 struct {
 	client *s3.Client
@@ -89,7 +93,7 @@ func (r Memcache) KeysOfPrefix(ctx context.Context, prefix string) ([]string, er
 	return r.underlying.KeysOfPrefix(ctx, prefix)
 }
 
-func (w *S3) Has(ctx context.Context, key string) bool {
+func (w S3) Has(ctx context.Context, key string) bool {
 	_, err := w.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
@@ -97,12 +101,16 @@ func (w *S3) Has(ctx context.Context, key string) bool {
 	return err == nil
 }
 
-func (w *S3) Get(ctx context.Context, key string, cacheable bool) ([]byte, error) {
+func (w S3) Get(ctx context.Context, key string, cacheable bool) ([]byte, error) {
 	res, err := w.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
 	})
 	if err != nil {
+		var ae smithy.APIError
+		if errors.As(err, &ae) && ae.ErrorCode() == "NoSuchKey" {
+			return nil, ErrMissing
+		}
 		return nil, err
 	}
 	defer func() {
@@ -111,7 +119,7 @@ func (w *S3) Get(ctx context.Context, key string, cacheable bool) ([]byte, error
 	return io.ReadAll(res.Body)
 }
 
-func (w *S3) Put(ctx context.Context, key string, value []byte) error {
+func (w S3) Put(ctx context.Context, key string, value []byte) error {
 	_, err := w.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
@@ -120,7 +128,7 @@ func (w *S3) Put(ctx context.Context, key string, value []byte) error {
 	return err
 }
 
-func (w *S3) Delete(ctx context.Context, key string) error {
+func (w S3) Delete(ctx context.Context, key string) error {
 	_, err := w.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: &w.bucket,
 		Key:    &key,
@@ -128,7 +136,7 @@ func (w *S3) Delete(ctx context.Context, key string) error {
 	return err
 }
 
-func (w *S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
+func (w S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
 	res := []string{}
 	var tok *string
 	for {
@@ -160,11 +168,15 @@ func New(cache *memcache.Client) (Storage, error) {
 		Credentials:  creds,
 		Region:       "us-east-1",
 	}, func(o *s3.Options) {})
+	raw := S3{
+		client: client,
+		bucket: shared.OurDomain,
+	}
+	if cache == nil {
+		return raw, nil
+	}
 	return &Memcache{
-		cache: cache,
-		underlying: &S3{
-			client: client,
-			bucket: shared.OurDomain,
-		},
+		cache:      cache,
+		underlying: &raw,
 	}, nil
 }

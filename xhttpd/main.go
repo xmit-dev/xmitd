@@ -80,10 +80,6 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if hostname == shared.SignalingDomain && r.Header.Get("Upgrade") == "websocket" {
-		s.serveSignaling(w, r)
-		return
-	}
 	if hostname == shared.ZeroPWDomain && r.Method == "POST" {
 		s.serveZeroPW(w, r)
 		return
@@ -94,6 +90,10 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if hostname == shared.FoundDomain {
 		s.serveFound(w, r)
+		return
+	}
+	if hostname == shared.FastDNSDomain {
+		s.serveFastDNS(w, r)
 		return
 	}
 	s.serveSite(w, r)

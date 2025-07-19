@@ -11,7 +11,7 @@ var (
 	ZeroPWDomain       = "0pw.me"
 	FoundDomain        = "found.as"
 	BeFoundDomain      = "be.found.as"
-	SignalingDomain    = "signali.ng"
+	FastDNSDomain      = "libk.org"
 )
 
 func init() {
@@ -30,7 +30,7 @@ func init() {
 	if s, ok := os.LookupEnv("BE_FOUND_DOMAIN"); ok {
 		BeFoundDomain = s
 	}
-	if s, ok := os.LookupEnv("SIGNALING_DOMAIN"); ok {
-		SignalingDomain = s
+	if s, ok := os.LookupEnv("FASTDNS_DOMAIN"); ok {
+		FastDNSDomain = s
 	}
 }
