@@ -1,0 +1,4 @@
+[Service]
+ExecStart=/usr/local/bin/xcron
+NoNewPrivileges=true
+Type=oneshot
