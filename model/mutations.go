@@ -17,6 +17,67 @@ import (
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 
+// Key generation functions for etcd paths
+func UserKey(userID uint64) string {
+	return fmt.Sprintf("/u/%d", userID)
+}
+
+func TeamKey(teamID uint64) string {
+	return fmt.Sprintf("/t/%d", teamID)
+}
+
+func SiteKey(siteID uint64) string {
+	return fmt.Sprintf("/s/%d", siteID)
+}
+
+func APIKeyLookupKey(keyHash protocol.Hash) string {
+	return fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(keyHash[:]))
+}
+
+func SessionKey(sessionHash protocol.Hash) string {
+	return fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:]))
+}
+
+func DomainKey(domain string) string {
+	return fmt.Sprintf("/d/%s", domain)
+}
+
+func EnrollmentKey(enrollmentID string) string {
+	return fmt.Sprintf("/e/%s", enrollmentID)
+}
+
+func InviteKey(inviteID string) string {
+	return fmt.Sprintf("/i/%s", inviteID)
+}
+
+func UploadKey(siteID, uploadID uint64) string {
+	return fmt.Sprintf("/s/%d/u/%d", siteID, uploadID)
+}
+
+func LaunchKey(siteID, launchID uint64) string {
+	return fmt.Sprintf("/s/%d/l/%d", siteID, launchID)
+}
+
+func ChallengeKey(payload string) string {
+	return fmt.Sprintf("/h/%s", payload)
+}
+
+func CertificateKey(domain string) string {
+	return fmt.Sprintf("/c/%s", domain)
+}
+
+func LegosKey(host string) string {
+	return fmt.Sprintf("/R/%s", host)
+}
+
+func CounterKey(path string) string {
+	return fmt.Sprintf("/C/%s", path)
+}
+
+func SiteCounterKey(siteID uint64, counterType string) string {
+	return fmt.Sprintf("/C/s/%d/%s", siteID, counterType)
+}
+
 type UserMutation struct {
 	Name  *string `cbor:"2,keyasint,omitempty"`
 	Phone *string `cbor:"6,keyasint,omitempty"`
@@ -55,7 +116,7 @@ func UpdateUser(ctx context.Context, etcd *etcdc.Client, userID uint64, bytes []
 		if err != nil {
 			return fmt.Errorf("could not marshal user: %w", err)
 		}
-		key := fmt.Sprintf("/u/%d", userID)
+		key := UserKey(userID)
 		r, err := etcd.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", mtime)).
 			Then(etcdc.OpPut(key, string(b))).
@@ -106,8 +167,8 @@ func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 				return fmt.Errorf("cbor marshal failed: %v", err)
 			}
 			txnr, err := e.Txn(ctx).
-				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um)).
-				Then(etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub))).
+				If(etcdc.Compare(etcdc.ModRevision(UserKey(userID)), "=", um)).
+				Then(etcdc.OpPut(UserKey(userID), string(ub))).
 				Commit()
 			if err != nil {
 				return fmt.Errorf("etcd write failed: %v", err)
@@ -148,8 +209,8 @@ func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 				return fmt.Errorf("cbor marshal failed: %v", err)
 			}
 			txnr, err := e.Txn(ctx).
-				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", lookup.Owner)), "=", tm)).
-				Then(etcdc.OpPut(fmt.Sprintf("/t/%d", lookup.Owner), string(tb))).
+				If(etcdc.Compare(etcdc.ModRevision(TeamKey(lookup.Owner)), "=", tm)).
+				Then(etcdc.OpPut(TeamKey(lookup.Owner), string(tb))).
 				Commit()
 			if err != nil {
 				return fmt.Errorf("etcd write failed: %v", err)
@@ -163,7 +224,7 @@ func UpdateAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 }
 
 func UpdateWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, id string, update NameOnlyMutation) error {
-	userKey := fmt.Sprintf("/u/%d", userID)
+	userKey := UserKey(userID)
 	for {
 		u, um, err := GetUser(ctx, e, userID)
 		if err != nil {
@@ -223,7 +284,7 @@ func UpdateTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		teamKey := fmt.Sprintf("/t/%d", teamID)
+		teamKey := TeamKey(teamID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm)).
 			Then(etcdc.OpPut(teamKey, string(tb))).
@@ -259,18 +320,18 @@ func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 		}
 
 		ifs := []etcdc.Cmp{
-			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", tm),
+			etcdc.Compare(etcdc.ModRevision(TeamKey(teamID)), "=", tm),
 		}
 		thens := []etcdc.Op{
-			etcdc.OpDelete(fmt.Sprintf("/t/%d", teamID)),
+			etcdc.OpDelete(TeamKey(teamID)),
 		}
 
 		for tid := range team.Invites {
-			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/i/%s", tid)))
+			thens = append(thens, etcdc.OpDelete(InviteKey(tid)))
 		}
 
 		for aid := range team.APIKeys {
-			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(aid[:]))))
+			thens = append(thens, etcdc.OpDelete(APIKeyLookupKey(aid)))
 		}
 
 		for uid := range team.Users {
@@ -289,7 +350,7 @@ func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 			if err != nil {
 				return fmt.Errorf("cbor marshal failed: %v", err)
 			}
-			k := fmt.Sprintf("/u/%d", uid)
+			k := UserKey(uid)
 			ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(k), "=", um))
 			thens = append(thens, etcdc.OpPut(k, string(ub)))
 		}
@@ -347,14 +408,14 @@ func AcceptInvite(ctx context.Context, e *etcdc.Client, userID uint64, inviteID 
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 
-		teamKey := fmt.Sprintf("/t/%d", invite.TeamID)
-		userKey := fmt.Sprintf("/u/%d", userID)
+		teamKey := TeamKey(invite.TeamID)
+		userKey := UserKey(userID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm),
 				etcdc.Compare(etcdc.ModRevision(userKey), "=", um)).
 			Then(etcdc.OpPut(teamKey, string(tb)),
 				etcdc.OpPut(userKey, string(ub)),
-				etcdc.OpDelete(fmt.Sprintf("/i/%s", inviteID))).
+				etcdc.OpDelete(InviteKey(inviteID))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
@@ -367,8 +428,8 @@ func AcceptInvite(ctx context.Context, e *etcdc.Client, userID uint64, inviteID 
 }
 
 func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, sessionHash protocol.Hash, enrollment Enrollment) error {
-	userKey := fmt.Sprintf("/u/%d", userID)
-	enrollmentKey := fmt.Sprintf("/e/%s", enrollment.ID)
+	userKey := UserKey(userID)
+	enrollmentKey := EnrollmentKey(enrollment.ID)
 	for {
 		existingEnrollment, err := GetAuthenticatedEnrollment(ctx, etcd, enrollment.ID)
 		if err != nil {
@@ -456,11 +517,11 @@ func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 		txnr, err := e.Txn(ctx).
-			If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um),
-				etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", teamID)), "=", 0)).
+			If(etcdc.Compare(etcdc.ModRevision(UserKey(userID)), "=", um),
+				etcdc.Compare(etcdc.ModRevision(TeamKey(teamID)), "=", 0)).
 			Then(
-				etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
-				etcdc.OpPut(fmt.Sprintf("/t/%d", teamID), string(tb)),
+				etcdc.OpPut(UserKey(userID), string(ub)),
+				etcdc.OpPut(TeamKey(teamID), string(tb)),
 			).
 			Commit()
 		if err != nil {
@@ -502,9 +563,9 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 				return fmt.Errorf("cbor marshal failed: %v", err)
 			}
 			txnr, err := e.Txn(ctx).
-				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/u/%d", userID)), "=", um)).
-				Then(etcdc.OpPut(fmt.Sprintf("/u/%d", userID), string(ub)),
-					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyID))).
+				If(etcdc.Compare(etcdc.ModRevision(UserKey(userID)), "=", um)).
+				Then(etcdc.OpPut(UserKey(userID), string(ub)),
+					etcdc.OpDelete(APIKeyLookupKey(keyID))).
 				Commit()
 			if err != nil {
 				return fmt.Errorf("etcd write failed: %v", err)
@@ -537,9 +598,9 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 				return fmt.Errorf("cbor marshal failed: %v", err)
 			}
 			txnr, err := e.Txn(ctx).
-				If(etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", lookup.Owner)), "=", tm)).
-				Then(etcdc.OpPut(fmt.Sprintf("/t/%d", lookup.Owner), string(tb)),
-					etcdc.OpDelete(fmt.Sprintf("/a/%s", keyID))).
+				If(etcdc.Compare(etcdc.ModRevision(TeamKey(lookup.Owner)), "=", tm)).
+				Then(etcdc.OpPut(TeamKey(lookup.Owner), string(tb)),
+					etcdc.OpDelete(APIKeyLookupKey(keyID))).
 				Commit()
 			if err != nil {
 				return fmt.Errorf("etcd write failed: %v", err)
@@ -553,8 +614,8 @@ func DeleteAPIKey(ctx context.Context, e *etcdc.Client, userID uint64, keyID pro
 }
 
 func DeleteWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, keyID string) error {
-	userKey := fmt.Sprintf("/u/%d", userID)
-	enrollmentKey := fmt.Sprintf("/e/%s", keyID)
+	userKey := UserKey(userID)
+	enrollmentKey := EnrollmentKey(keyID)
 	for {
 		u, um, err := GetUser(ctx, e, userID)
 		if err != nil {
@@ -642,8 +703,8 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 
-		userKey := fmt.Sprintf("/u/%d", userID)
-		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:]))
+		userKey := UserKey(userID)
+		sessionKey := SessionKey(sessionHash)
 
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(userKey), "=", um),
@@ -651,7 +712,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 			Then(
 				etcdc.OpPut(userKey, string(ub)),
 				etcdc.OpPut(sessionKey, string(sb)),
-				etcdc.OpPut(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])), string(lb)),
+				etcdc.OpPut(APIKeyLookupKey(hash), string(lb)),
 			).
 			Commit()
 		if err != nil {
@@ -721,8 +782,8 @@ func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 
-		teamKey := fmt.Sprintf("/t/%d", teamID)
-		sessionKey := fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:]))
+		teamKey := TeamKey(teamID)
+		sessionKey := SessionKey(sessionHash)
 
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm),
@@ -730,7 +791,7 @@ func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 			Then(
 				etcdc.OpPut(teamKey, string(tb)),
 				etcdc.OpPut(sessionKey, string(sb)),
-				etcdc.OpPut(fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])), string(lb)),
+				etcdc.OpPut(APIKeyLookupKey(hash), string(lb)),
 			).
 			Commit()
 		if err != nil {
@@ -788,8 +849,8 @@ func RemoveMember(ctx context.Context, e *etcdc.Client, userID uint64, teamID ui
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		teamKey := fmt.Sprintf("/t/%d", teamID)
-		userKey := fmt.Sprintf("/u/%d", removedUserID)
+		teamKey := TeamKey(teamID)
+		userKey := UserKey(removedUserID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm),
 				etcdc.Compare(etcdc.ModRevision(userKey), "=", um)).
@@ -849,10 +910,10 @@ func InsertTeamInvite(ctx context.Context, e *etcdc.Client, userID uint64, teamI
 			return code, fmt.Errorf("cbor marshal failed: %v", err)
 		}
 
-		teamKey := fmt.Sprintf("/t/%d", teamID)
+		teamKey := TeamKey(teamID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(teamKey), "=", tm)).
-			Then(etcdc.OpPut(teamKey, string(tb)), etcdc.OpPut(fmt.Sprintf("/i/%s", code), string(ib))).
+			Then(etcdc.OpPut(teamKey, string(tb)), etcdc.OpPut(InviteKey(code), string(ib))).
 			Commit()
 		if err != nil {
 			return code, fmt.Errorf("etcd write failed: %v", err)
@@ -889,7 +950,7 @@ func UpdateDefaultSettings(ctx context.Context, e *etcdc.Client, userID uint64, 
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		key := fmt.Sprintf("/t/%d", teamID)
+		key := TeamKey(teamID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", tm)).
 			Then(etcdc.OpPut(key, string(tb))).
@@ -927,7 +988,7 @@ func UpdateSiteSettings(ctx context.Context, e *etcdc.Client, userID uint64, sit
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		key := fmt.Sprintf("/s/%d", siteID)
+		key := SiteKey(siteID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
 			Then(etcdc.OpPut(key, string(sb))).
@@ -962,7 +1023,7 @@ func UpdateSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		key := fmt.Sprintf("/s/%d", siteID)
+		key := SiteKey(siteID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
 			Then(etcdc.OpPut(key, string(sb))).
@@ -997,7 +1058,7 @@ func LaunchUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 		return nil
 	}
 
-	launchID, err := etcd.IncAndGet(ctx, e, fmt.Sprintf("/C/s/%d/l", site.ID))
+	launchID, err := etcd.IncAndGet(ctx, e, SiteCounterKey(site.ID, "l"))
 	if err != nil {
 		return fmt.Errorf("could not allocate launch: %v", err)
 	}
@@ -1050,12 +1111,12 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 		ifs := []etcdc.Cmp{
-			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/s/%d", site.ID)), "=", sm),
-			etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/t/%d", team.ID)), "=", tm),
+			etcdc.Compare(etcdc.ModRevision(SiteKey(site.ID)), "=", sm),
+			etcdc.Compare(etcdc.ModRevision(TeamKey(team.ID)), "=", tm),
 		}
 		thens := []etcdc.Op{
-			etcdc.OpDelete(fmt.Sprintf("/s/%d", site.ID)),
-			etcdc.OpPut(fmt.Sprintf("/t/%d", team.ID), string(tb)),
+			etcdc.OpDelete(SiteKey(site.ID)),
+			etcdc.OpPut(TeamKey(team.ID), string(tb)),
 		}
 		for domain := range site.Domains {
 			d, dm, err := GetDomain(ctx, e, domain)
@@ -1065,19 +1126,19 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 			if d == nil {
 				return fmt.Errorf("domain not found")
 			}
-			ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/d/%s", domain)), "=", dm))
+			ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(DomainKey(domain)), "=", dm))
 			thens = append(thens,
-				etcdc.OpDelete(fmt.Sprintf("/d/%s", domain)),
-				etcdc.OpDelete(fmt.Sprintf("/c/%s", domain)))
+				etcdc.OpDelete(DomainKey(domain)),
+				etcdc.OpDelete(CertificateKey(domain)))
 		}
 		for u := range site.Uploads {
 			thens = append(thens,
-				etcdc.OpDelete(fmt.Sprintf("/s/%d/u/%d", siteID, u)),
-				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", u, siteID, shared.OurDomain)),
-				etcdc.OpDelete(fmt.Sprintf("/c/%d.%d.%s", u, siteID, shared.OurDomain)))
+				etcdc.OpDelete(UploadKey(siteID, u)),
+				etcdc.OpDelete(DomainKey(fmt.Sprintf("%d.%d.%s", u, siteID, shared.OurDomain))),
+				etcdc.OpDelete(CertificateKey(fmt.Sprintf("%d.%d.%s", u, siteID, shared.OurDomain))))
 		}
 		for l := range site.Launches {
-			thens = append(thens, etcdc.OpDelete(fmt.Sprintf("/s/%d/l/%d", siteID, l)))
+			thens = append(thens, etcdc.OpDelete(LaunchKey(siteID, l)))
 		}
 		txnr, err := e.Txn(ctx).If(ifs...).Then(thens...).Commit()
 		if err != nil {
@@ -1111,12 +1172,12 @@ func UnmapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uin
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		key := fmt.Sprintf("/s/%d", siteID)
+		key := SiteKey(siteID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
 			Then(etcdc.OpPut(key, string(sb)),
-				etcdc.OpDelete(fmt.Sprintf("/d/%s", domain)),
-				etcdc.OpDelete(fmt.Sprintf("/c/%s", domain))).
+				etcdc.OpDelete(DomainKey(domain)),
+				etcdc.OpDelete(CertificateKey(domain))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
@@ -1173,12 +1234,12 @@ func MapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint6
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		siteKey := fmt.Sprintf("/s/%d", siteID)
+		siteKey := SiteKey(siteID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm),
-				etcdc.Compare(etcdc.ModRevision(fmt.Sprintf("/d/%s", domain)), "=", 0)).
+				etcdc.Compare(etcdc.ModRevision(DomainKey(domain)), "=", 0)).
 			Then(etcdc.OpPut(siteKey, string(sb)),
-				etcdc.OpPut(fmt.Sprintf("/d/%s", domain), string(db))).
+				etcdc.OpPut(DomainKey(domain), string(db))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
@@ -1213,7 +1274,7 @@ func DeleteUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		key := fmt.Sprintf("/s/%d", siteID)
+		key := SiteKey(siteID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
 			Then(etcdc.OpPut(key, string(sb)),
@@ -1290,9 +1351,9 @@ func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		siteKey := fmt.Sprintf("/s/%d", siteID)
-		oldTeamKey := fmt.Sprintf("/t/%d", oldTeam.ID)
-		newTeamKey := fmt.Sprintf("/t/%d", newTeam.ID)
+		siteKey := SiteKey(siteID)
+		oldTeamKey := TeamKey(oldTeam.ID)
+		newTeamKey := TeamKey(newTeam.ID)
 		txnr, err := e.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm),
 				etcdc.Compare(etcdc.ModRevision(oldTeamKey), "=", otm),
@@ -1311,7 +1372,7 @@ func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 }
 
 func AskForCert(ctx context.Context, e *etcdc.Client, domain string) (int64, error) {
-	resp, err := e.Put(ctx, "/c/"+domain, "")
+	resp, err := e.Put(ctx, CertificateKey(domain), "")
 	if err != nil {
 		return 0, fmt.Errorf("etcd write failed: %v", err)
 	}

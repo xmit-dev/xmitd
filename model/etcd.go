@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmit/protocol"
@@ -154,7 +153,7 @@ type Challenge struct {
 }
 
 func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge string) (*Challenge, error) {
-	k := fmt.Sprintf("/h/%s", challenge)
+	k := ChallengeKey(challenge)
 	kvs, err := etcd.Get(ctx, k, etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
@@ -173,7 +172,7 @@ func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge st
 }
 
 func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id string) (*AuthenticatedEnrollment, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/e/%s", id), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, EnrollmentKey(id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -191,7 +190,7 @@ func GetSession(ctx context.Context, etcd *etcdc.Client, hash protocol.Hash) (*S
 	if hash == (protocol.Hash{}) {
 		return nil, 0, nil
 	}
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(hash[:])), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, SessionKey(hash), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -206,7 +205,7 @@ func GetSession(ctx context.Context, etcd *etcdc.Client, hash protocol.Hash) (*S
 }
 
 func GetInvite(ctx context.Context, etcd *etcdc.Client, id string) (*Invite, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/i/%s", id), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, InviteKey(id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -221,7 +220,7 @@ func GetInvite(ctx context.Context, etcd *etcdc.Client, id string) (*Invite, err
 }
 
 func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/u/%d", id), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, UserKey(id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -237,7 +236,7 @@ func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, int64, 
 }
 
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/t/%d", id), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, TeamKey(id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -252,7 +251,7 @@ func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, 
 }
 
 func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d", id), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, SiteKey(id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -267,7 +266,7 @@ func GetSite(ctx context.Context, etcd *etcdc.Client, id uint64) (*Site, int64, 
 }
 
 func GetLegos(ctx context.Context, etcd *etcdc.Client, host string) (*Legos, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/R/%s", host), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, LegosKey(host), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -282,7 +281,7 @@ func GetLegos(ctx context.Context, etcd *etcdc.Client, host string) (*Legos, int
 }
 
 func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, int64, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/d/%s", dom), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, DomainKey(dom), etcdc.WithSerializable())
 	if err != nil {
 		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -298,7 +297,7 @@ func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, in
 
 // GetUpload uses serializable read for performance
 func GetUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, id uint64) (*Upload, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/u/%d", siteID, id), etcdc.WithSerializable())
+	kvs, err := etcd.Get(ctx, UploadKey(siteID, id), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -313,7 +312,7 @@ func GetUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64, id uint64
 }
 
 func GetLastUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Upload, error) {
-	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/u/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
+	res, err := etcd.Get(ctx, SiteKey(siteID)+"/u/", etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -328,7 +327,7 @@ func GetLastUpload(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Upl
 }
 
 func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Launch, error) {
-	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
+	res, err := etcd.Get(ctx, SiteKey(siteID)+"/l/", etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(1))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -347,7 +346,7 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 	now := time.Now()
 	limit := now.Add(LaunchFallthroughTime)
 
-	res, err := etcd.Get(ctx, fmt.Sprintf("/s/%d/l/", siteID), etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(LaunchLookbackCount), etcdc.WithSerializable())
+	res, err := etcd.Get(ctx, SiteKey(siteID)+"/l/", etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByCreateRevision, etcdc.SortDescend), etcdc.WithLimit(LaunchLookbackCount), etcdc.WithSerializable())
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -394,7 +393,7 @@ func LookupAPIKey(ctx context.Context, etcd *etcdc.Client, key string) (*APIKeyL
 }
 
 func LookupAPIKeyByHash(ctx context.Context, etcd *etcdc.Client, hash protocol.Hash) (*APIKeyLookup, error) {
-	kvs, err := etcd.Get(ctx, fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(hash[:])))
+	kvs, err := etcd.Get(ctx, APIKeyLookupKey(hash))
 	if err != nil {
 		return nil, fmt.Errorf("etcd read failed: %v", err)
 	}
@@ -413,7 +412,7 @@ func CreateLegos(ctx context.Context, etcd *etcdc.Client, host string, l *Legos)
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/R/%s", host), string(b))
+	_, err = etcd.Put(ctx, LegosKey(host), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -425,7 +424,7 @@ func CreateAPIKeyLookup(ctx context.Context, etcd *etcdc.Client, keyHash protoco
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/a/%s", base64.RawURLEncoding.EncodeToString(keyHash[:])), string(b))
+	_, err = etcd.Put(ctx, APIKeyLookupKey(keyHash), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -437,7 +436,7 @@ func CreateUser(ctx context.Context, etcd *etcdc.Client, u *User) error {
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/u/%d", u.ID), string(b))
+	_, err = etcd.Put(ctx, UserKey(u.ID), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -449,7 +448,7 @@ func CreateTeam(ctx context.Context, etcd *etcdc.Client, t *Team) error {
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/t/%d", t.ID), string(b))
+	_, err = etcd.Put(ctx, TeamKey(t.ID), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -461,7 +460,7 @@ func CreateSite(ctx context.Context, etcd *etcdc.Client, s *Site) error {
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/s/%d", s.ID), string(b))
+	_, err = etcd.Put(ctx, SiteKey(s.ID), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -473,7 +472,7 @@ func CreateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain) error {
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/d/%s", d.Name), string(b))
+	_, err = etcd.Put(ctx, DomainKey(d.Name), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -501,11 +500,11 @@ func CreateLaunch(ctx context.Context, etcd *etcdc.Client, siteID uint64, l *Lau
 		if err != nil {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
-		siteKey := fmt.Sprintf("/s/%d", siteID)
+		siteKey := SiteKey(siteID)
 		txn, err := etcd.Txn(ctx).
 			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
 			Then(etcdc.OpPut(siteKey, string(sb)),
-				etcdc.OpPut(fmt.Sprintf("/s/%d/l/%d", siteID, l.ID), string(b))).
+				etcdc.OpPut(LaunchKey(siteID, l.ID), string(b))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
@@ -526,7 +525,7 @@ func CreateChallenge(ctx context.Context, etcd *etcdc.Client, payload string, c 
 	if err != nil {
 		return fmt.Errorf("etcd lease failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/h/%s", payload), string(b), etcdc.WithLease(r.ID))
+	_, err = etcd.Put(ctx, ChallengeKey(payload), string(b), etcdc.WithLease(r.ID))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -538,7 +537,7 @@ func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionHash protocol
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	_, err = etcd.Put(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:])), string(b))
+	_, err = etcd.Put(ctx, SessionKey(sessionHash), string(b))
 	if err != nil {
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
@@ -546,7 +545,7 @@ func UpsertSession(ctx context.Context, etcd *etcdc.Client, sessionHash protocol
 }
 
 func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionHash protocol.Hash) error {
-	_, err := etcd.Delete(ctx, fmt.Sprintf("/S/%s", base64.RawURLEncoding.EncodeToString(sessionHash[:])))
+	_, err := etcd.Delete(ctx, SessionKey(sessionHash))
 	if err != nil {
 		return fmt.Errorf("etcd delete failed: %v", err)
 	}
