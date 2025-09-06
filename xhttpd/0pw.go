@@ -2,14 +2,13 @@ package main
 
 import (
 	"encoding/base64"
-	"errors"
 	"fmt"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/fxamacker/cbor/v2"
 	"golang.org/x/crypto/nacl/sign"
 	"math"
 	"net/http"
 	"time"
+	"github.com/xmit-co/xmitd/storage"
 )
 
 type zeroPWMessage struct {
@@ -42,9 +41,8 @@ func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 	case 1:
 		signed, err := s.store.Get(r.Context(), path, false)
 		if err != nil {
-			var e *awshttp.ResponseError
-			if errors.As(err, &e) {
-				http.Error(w, e.Error(), e.HTTPStatusCode())
+			if err == storage.ErrMissing {
+				http.Error(w, "Not found", http.StatusNotFound)
 			} else {
 				internalError(w, err)
 			}
@@ -72,7 +70,7 @@ func (s server) serveZeroPW(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if msg.Payload == nil {
-			if err := s.store.Delete(r.Context(), path); err != nil {
+			if err := s.store.Delete(r.Context(), path); err != nil && err != storage.ErrMissing {
 				internalError(w, err)
 			}
 		} else {

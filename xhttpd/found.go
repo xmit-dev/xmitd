@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmitd/shared"
 	"github.com/zeebo/blake3"
@@ -16,6 +14,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"github.com/xmit-co/xmitd/storage"
 )
 
 type foundRequest struct {
@@ -84,14 +83,8 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		keyPath := path.Join(pathPrefix, "key")
 		pubKey, err := s.store.Get(r.Context(), keyPath, false)
 		if err != nil {
-			var e *awshttp.ResponseError
-			if errors.As(err, &e) {
-				if e.HTTPStatusCode() == http.StatusNotFound {
-					if err := s.store.Put(r.Context(), keyPath, req.PubKey[:]); err != nil {
-						internalError(w, err)
-						return
-					}
-				} else {
+			if err  == storage.ErrMissing {
+				if err := s.store.Put(r.Context(), keyPath, req.PubKey[:]); err != nil {
 					internalError(w, err)
 					return
 				}
@@ -134,8 +127,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		keyPath := path.Join(pathPrefix, "key")
 		pubKey, err := s.store.Get(r.Context(), keyPath, false)
 		if err != nil {
-			var e *awshttp.ResponseError
-			if !errors.As(err, &e) || e.HTTPStatusCode() != http.StatusNotFound {
+			if err != storage.ErrMissing {
 				internalError(w, err)
 				return
 			}
@@ -147,8 +139,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		}
 		priv, err := s.store.Get(r.Context(), path.Join(pathPrefix, "priv"), false)
 		if err != nil {
-			var e *awshttp.ResponseError
-			if !errors.As(err, &e) || e.HTTPStatusCode() != http.StatusNotFound {
+			if err != storage.ErrMissing {
 				internalError(w, err)
 			} else {
 				http.Error(w, "Not found", http.StatusNotFound)
@@ -178,8 +169,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		keyPath := path.Join("F", url.PathEscape(rekey.Path), "key")
 		oldKey, err := s.store.Get(r.Context(), keyPath, false)
 		if err != nil {
-			var e *awshttp.ResponseError
-			if !errors.As(err, &e) || e.HTTPStatusCode() != http.StatusNotFound {
+			if err != storage.ErrMissing {
 				internalError(w, err)
 				return
 			}
@@ -204,8 +194,7 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	stored, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(r.URL.Path[1:]), "pub"), false)
 	if err != nil {
-		var e *awshttp.ResponseError
-		if errors.As(err, &e) && e.HTTPStatusCode() == http.StatusNotFound {
+		if err == storage.ErrMissing {
 			http.Redirect(w, r, "https://"+shared.BeFoundDomain+r.URL.Path, http.StatusFound)
 		} else {
 			internalError(w, err)
