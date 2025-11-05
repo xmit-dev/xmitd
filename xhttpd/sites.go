@@ -107,9 +107,12 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var bundles []protocol.Hash
+	var bundles []model.ActiveBundle
 	if domain.Bundle != nil {
-		bundles = []protocol.Hash{*domain.Bundle}
+		bundles = []model.ActiveBundle{{
+			Bundle:     *domain.Bundle,
+			LaunchedAt: time.Now(),
+		}}
 	} else {
 		bundles, err = model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
 		if err != nil {
@@ -118,25 +121,28 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var nodes []*protocol.Node
-	for _, h := range bundles {
-		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(h[:]))
-		b, err := s.store.Get(ctx, p, true)
+	var nodes []bundleNode
+	for _, bundle := range bundles {
+		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(bundle.Bundle[:]))
+		bundleBytes, err := s.store.Get(ctx, p, true)
 		if err != nil {
 			internalError(w, err)
 			return
 		}
-		var node protocol.Node
-		if err := cbor.Unmarshal(b, &node); err != nil {
+		node := new(protocol.Node)
+		if err := cbor.Unmarshal(bundleBytes, node); err != nil {
 			internalError(w, err)
 			return
 		}
-		nodes = append(nodes, &node)
+		nodes = append(nodes, bundleNode{
+			node:    node,
+			modtime: bundle.LaunchedAt,
+		})
 	}
 
 	cfg := config.XmitTOML{}
 	if len(nodes) > 0 {
-		if cfgHash, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
+		if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
 			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
 			if err != nil {
 				internalError(w, err)
@@ -208,26 +214,31 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	var hash *protocol.Hash
 	var name string
+	var modtime time.Time
 	status := http.StatusOK
 
 	p := strings.Trim(r.URL.Path, "/")
 	if p != "xmit.toml" {
-		hash, name = findAssetInNodes(nodes, strings.Split(p, "/"), true)
+		hash, name, modtime = findAssetInNodes(nodes, strings.Split(p, "/"), true)
 	}
 	if hash == nil {
-		hash, name = findAssetInNodes(nodes, strings.Split(p+".html", "/"), false)
+		hash, name, modtime = findAssetInNodes(nodes, strings.Split(p+".html", "/"), false)
 	}
 	if hash == nil && cfg.Fallback != "" {
-		hash, name = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"), true)
+		hash, name, modtime = findAssetInNodes(nodes, strings.Split(cfg.Fallback, "/"), true)
 	}
 	if hash == nil && cfg.FourOFour != "" {
-		hash, name = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"), true)
+		hash, name, modtime = findAssetInNodes(nodes, strings.Split(cfg.FourOFour, "/"), true)
 		status = http.StatusNotFound
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
 	if hash == nil {
 		http.NotFound(w, r)
 		return
+	}
+
+	if modtime.IsZero() {
+		modtime = time.Now()
 	}
 
 	acceptEncoding := strings.Split(r.Header.Get("Accept-Encoding"), ", ")
@@ -258,7 +269,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 					if status != http.StatusOK {
 						w.WriteHeader(status)
 					}
-					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
+					http.ServeContent(w, r, name, modtime, bytes.NewReader(compressed.Data))
 					return
 				}
 			}
@@ -275,7 +286,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 					if status != http.StatusOK {
 						w.WriteHeader(status)
 					}
-					http.ServeContent(w, r, name, time.Now(), bytes.NewReader(compressed.Data))
+					http.ServeContent(w, r, name, modtime, bytes.NewReader(compressed.Data))
 					return
 				}
 			}
@@ -290,12 +301,18 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	if status != http.StatusOK {
 		w.WriteHeader(status)
 	}
-	http.ServeContent(w, r, name, time.Now(), bytes.NewReader(b))
+	http.ServeContent(w, r, name, modtime, bytes.NewReader(b))
 }
 
-func findAssetInNodes(nodes []*protocol.Node, path []string, indexFallback bool) (*protocol.Hash, string) {
+type bundleNode struct {
+	node    *protocol.Node
+	modtime time.Time
+}
+
+func findAssetInNodes(nodes []bundleNode, path []string, indexFallback bool) (*protocol.Hash, string, time.Time) {
 search:
-	for _, candidate := range nodes {
+	for _, bundle := range nodes {
+		candidate := bundle.node
 		var lastPart string
 		for _, part := range path {
 			if part == "" {
@@ -310,13 +327,13 @@ search:
 		}
 		if candidate.Hash == nil && indexFallback {
 			if index, ok := candidate.Children["index.html"]; ok {
-				return index.Hash, "index.html"
+				return index.Hash, "index.html", bundle.modtime
 			}
 		} else {
-			return candidate.Hash, lastPart
+			return candidate.Hash, lastPart, bundle.modtime
 		}
 	}
-	return nil, ""
+	return nil, "", time.Time{}
 }
 
 func sendFormByMail(r *http.Request, to string) error {

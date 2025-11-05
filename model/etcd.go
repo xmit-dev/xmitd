@@ -84,6 +84,12 @@ type Launch struct {
 	Secret   string    `cbor:"6,keyasint,omitempty"`
 }
 
+// ActiveBundle describes a bundle currently considered active along with the most recent launch time.
+type ActiveBundle struct {
+	Bundle     protocol.Hash
+	LaunchedAt time.Time
+}
+
 // Team is stored at /t/{ID}
 type Team struct {
 	ID              uint64                     `cbor:"1,keyasint,omitempty"`
@@ -342,7 +348,7 @@ func GetLastLaunch(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*Lau
 }
 
 // GetActiveBundles uses serializable reads for performance
-func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([]protocol.Hash, error) {
+func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([]ActiveBundle, error) {
 	now := time.Now()
 	limit := now.Add(LaunchFallthroughTime)
 
@@ -353,6 +359,7 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 
 	var uploads []uint64
 	seenUploads := make(map[uint64]struct{})
+	uploadLaunchAt := make(map[uint64]time.Time)
 	for _, kv := range res.Kvs {
 		var l Launch
 		if err := cbor.Unmarshal(kv.Value, &l); err != nil {
@@ -362,6 +369,7 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 		if _, ok := seenUploads[l.UploadID]; !ok {
 			seenUploads[l.UploadID] = struct{}{}
 			uploads = append(uploads, l.UploadID)
+			uploadLaunchAt[l.UploadID] = l.At
 		}
 
 		if l.At.Before(limit) {
@@ -369,7 +377,7 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 		}
 	}
 
-	var bundles []protocol.Hash
+	var bundles []ActiveBundle
 	seenBundles := make(map[protocol.Hash]struct{})
 	for _, id := range uploads {
 		upload, err := GetUpload(ctx, etcd, siteID, id)
@@ -381,7 +389,14 @@ func GetActiveBundles(ctx context.Context, etcd *etcdc.Client, siteID uint64) ([
 		}
 		if _, ok := seenBundles[upload.Bundle]; !ok {
 			seenBundles[upload.Bundle] = struct{}{}
-			bundles = append(bundles, upload.Bundle)
+			launchAt := uploadLaunchAt[id]
+			if launchAt.IsZero() {
+				launchAt = now
+			}
+			bundles = append(bundles, ActiveBundle{
+				Bundle:     upload.Bundle,
+				LaunchedAt: launchAt,
+			})
 		}
 	}
 	return bundles, nil
