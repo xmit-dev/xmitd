@@ -6,9 +6,9 @@
 
   outputs =
     {
-      self,
       flake-utils,
       nixpkgs,
+      ...
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
