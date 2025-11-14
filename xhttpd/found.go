@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmitd/shared"
+	"github.com/xmit-co/xmitd/storage"
 	"github.com/zeebo/blake3"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/nacl/sign"
@@ -14,7 +15,6 @@ import (
 	"path"
 	"strings"
 	"time"
-	"github.com/xmit-co/xmitd/storage"
 )
 
 type foundRequest struct {
@@ -83,7 +83,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		keyPath := path.Join(pathPrefix, "key")
 		pubKey, err := s.store.Get(r.Context(), keyPath, false)
 		if err != nil {
-			if err  == storage.ErrMissing {
+			if err == storage.ErrMissing {
 				if err := s.store.Put(r.Context(), keyPath, req.PubKey[:]); err != nil {
 					internalError(w, err)
 					return

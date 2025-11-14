@@ -4,11 +4,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmitd/storage"
 	"golang.org/x/crypto/nacl/sign"
 	"math"
 	"net/http"
 	"time"
-	"github.com/xmit-co/xmitd/storage"
 )
 
 type zeroPWMessage struct {

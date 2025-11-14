@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,11 +37,19 @@ func validateFreeForAllDomain(dom string, suggestedTeamID uint64) error {
 	return nil
 }
 
-func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model.Site, uint64, error) {
+func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string) (*model.Site, uint64, error) {
 	for {
 		dom, suggestedTeamID, err := sanitizeAndExtractSuffix(rawDom)
 		if err != nil {
 			return nil, 0, fmt.Errorf("could not sanitize domain %s: %v", rawDom, err)
+		}
+		// Prefer the Team field over @teamID syntax
+		if teamStr != "" {
+			teamID, err := strconv.ParseUint(teamStr, 10, 64)
+			if err != nil {
+				return nil, 0, fmt.Errorf("invalid team ID %s: %v", teamStr, err)
+			}
+			suggestedTeamID = teamID
 		}
 		keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
 		if err != nil {
@@ -48,6 +57,10 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model
 		}
 		if keyLookup == nil {
 			return nil, 0, fmt.Errorf("unknown API key")
+		}
+		// If using a team API key, the suggested team must match the key's team
+		if keyLookup.Type == model.OwnedByTeam && suggestedTeamID != 0 && suggestedTeamID != keyLookup.Owner {
+			return nil, 0, fmt.Errorf("team API key belongs to team %d, cannot create sites for team %d", keyLookup.Owner, suggestedTeamID)
 		}
 		uid := keyLookup.Owner
 		if keyLookup.Type == model.OwnedByTeam {
@@ -224,11 +237,20 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, fmt.Errorf("could not sanitize domain %s: %v", req.Domain, err))
 			return
 		}
+		// Prefer the Team field over @teamID syntax for validation
+		if req.Team != "" {
+			teamID, err := strconv.ParseUint(req.Team, 10, 64)
+			if err != nil {
+				sendCLIError(w, fmt.Errorf("invalid team ID %s: %v", req.Team, err))
+				return
+			}
+			suggestedTeamID = teamID
+		}
 		if err := validateFreeForAllDomain(dom, suggestedTeamID); err != nil {
 			sendCLIError(w, err)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -264,7 +286,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -296,7 +318,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -340,7 +362,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		site, uid, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		site, uid, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -364,7 +386,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, fmt.Errorf("decoding request: %v", err))
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, fmt.Errorf("getting site: %v", err))
 			return
@@ -413,7 +435,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, err)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain)
+		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, err)
 			return
@@ -442,6 +464,78 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err = respondCBORZ(w, resp); err != nil {
+			log.Printf("Failed to respond: %v", err)
+		}
+	case "/api/cli/0/teams":
+		var req protocol.ListTeamsRequest
+		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+			sendCLIError(w, err)
+			return
+		}
+		keyLookup, err := model.LookupAPIKey(ctx, s.etcd, req.Key)
+		if err != nil {
+			sendCLIError(w, fmt.Errorf("could not look up API key: %v", err))
+			return
+		}
+		if keyLookup == nil {
+			sendCLIError(w, fmt.Errorf("unknown API key"))
+			return
+		}
+
+		var teams []protocol.Team
+		if keyLookup.Type == model.OwnedByTeam {
+			// Team API key - return only the team that owns the key
+			team, _, err := model.GetTeam(ctx, s.etcd, keyLookup.Owner)
+			if err != nil {
+				sendCLIError(w, fmt.Errorf("could not look up team %d: %v", keyLookup.Owner, err))
+				return
+			}
+			if team != nil {
+				teams = append(teams, protocol.Team{
+					ID:   fmt.Sprintf("%d", team.ID),
+					Name: team.Name,
+				})
+			}
+		} else {
+			// User API key - return all teams the user belongs to
+			user, _, err := model.GetUser(ctx, s.etcd, keyLookup.Owner)
+			if err != nil {
+				sendCLIError(w, fmt.Errorf("could not look up user %d: %v", keyLookup.Owner, err))
+				return
+			}
+			if user != nil {
+				// Collect team IDs and sort them from highest to lowest
+				var teamIDs []uint64
+				for teamID := range user.Teams {
+					teamIDs = append(teamIDs, teamID)
+				}
+				sort.Slice(teamIDs, func(i, j int) bool {
+					return teamIDs[i] > teamIDs[j]
+				})
+
+				for _, teamID := range teamIDs {
+					team, _, err := model.GetTeam(ctx, s.etcd, teamID)
+					if err != nil {
+						sendCLIError(w, fmt.Errorf("could not look up team %d: %v", teamID, err))
+						return
+					}
+					if team != nil {
+						teams = append(teams, protocol.Team{
+							ID:   fmt.Sprintf("%d", team.ID),
+							Name: team.Name,
+						})
+					}
+				}
+			}
+		}
+
+		if err = respondCBORZ(w, protocol.ListTeamsResponse{
+			Response: protocol.Response{
+				Success: true,
+			},
+			Teams:         teams,
+			ManagementURL: "https://" + shared.OurDomain,
+		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
 	default:
