@@ -25,61 +25,50 @@ import (
 	"golang.org/x/net/idna"
 )
 
-func (s server) validateFreeForAllDomain(ctx context.Context, dom string, suggestedTeamID uint64) error {
+func hasFreeForAllSuffix(dom string) bool {
 	for _, suffix := range shared.FreeForAllSuffixes {
-		if !strings.HasSuffix(dom, suffix) {
-			continue
+		if strings.HasSuffix(dom, suffix) {
+			return true
 		}
-		if suggestedTeamID != 0 {
-			return nil
-		}
-		domain, _, err := model.GetDomain(ctx, s.etcd, dom)
-		if err != nil {
-			return fmt.Errorf("could not look up domain %s: %v", dom, err)
-		}
-		if domain != nil {
-			site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
-			if err != nil {
-				return fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
-			}
-			if site != nil && site.TeamID != 0 {
-				return nil
-			}
-		}
-		return fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
 	}
-	return nil
+	return false
 }
 
 func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string) (*model.Site, uint64, error) {
+	dom, suggestedTeamID, err := sanitizeAndExtractSuffix(rawDom)
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not sanitize domain %s: %v", rawDom, err)
+	}
+	// Prefer the Team field over @teamID syntax
+	if teamStr != "" {
+		teamID, err := strconv.ParseUint(teamStr, 10, 64)
+		if err != nil {
+			return nil, 0, fmt.Errorf("invalid team ID %s: %v", teamStr, err)
+		}
+		suggestedTeamID = teamID
+	}
+
+	keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not look up API key %s: %v", key, err)
+	}
+	if keyLookup == nil {
+		return nil, 0, fmt.Errorf("unknown API key")
+	}
+	// If using a team API key, the suggested team must match the key's team
+	if keyLookup.Type == model.OwnedByTeam && suggestedTeamID != 0 && suggestedTeamID != keyLookup.Owner {
+		return nil, 0, fmt.Errorf("team API key belongs to team %d, cannot create sites for team %d", keyLookup.Owner, suggestedTeamID)
+	}
+
+	uid := keyLookup.Owner
+	if keyLookup.Type == model.OwnedByTeam {
+		uid = 0
+	}
+
+	requireTeamSelection := hasFreeForAllSuffix(dom)
+	resolvedTeamID := suggestedTeamID
+
 	for {
-		dom, suggestedTeamID, err := sanitizeAndExtractSuffix(rawDom)
-		if err != nil {
-			return nil, 0, fmt.Errorf("could not sanitize domain %s: %v", rawDom, err)
-		}
-		// Prefer the Team field over @teamID syntax
-		if teamStr != "" {
-			teamID, err := strconv.ParseUint(teamStr, 10, 64)
-			if err != nil {
-				return nil, 0, fmt.Errorf("invalid team ID %s: %v", teamStr, err)
-			}
-			suggestedTeamID = teamID
-		}
-		keyLookup, err := model.LookupAPIKey(ctx, s.etcd, key)
-		if err != nil {
-			return nil, 0, fmt.Errorf("could not look up API key %s: %v", key, err)
-		}
-		if keyLookup == nil {
-			return nil, 0, fmt.Errorf("unknown API key")
-		}
-		// If using a team API key, the suggested team must match the key's team
-		if keyLookup.Type == model.OwnedByTeam && suggestedTeamID != 0 && suggestedTeamID != keyLookup.Owner {
-			return nil, 0, fmt.Errorf("team API key belongs to team %d, cannot create sites for team %d", keyLookup.Owner, suggestedTeamID)
-		}
-		uid := keyLookup.Owner
-		if keyLookup.Type == model.OwnedByTeam {
-			uid = 0
-		}
 		domain, _, err := model.GetDomain(ctx, s.etcd, dom)
 		if err != nil {
 			return nil, uid, fmt.Errorf("could not look up domain %s: %v", dom, err)
@@ -108,33 +97,35 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 			}
 			return site, uid, nil
 		}
-		var teamID uint64
-		for _, suffix := range shared.FreeForAllSuffixes {
-			if strings.HasSuffix(dom, suffix) {
-				teamID = suggestedTeamID
-				break
-			}
+
+		if requireTeamSelection && resolvedTeamID == 0 {
+			return nil, uid, fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
 		}
-		if teamID == 0 {
-			teamID, err = s.findTeamID(ctx, dom)
+
+		if resolvedTeamID == 0 {
+			resolvedTeamID, err = s.findTeamID(ctx, dom)
 			if err != nil {
 				return nil, uid, err
 			}
 		}
-		if keyLookup.Type == model.OwnedByTeam && teamID != keyLookup.Owner {
-			return nil, uid, fmt.Errorf("API key belongs to team %d, not team %d", keyLookup.Owner, teamID)
-		} else if keyLookup.Type == model.OwnedByUser {
-			team, _, err := model.GetTeam(ctx, s.etcd, teamID)
-			if err != nil {
-				return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
-			}
-			if team == nil {
-				return nil, uid, fmt.Errorf("could not find team %d", teamID)
-			}
+
+		if keyLookup.Type == model.OwnedByTeam && resolvedTeamID != keyLookup.Owner {
+			return nil, uid, fmt.Errorf("API key belongs to team %d, not team %d", keyLookup.Owner, resolvedTeamID)
+		}
+
+		team, teamRev, err := model.GetTeam(ctx, s.etcd, resolvedTeamID)
+		if err != nil {
+			return nil, uid, fmt.Errorf("could not look up team %d: %v", resolvedTeamID, err)
+		}
+		if team == nil {
+			return nil, uid, fmt.Errorf("could not find team %d", resolvedTeamID)
+		}
+		if keyLookup.Type == model.OwnedByUser {
 			if _, ok := team.Users[keyLookup.Owner]; !ok {
-				return nil, uid, fmt.Errorf("API key does not belong to a member of team %d", teamID)
+				return nil, uid, fmt.Errorf("API key does not belong to a member of team %d", resolvedTeamID)
 			}
 		}
+
 		siteID, err := etcd.IncAndGet(ctx, s.etcd, "/C/s")
 		if err != nil {
 			return nil, uid, fmt.Errorf("could not allocate site: %v", err)
@@ -147,16 +138,9 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 		if err != nil {
 			return nil, uid, fmt.Errorf("could not marshal domain: %v", err)
 		}
-		team, teamRev, err := model.GetTeam(ctx, s.etcd, teamID)
-		if err != nil {
-			return nil, uid, fmt.Errorf("could not look up team %d: %v", teamID, err)
-		}
-		if team == nil {
-			return nil, uid, fmt.Errorf("could not find team %d", teamID)
-		}
 		site := &model.Site{
 			ID:       siteID,
-			TeamID:   teamID,
+			TeamID:   resolvedTeamID,
 			Name:     dom,
 			Settings: team.DefaultSettings,
 			Domains: map[string]struct{}{
@@ -176,7 +160,7 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 			return nil, uid, fmt.Errorf("could not marshal team: %v", err)
 		}
 		domainKey := "/d/" + dom
-		teamKey := fmt.Sprintf("/t/%d", teamID)
+		teamKey := fmt.Sprintf("/t/%d", resolvedTeamID)
 		resp, err := s.etcd.Txn(ctx).
 			If(
 				etcdc.Compare(etcdc.ModRevision(teamKey), "=", teamRev),
@@ -235,32 +219,14 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dec.Close()
+	decoder := cbor.NewDecoder(dec)
 
 	ctx := r.Context()
 
 	switch r.URL.Path {
 	case "/api/cli/0/suggest":
 		var req protocol.BundleSuggestRequest
-		err := cbor.NewDecoder(dec).Decode(&req)
-		if err != nil {
-			sendCLIError(w, err)
-			return
-		}
-		dom, suggestedTeamID, err := sanitizeAndExtractSuffix(req.Domain)
-		if err != nil {
-			sendCLIError(w, fmt.Errorf("could not sanitize domain %s: %v", req.Domain, err))
-			return
-		}
-		// Prefer the Team field over @teamID syntax for validation
-		if req.Team != "" {
-			teamID, err := strconv.ParseUint(req.Team, 10, 64)
-			if err != nil {
-				sendCLIError(w, fmt.Errorf("invalid team ID %s: %v", req.Team, err))
-				return
-			}
-			suggestedTeamID = teamID
-		}
-		if err := s.validateFreeForAllDomain(ctx, dom, suggestedTeamID); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -296,7 +262,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/cli/0/bundle":
 		var req protocol.BundleUploadRequest
-		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -328,7 +294,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/cli/0/missing":
 		var req protocol.MissingUploadRequest
-		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -372,7 +338,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/cli/0/finalize":
 		var req protocol.FinalizeUploadRequest
-		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -396,7 +362,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/cli/0/dl/bundle":
 		var req protocol.BundleDownloadRequest
-		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, fmt.Errorf("decoding request: %v", err))
 			return
 		}
@@ -445,7 +411,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/cli/0/dl/parts":
 		var req protocol.PartsDownloadRequest
-		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -482,7 +448,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/cli/0/teams":
 		var req protocol.ListTeamsRequest
-		if err := cbor.NewDecoder(dec).Decode(&req); err != nil {
+		if err := decoder.Decode(&req); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -586,11 +552,11 @@ func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, siteID
 		return nil, err
 	}
 	var missing []protocol.Hash
-	missingTraversal(ctx, &n, &missing, known)
+	missingTraversal(&n, &missing, known)
 	return missing, nil
 }
 
-func missingTraversal(ctx context.Context, p *protocol.Node, missing *[]protocol.Hash, known map[protocol.Hash]struct{}) {
+func missingTraversal(p *protocol.Node, missing *[]protocol.Hash, known map[protocol.Hash]struct{}) {
 	if p.Hash != nil {
 		if _, ok := known[*p.Hash]; !ok {
 			*missing = append(*missing, *p.Hash)
@@ -598,7 +564,7 @@ func missingTraversal(ctx context.Context, p *protocol.Node, missing *[]protocol
 	}
 	if p.Children != nil {
 		for _, c := range p.Children {
-			missingTraversal(ctx, c, missing, known)
+			missingTraversal(c, missing, known)
 		}
 	}
 }
