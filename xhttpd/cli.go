@@ -686,6 +686,12 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		return "", err
 	}
 
+	// Verify bundle exists in storage before proceeding
+	bundlePath := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bundle[:]))
+	if !s.store.Has(ctx, bundlePath) {
+		return "", fmt.Errorf("bundle %s not found in storage at path %s", base64.RawURLEncoding.EncodeToString(bundle[:]), bundlePath)
+	}
+
 	var uploadID uint64
 	uploaded := false
 	lastUpload, err := model.GetLastUpload(ctx, s.etcd, site.ID)
