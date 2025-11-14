@@ -93,8 +93,8 @@ github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
 github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
-github.com/xmit-co/xmit v0.3.5 h1:W+cZOT00gTQ3ZV3NP5y32lfNRx4CKOB2pQBgDVUdP68=
-github.com/xmit-co/xmit v0.3.5/go.mod h1:1bRpa7m61kLcFe2WpyIvEPCslPQmec/ckPNDn3LzOVk=
+github.com/xmit-co/xmit v0.3.6 h1:M7TEjOE5zZ5mCFaDkLOzB/FgnX7XCaFEtD17XwEZZZs=
+github.com/xmit-co/xmit v0.3.6/go.mod h1:0DDN6Rmneh/4ekOx+4i15Sj5muThWYLp7k7ocCmKdJw=
 github.com/yuin/goldmark v1.1.27/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/yuin/goldmark v1.2.1/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/zeebo/assert v1.1.0 h1:hU1L1vLTHsnO8x8c9KAR5GmM5QscxHg5RNU5z5qbUWY=

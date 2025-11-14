@@ -19,7 +19,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/quic-go/quic-go v0.56.0
 	github.com/redis/go-redis/v9 v9.16.0
-	github.com/xmit-co/xmit v0.3.5
+	github.com/xmit-co/xmit v0.3.6
 	github.com/zeebo/blake3 v0.2.4
 	go.etcd.io/etcd/client/v3 v3.6.6
 	go.uber.org/zap v1.27.0
