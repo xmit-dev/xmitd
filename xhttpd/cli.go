@@ -24,6 +24,18 @@ import (
 	"golang.org/x/net/idna"
 )
 
+func validateFreeForAllDomain(dom string, suggestedTeamID uint64) error {
+	for _, suffix := range shared.FreeForAllSuffixes {
+		if strings.HasSuffix(dom, suffix) {
+			if suggestedTeamID == 0 {
+				return fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model.Site, uint64, error) {
 	for {
 		dom, suggestedTeamID, err := sanitizeAndExtractSuffix(rawDom)
@@ -73,9 +85,6 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom string) (*model
 		for _, suffix := range shared.FreeForAllSuffixes {
 			if strings.HasSuffix(dom, suffix) {
 				teamID = suggestedTeamID
-				if teamID == 0 {
-					return nil, uid, fmt.Errorf("domains in %s must be suffixed with @{team} on first upload, eg %s@42 for team #42", suffix, dom)
-				}
 				break
 			}
 		}
@@ -207,6 +216,15 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		var req protocol.BundleSuggestRequest
 		err := cbor.NewDecoder(dec).Decode(&req)
 		if err != nil {
+			sendCLIError(w, err)
+			return
+		}
+		dom, suggestedTeamID, err := sanitizeAndExtractSuffix(req.Domain)
+		if err != nil {
+			sendCLIError(w, fmt.Errorf("could not sanitize domain %s: %v", req.Domain, err))
+			return
+		}
+		if err := validateFreeForAllDomain(dom, suggestedTeamID); err != nil {
 			sendCLIError(w, err)
 			return
 		}
