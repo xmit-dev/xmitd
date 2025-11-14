@@ -25,14 +25,28 @@ import (
 	"golang.org/x/net/idna"
 )
 
-func validateFreeForAllDomain(dom string, suggestedTeamID uint64) error {
+func (s server) validateFreeForAllDomain(ctx context.Context, dom string, suggestedTeamID uint64) error {
 	for _, suffix := range shared.FreeForAllSuffixes {
-		if strings.HasSuffix(dom, suffix) {
-			if suggestedTeamID == 0 {
-				return fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
-			}
-			break
+		if !strings.HasSuffix(dom, suffix) {
+			continue
 		}
+		if suggestedTeamID != 0 {
+			return nil
+		}
+		domain, _, err := model.GetDomain(ctx, s.etcd, dom)
+		if err != nil {
+			return fmt.Errorf("could not look up domain %s: %v", dom, err)
+		}
+		if domain != nil {
+			site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
+			if err != nil {
+				return fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)
+			}
+			if site != nil && site.TeamID != 0 {
+				return nil
+			}
+		}
+		return fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
 	}
 	return nil
 }
@@ -246,7 +260,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			}
 			suggestedTeamID = teamID
 		}
-		if err := validateFreeForAllDomain(dom, suggestedTeamID); err != nil {
+		if err := s.validateFreeForAllDomain(ctx, dom, suggestedTeamID); err != nil {
 			sendCLIError(w, err)
 			return
 		}
@@ -534,7 +548,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 				Success: true,
 			},
 			Teams:         teams,
-			ManagementURL: "https://" + shared.OurDomain,
+			ManagementURL: "https://" + shared.OurDomain + "/admin",
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
