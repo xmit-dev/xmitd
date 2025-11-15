@@ -110,6 +110,13 @@ func (conn *connection) sendWSError(message string) error {
 }
 
 func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
+	// WebSocket connections must use HTTP/1.1, not HTTP/2
+	// The websocket library doesn't support HTTP/2 yet (RFC 8441)
+	if r.ProtoMajor == 2 {
+		http.Error(w, "WebSocket connections require HTTP/1.1", http.StatusHTTPVersionNotSupported)
+		return
+	}
+
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{
 			shared.OurDomain,
