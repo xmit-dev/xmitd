@@ -482,7 +482,7 @@ func InsertEnrollment(ctx context.Context, etcd *etcdc.Client, userID uint64, se
 	return nil
 }
 
-func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
+func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64, name string) error {
 	teamID, err := etcd.IncAndGet(ctx, e, "/C/t")
 	if err != nil {
 		return fmt.Errorf("could not allocate team: %v", err)
@@ -504,7 +504,8 @@ func StartTeam(ctx context.Context, e *etcdc.Client, userID uint64) error {
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 		team := Team{
-			ID: teamID,
+			ID:   teamID,
+			Name: name,
 			Users: map[uint64]struct{}{
 				userID: {},
 			},

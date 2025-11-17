@@ -201,6 +201,11 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionH
 			ID: userID,
 		}); err != nil {
 			internalError(w, err)
+			return
+		}
+		if err := model.StartTeam(r.Context(), s.etcd, userID, "my first team"); err != nil {
+			internalError(w, err)
+			return
 		}
 		sessionKey := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, sessionKey[:]); err != nil {
@@ -552,7 +557,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 		}
 		switch key {
 		case "t":
-			if err := model.StartTeam(conn.ctx, conn.server.etcd, conn.userID); err != nil {
+			if err := model.StartTeam(conn.ctx, conn.server.etcd, conn.userID, ""); err != nil {
 				_ = conn.sendWSError(fmt.Sprintf("Could not create team: %v", err))
 			}
 			continue
