@@ -60,7 +60,7 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/.well-known/web-publication-protocol" {
 			header.Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			response := fmt.Sprintf(`{"protocol":"xmit/0","url":"https://%s"}`, shared.OurDomain)
+			response := fmt.Sprintf(`{"protocols":["xmit/0"],"url":"https://%s","apiKeyManagementUrl":"https://%s/admin"}`, shared.OurDomain, shared.OurDomain)
 			if _, err := w.Write([]byte(response)); err != nil {
 				log.Printf("Could not write web-publication-protocol response: %v", err)
 			}
