@@ -56,13 +56,22 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Add("Alt-Svc", "h3=\":443\"; ma=3600")
 	header.Add("Accept-Ranges", "bytes")
 	hostname := strings.SplitN(r.Host, ":", 2)[0]
-	if hostname == shared.OurDomain || strings.HasSuffix(hostname, "."+shared.OurTeam+"."+shared.OurDomain) {
-		if strings.HasPrefix(r.URL.Path, "/api/cli/") {
-			s.serveCLI(w, r)
+	if hostname == shared.OurDomain {
+		if r.URL.Path == "/.well-known/web-publication-protocol" {
+			header.Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			response := fmt.Sprintf(`{"protocol":"xmit/0","url":"https://%s"}`, shared.OurDomain)
+			if _, err := w.Write([]byte(response)); err != nil {
+				log.Printf("Could not write web-publication-protocol response: %v", err)
+			}
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/web/") {
 			s.serveWebAPI(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			s.serveClientAPI(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/recover/") {

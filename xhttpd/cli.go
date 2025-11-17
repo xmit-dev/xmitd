@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -179,65 +181,93 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 	}
 }
 
-func respondCBORZ(w http.ResponseWriter, v interface{}) error {
-	w.Header().Add("Content-Type", "application/cbor+zstd")
+func respondCBORCompressed(w http.ResponseWriter, contentType string, compressor io.WriteCloser, v interface{}) error {
+	w.Header().Add("Content-Type", contentType)
 	w.Header().Add("Cache-Control", "no-cache")
-	z, err := zstd.NewWriter(w)
-	defer func() {
-		_ = z.Close()
-	}()
+	defer compressor.Close()
+	return cbor.NewEncoder(compressor).Encode(v)
+}
+
+func respondCBOR(w http.ResponseWriter, r *http.Request, v interface{}) error {
+	acceptEncoding := r.Header.Get("Accept-Encoding")
+	if strings.Contains(acceptEncoding, "gzip") {
+		return respondCBORCompressed(w, "application/cbor+gzip", gzip.NewWriter(w), v)
+	}
+	compressor, err := zstd.NewWriter(w)
 	if err != nil {
 		return err
 	}
-	return cbor.NewEncoder(z).Encode(v)
+	return respondCBORCompressed(w, "application/cbor+zstd", compressor, v)
 }
 
-func sendCLIError(w http.ResponseWriter, err error) {
+func sendCLIError(w http.ResponseWriter, r *http.Request, err error) {
 	var msg string
 	if err == nil {
 		msg = "unknown error"
 	} else {
 		msg = err.Error()
 	}
-	if err = respondCBORZ(w, protocol.Response{
+	if err = respondCBOR(w, r, protocol.Response{
 		Errors: []string{fmt.Sprintf("Error encountered: %s", msg)},
 	}); err != nil {
 		log.Printf("Failed to respond: %v", err)
 	}
 }
 
-func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
+type zstdReadCloser struct {
+	*zstd.Decoder
+}
+
+func (z *zstdReadCloser) Close() error {
+	z.Decoder.Close()
+	return nil
+}
+
+func getDecompressor(r *http.Request, body io.Reader) (io.ReadCloser, error) {
+	contentEncoding := r.Header.Get("Content-Encoding")
+	if contentEncoding == "gzip" || strings.Contains(r.Header.Get("Content-Type"), "gzip") {
+		return gzip.NewReader(body)
+	}
+	// Default to zstd for backward compatibility
+	decoder, err := zstd.NewReader(body)
+	if err != nil {
+		return nil, err
+	}
+	return &zstdReadCloser{decoder}, nil
+}
+
+func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 	s.cliSemaphore <- struct{}{}
 	defer func() {
 		<-s.cliSemaphore
 	}()
 
 	capped := http.MaxBytesReader(w, r.Body, 1<<28) // 256MB compressed ought to be enough for anyone
-	dec, err := zstd.NewReader(capped)
+	decompressed, err := getDecompressor(r, capped)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	defer dec.Close()
-	decoder := cbor.NewDecoder(dec)
+	defer decompressed.Close()
+	decoder := cbor.NewDecoder(decompressed)
 
 	ctx := r.Context()
 
 	switch r.URL.Path {
-	case "/api/cli/0/suggest":
+	case "/api/cli/0/suggest", "/api/0/suggest":
 		var req protocol.BundleSuggestRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(req.ID[:]))
 		if !s.store.Has(ctx, p) {
-			if err = respondCBORZ(w, protocol.BundleSuggestResponse{
+			if err = respondCBOR(w, r, protocol.BundleSuggestResponse{
 				Response: protocol.Response{
 					Success: true,
 				},
@@ -248,10 +278,10 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}
 		missing, err := s.findMissingFromPath(ctx, p, site.ID)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
-		if err = respondCBORZ(w, protocol.BundleSuggestResponse{
+		if err = respondCBOR(w, r, protocol.BundleSuggestResponse{
 			Response: protocol.Response{
 				Success: true,
 			},
@@ -260,30 +290,30 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
-	case "/api/cli/0/bundle":
+	case "/api/cli/0/bundle", "/api/0/bundle":
 		var req protocol.BundleUploadRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
 		if err = s.store.Put(ctx, p, b); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		missing, err := s.findMissingFromBundle(ctx, b, site.ID)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
-		if err = respondCBORZ(w, protocol.BundleUploadResponse{
+		if err = respondCBOR(w, r, protocol.BundleUploadResponse{
 			Response: protocol.Response{
 				Success: true,
 			},
@@ -292,15 +322,15 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
-	case "/api/cli/0/missing":
+	case "/api/cli/0/missing", "/api/0/missing":
 		var req protocol.MissingUploadRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		for _, b := range req.Parts {
@@ -308,51 +338,51 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			h64 := base64.RawURLEncoding.EncodeToString(h[:])
 			p := fmt.Sprintf("%d/p/%s", site.ID, h64)
 			if err = s.store.Put(ctx, p, b); err != nil {
-				sendCLIError(w, err)
+				sendCLIError(w, r, err)
 			}
 			gzipp := fmt.Sprintf("%d/z/%s", site.ID, h64)
 			gzips := shared.Gzip(b)
 			gzipb, err := encoding.Mode.Marshal(gzips)
 			if err != nil {
-				sendCLIError(w, err)
+				sendCLIError(w, r, err)
 			}
 			if err = s.store.Put(ctx, gzipp, gzipb); err != nil {
-				sendCLIError(w, err)
+				sendCLIError(w, r, err)
 			}
 			brotlip := fmt.Sprintf("%d/B/%s", site.ID, h64)
 			brotlis := shared.Brotli(b)
 			brotlib, err := encoding.Mode.Marshal(brotlis)
 			if err != nil {
-				sendCLIError(w, err)
+				sendCLIError(w, r, err)
 			}
 			if err = s.store.Put(ctx, brotlip, brotlib); err != nil {
-				sendCLIError(w, err)
+				sendCLIError(w, r, err)
 			}
 		}
-		if err = respondCBORZ(w, protocol.MissingUploadResponse{
+		if err = respondCBOR(w, r, protocol.MissingUploadResponse{
 			Response: protocol.Response{
 				Success: true,
 			},
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
-	case "/api/cli/0/finalize":
+	case "/api/cli/0/finalize", "/api/0/finalize":
 		var req protocol.FinalizeUploadRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		site, uid, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		msg, err := s.finalize(ctx, uid, site, req.ID, req.Domain)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
-		if err = respondCBORZ(w, protocol.FinalizeUploadResponse{
+		if err = respondCBOR(w, r, protocol.FinalizeUploadResponse{
 			Response: protocol.Response{
 				Messages: []string{msg},
 				Success:  true,
@@ -360,48 +390,48 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
-	case "/api/cli/0/dl/bundle":
+	case "/api/cli/0/dl/bundle", "/api/0/dl/bundle":
 		var req protocol.BundleDownloadRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, fmt.Errorf("decoding request: %v", err))
+			sendCLIError(w, r, fmt.Errorf("decoding request: %v", err))
 			return
 		}
 		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
-			sendCLIError(w, fmt.Errorf("getting site: %v", err))
+			sendCLIError(w, r, fmt.Errorf("getting site: %v", err))
 			return
 		}
 		var upload *model.Upload
 		if req.ID == "" {
 			upload, err = model.GetLastUpload(ctx, s.etcd, site.ID)
 			if err != nil {
-				sendCLIError(w, fmt.Errorf("getting last upload: %v", err))
+				sendCLIError(w, r, fmt.Errorf("getting last upload: %v", err))
 				return
 			}
 		} else {
 			uploadID, err := strconv.ParseUint(req.ID, 10, 64)
 			if err != nil {
-				sendCLIError(w, fmt.Errorf("invalid upload ID: %v", err))
+				sendCLIError(w, r, fmt.Errorf("invalid upload ID: %v", err))
 				return
 			}
 			upload, err = model.GetUpload(ctx, s.etcd, site.ID, uploadID)
 			if err != nil {
-				sendCLIError(w, fmt.Errorf("getting upload: %v", err))
+				sendCLIError(w, r, fmt.Errorf("getting upload: %v", err))
 				return
 			}
 		}
 		if upload == nil {
-			sendCLIError(w, fmt.Errorf("upload not found (ID: %v)", req.ID))
+			sendCLIError(w, r, fmt.Errorf("upload not found (ID: %v)", req.ID))
 			return
 		}
 		bh := upload.Bundle
 		bundlePath := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
 		bundle, err := s.store.Get(ctx, bundlePath, true)
 		if err != nil {
-			sendCLIError(w, fmt.Errorf("fetching bundle: %v", err))
+			sendCLIError(w, r, fmt.Errorf("fetching bundle: %v", err))
 			return
 		}
-		if err = respondCBORZ(w, &protocol.BundleDownloadResponse{
+		if err = respondCBOR(w, r, &protocol.BundleDownloadResponse{
 			Response: protocol.Response{
 				Success: true,
 			},
@@ -409,15 +439,15 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
-	case "/api/cli/0/dl/parts":
+	case "/api/cli/0/dl/parts", "/api/0/dl/parts":
 		var req protocol.PartsDownloadRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		resp := &protocol.PartsDownloadResponse{
@@ -434,7 +464,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			partPath := fmt.Sprintf("%d/p/%s", site.ID, h)
 			part, err := s.store.Get(ctx, partPath, true)
 			if err != nil {
-				sendCLIError(w, err)
+				sendCLIError(w, r, err)
 				return
 			}
 			resp.Parts = append(resp.Parts, part)
@@ -443,22 +473,22 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		if err = respondCBORZ(w, resp); err != nil {
+		if err = respondCBOR(w, r, resp); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
-	case "/api/cli/0/teams":
+	case "/api/cli/0/teams", "/api/0/teams":
 		var req protocol.ListTeamsRequest
 		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, err)
+			sendCLIError(w, r, err)
 			return
 		}
 		keyLookup, err := model.LookupAPIKey(ctx, s.etcd, req.Key)
 		if err != nil {
-			sendCLIError(w, fmt.Errorf("could not look up API key: %v", err))
+			sendCLIError(w, r, fmt.Errorf("could not look up API key: %v", err))
 			return
 		}
 		if keyLookup == nil {
-			sendCLIError(w, fmt.Errorf("unknown API key"))
+			sendCLIError(w, r, fmt.Errorf("unknown API key"))
 			return
 		}
 
@@ -467,7 +497,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			// Team API key - return only the team that owns the key
 			team, _, err := model.GetTeam(ctx, s.etcd, keyLookup.Owner)
 			if err != nil {
-				sendCLIError(w, fmt.Errorf("could not look up team %d: %v", keyLookup.Owner, err))
+				sendCLIError(w, r, fmt.Errorf("could not look up team %d: %v", keyLookup.Owner, err))
 				return
 			}
 			if team != nil {
@@ -480,7 +510,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			// User API key - return all teams the user belongs to
 			user, _, err := model.GetUser(ctx, s.etcd, keyLookup.Owner)
 			if err != nil {
-				sendCLIError(w, fmt.Errorf("could not look up user %d: %v", keyLookup.Owner, err))
+				sendCLIError(w, r, fmt.Errorf("could not look up user %d: %v", keyLookup.Owner, err))
 				return
 			}
 			if user != nil {
@@ -496,7 +526,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 				for _, teamID := range teamIDs {
 					team, _, err := model.GetTeam(ctx, s.etcd, teamID)
 					if err != nil {
-						sendCLIError(w, fmt.Errorf("could not look up team %d: %v", teamID, err))
+						sendCLIError(w, r, fmt.Errorf("could not look up team %d: %v", teamID, err))
 						return
 					}
 					if team != nil {
@@ -509,7 +539,7 @@ func (s server) serveCLI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		if err = respondCBORZ(w, protocol.ListTeamsResponse{
+		if err = respondCBOR(w, r, protocol.ListTeamsResponse{
 			Response: protocol.Response{
 				Success: true,
 			},
