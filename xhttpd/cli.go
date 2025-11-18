@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -224,16 +225,48 @@ func (z *zstdReadCloser) Close() error {
 }
 
 func getDecompressor(r *http.Request, body io.Reader) (io.ReadCloser, error) {
-	contentEncoding := r.Header.Get("Content-Encoding")
-	if contentEncoding == "gzip" || strings.Contains(r.Header.Get("Content-Type"), "gzip") {
-		return gzip.NewReader(body)
+	contentType := r.Header.Get("Content-Type")
+
+	// Use buffered reader to allow peeking at magic bytes
+	br := bufio.NewReader(body)
+
+	// Check headers first for explicit encoding
+	if strings.Contains(contentType, "gzip") {
+		return gzip.NewReader(br)
 	}
-	// Default to zstd for backward compatibility
-	decoder, err := zstd.NewReader(body)
-	if err != nil {
-		return nil, err
+
+	// Peek at first 4 bytes to detect compression format
+	magic, err := br.Peek(4)
+	if err != nil && err != io.EOF {
+		return nil, fmt.Errorf("failed to peek at data: %w", err)
 	}
-	return &zstdReadCloser{decoder}, nil
+
+	// Check for gzip magic bytes (1f 8b)
+	if len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		return gzip.NewReader(br)
+	}
+
+	// Check for zstd magic bytes (28 b5 2f fd)
+	if len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
+		decoder, err := zstd.NewReader(br)
+		if err != nil {
+			return nil, fmt.Errorf("zstd decompression failed: %w", err)
+		}
+		return &zstdReadCloser{decoder}, nil
+	}
+
+	// For backward compatibility, if Content-Type suggests zstd but magic bytes don't match,
+	// try zstd anyway (in case of older format or variation)
+	if strings.Contains(contentType, "zstd") {
+		decoder, err := zstd.NewReader(br)
+		if err != nil {
+			return nil, fmt.Errorf("zstd decompression failed: %w", err)
+		}
+		return &zstdReadCloser{decoder}, nil
+	}
+
+	// No compression detected, return as-is
+	return io.NopCloser(br), nil
 }
 
 func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
