@@ -191,9 +191,18 @@ func respondCBORCompressed(w http.ResponseWriter, contentType string, compressor
 
 func respondCBOR(w http.ResponseWriter, r *http.Request, v interface{}) error {
 	acceptEncoding := r.Header.Get("Accept-Encoding")
+	// Prefer zstd (default for xmit CLI), only use gzip if explicitly requested and zstd not available
+	if strings.Contains(acceptEncoding, "zstd") || acceptEncoding == "" {
+		compressor, err := zstd.NewWriter(w)
+		if err != nil {
+			return err
+		}
+		return respondCBORCompressed(w, "application/cbor+zstd", compressor, v)
+	}
 	if strings.Contains(acceptEncoding, "gzip") {
 		return respondCBORCompressed(w, "application/cbor+gzip", gzip.NewWriter(w), v)
 	}
+	// Fallback to zstd for all other cases
 	compressor, err := zstd.NewWriter(w)
 	if err != nil {
 		return err
