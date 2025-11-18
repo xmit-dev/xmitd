@@ -102,7 +102,32 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 		}
 
 		if requireTeamSelection && resolvedTeamID == 0 {
-			return nil, uid, fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
+			// Try to auto-select if there's only one team available
+			var availableTeams []uint64
+			if keyLookup.Type == model.OwnedByTeam {
+				// Team API key - only one team available
+				availableTeams = []uint64{keyLookup.Owner}
+			} else {
+				// User API key - check all teams the user belongs to
+				user, _, err := model.GetUser(ctx, s.etcd, keyLookup.Owner)
+				if err != nil {
+					return nil, uid, fmt.Errorf("could not look up user %d: %v", keyLookup.Owner, err)
+				}
+				if user != nil {
+					for teamID := range user.Teams {
+						availableTeams = append(availableTeams, teamID)
+					}
+				}
+			}
+
+			if len(availableTeams) == 1 {
+				// Automatically use the only available team
+				resolvedTeamID = availableTeams[0]
+			} else if len(availableTeams) == 0 {
+				return nil, uid, fmt.Errorf("this account does not belong to any teams")
+			} else {
+				return nil, uid, fmt.Errorf("domain %s requires a team ID suffix. Please specify your team using the format: %s@TEAM_ID (e.g., %s@42 for team 42)", dom, dom, dom)
+			}
 		}
 
 		if resolvedTeamID == 0 {
@@ -190,19 +215,12 @@ func respondCBORCompressed(w http.ResponseWriter, contentType string, compressor
 }
 
 func respondCBOR(w http.ResponseWriter, r *http.Request, v interface{}) error {
-	acceptEncoding := r.Header.Get("Accept-Encoding")
-	// Prefer zstd (default for xmit CLI), only use gzip if explicitly requested and zstd not available
-	if strings.Contains(acceptEncoding, "zstd") || acceptEncoding == "" {
-		compressor, err := zstd.NewWriter(w)
-		if err != nil {
-			return err
-		}
-		return respondCBORCompressed(w, "application/cbor+zstd", compressor, v)
-	}
-	if strings.Contains(acceptEncoding, "gzip") {
+	accept := r.Header.Get("Accept")
+	// Only send gzip if client explicitly accepts "application/cbor+gzip"
+	if strings.Contains(accept, "application/cbor+gzip") {
 		return respondCBORCompressed(w, "application/cbor+gzip", gzip.NewWriter(w), v)
 	}
-	// Fallback to zstd for all other cases
+	// Default to zstd for all other cases
 	compressor, err := zstd.NewWriter(w)
 	if err != nil {
 		return err
