@@ -136,15 +136,14 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 		}); err != nil {
 			log.Printf("Error sending loaded message for empty session: %v", err)
 		}
-		return
+	} else {
+		go func() {
+			if err := s.keepSessionSynced(conn); err != nil {
+				log.Printf("Error syncing session: %v", err)
+				_ = c.Close(websocket.StatusInternalError, "sync error")
+			}
+		}()
 	}
-
-	go func() {
-		if err := s.keepSessionSynced(conn); err != nil {
-			log.Printf("Error syncing session: %v", err)
-			_ = c.Close(websocket.StatusInternalError, "sync error")
-		}
-	}()
 
 	for {
 		t, b, err := c.Read(conn.ctx)
@@ -370,7 +369,21 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 	if read == nil {
 		return nil, nil, nil
 	}
-	if strings.HasPrefix(key, "/S/") {
+	if strings.HasPrefix(key, "/r/") {
+		var r model.KeyRequest
+		if err := cbor.Unmarshal(*read, &r); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := encoding.Mode.Marshal([]interface{}{"r", r.ID})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of key request key failed: %v", err)
+		}
+		b, err := encoding.Mode.Marshal(r)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of key request value failed: %v", err)
+		}
+		return []Update{{Key: k, Value: &b}}, nil, nil
+	} else if strings.HasPrefix(key, "/S/") {
 		var s model.Session
 		if err := cbor.Unmarshal(*read, &s); err != nil {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
@@ -567,7 +580,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			}
 			continue
 		case "k":
-			if err := model.InsertUserAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID); err != nil {
+			if err := model.InsertUserAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, ""); err != nil {
 				_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
 			}
 			continue
@@ -597,6 +610,126 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
 							_ = conn.sendWSError(fmt.Sprintf("Could not update API key: %v", err))
 						}
+					}
+				}
+				continue
+			case "r":
+				// Key request: ["r", requestID]
+				if len(parts) < 2 {
+					_ = conn.sendWSError("Key request ID missing")
+					continue
+				}
+				requestID, ok := parts[1].(string)
+				if !ok {
+					_ = conn.sendWSError("Invalid key request ID")
+					continue
+				}
+
+				// If value is nil, this is a subscription request, not an approval
+				if u.Value == nil {
+					// Subscribe to the key request for reading
+					key := model.KeyRequestKey(requestID)
+					t := &traversal{
+						ctx:   conn.ctx,
+						conn:  conn,
+						seen:  make(map[string]struct{}),
+						built: make(map[string][]byte),
+					}
+					if err := t.Of(key); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not subscribe to key request: %v", err))
+						continue
+					}
+					// Build updates by comparing new built state with exposed state
+					var toSend []Update
+					for k, v := range t.built {
+						if !bytes.Equal(conn.exposed[k], v) {
+							toSend = append(toSend, Update{Key: []byte(k), Value: &v})
+						}
+					}
+					if len(toSend) > 0 {
+						if err := conn.send(&WSMessage{Updates: toSend}); err != nil {
+							log.Printf("Error sending updates: %v", err)
+						}
+						// Update exposed state with new data
+						for k, v := range t.built {
+							conn.exposed[k] = v
+						}
+					}
+					continue
+				}
+				var approvalData struct {
+					TeamID *uint64 `cbor:"1,keyasint,omitempty"`
+				}
+				if err := cbor.Unmarshal(*u.Value, &approvalData); err != nil {
+					_ = conn.sendWSError("Could not parse key request approval")
+					continue
+				}
+
+				// Approve the key request
+				var apiKey string
+				if approvalData.TeamID != nil {
+					// Approve for team
+					if err := model.ApproveKeyRequestForTeam(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, *approvalData.TeamID, requestID); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not approve key request for team: %v", err))
+						continue
+					}
+					// Get the created API key from session
+					session, _, err := model.GetSession(conn.ctx, conn.server.etcd, conn.sessionHash)
+					if err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not get session: %v", err))
+						continue
+					}
+					// Find the most recently created key
+					for _, key := range session.CreatedAPIKeys {
+						apiKey = key
+						break
+					}
+				} else {
+					// Approve for user
+					if err := model.ApproveKeyRequestForUser(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, requestID); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not approve key request for user: %v", err))
+						continue
+					}
+					// Get the created API key from session
+					session, _, err := model.GetSession(conn.ctx, conn.server.etcd, conn.sessionHash)
+					if err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not get session: %v", err))
+						continue
+					}
+					// Find the most recently created key
+					for _, key := range session.CreatedAPIKeys {
+						apiKey = key
+						break
+					}
+				}
+
+				// Update the key request with the actual API key
+				for {
+					kr, modRev, err := model.GetKeyRequest(conn.ctx, conn.server.etcd, requestID)
+					if err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not get key request: %v", err))
+						break
+					}
+					if kr == nil {
+						_ = conn.sendWSError("Key request not found")
+						break
+					}
+					kr.Key = apiKey
+					krBytes, err := encoding.Mode.Marshal(kr)
+					if err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not marshal key request: %v", err))
+						break
+					}
+					txn, err := conn.server.etcd.Txn(conn.ctx).
+						If(etcdc.Compare(etcdc.ModRevision(model.KeyRequestKey(requestID)), "=", modRev)).
+						Then(etcdc.OpPut(model.KeyRequestKey(requestID), string(krBytes))).
+						Commit()
+					if err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not update key request: %v", err))
+						break
+					}
+					if txn.Succeeded {
+						break
 					}
 				}
 				continue
@@ -647,7 +780,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					} else {
 						switch parts[2] {
 						case "k":
-							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, teamID); err != nil {
+							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, teamID, ""); err != nil {
 								_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
 							}
 							continue

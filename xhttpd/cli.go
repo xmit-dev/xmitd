@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -608,8 +609,135 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
+	case "/api/cli/0/request-key", "/api/0/request-key":
+		var req protocol.RequestKeyRequest
+		if err := decoder.Decode(&req); err != nil {
+			sendCLIError(w, r, err)
+			return
+		}
+
+		// Generate a unique request ID
+		var rnd [16]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			sendCLIError(w, r, fmt.Errorf("failed to generate request ID: %v", err))
+			return
+		}
+		requestID := base64.RawURLEncoding.EncodeToString(rnd[:])
+
+		// Generate secret for the requester
+		var secretBytes [32]byte
+		if _, err := rand.Read(secretBytes[:]); err != nil {
+			sendCLIError(w, r, fmt.Errorf("failed to generate secret: %v", err))
+			return
+		}
+		secret := base64.RawURLEncoding.EncodeToString(secretBytes[:])
+		secretHash := protocol.Hash(blake3.Sum256([]byte(secret)))
+
+		// Create key request
+		keyRequest := &model.KeyRequest{
+			ID:         requestID,
+			CreatedAt:  time.Now(),
+			Name:       req.Name,
+			SecretHash: secretHash,
+		}
+		if err := model.CreateKeyRequest(ctx, s.etcd, keyRequest); err != nil {
+			sendCLIError(w, r, fmt.Errorf("failed to create key request: %v", err))
+			return
+		}
+
+		browserURL := fmt.Sprintf("https://%s/provide-key/%s", shared.OurDomain, requestID)
+		pollURL := fmt.Sprintf("/api/await-key/%s", requestID)
+
+		if err = respondCBOR(w, r, protocol.RequestKeyResponse{
+			Response: protocol.Response{
+				Success: true,
+			},
+			BrowserURL: browserURL,
+			PollURL:    pollURL,
+			Secret:     secret,
+			RequestID:  requestID,
+		}); err != nil {
+			log.Printf("Failed to respond: %v", err)
+		}
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func (s server) serveAwaitKey(w http.ResponseWriter, r *http.Request, requestID string) {
+	ctx := r.Context()
+
+	// Get secret from query parameter
+	secret := r.URL.Query().Get("secret")
+	if secret == "" {
+		http.Error(w, "Secret required", http.StatusUnauthorized)
+		return
+	}
+
+	// Check if request exists
+	keyRequest, modRevision, err := model.GetKeyRequest(ctx, s.etcd, requestID)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to get key request: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if keyRequest == nil {
+		http.Error(w, "Key request not found", http.StatusNotFound)
+		return
+	}
+
+	// Verify secret
+	providedSecretHash := protocol.Hash(blake3.Sum256([]byte(secret)))
+	if providedSecretHash != keyRequest.SecretHash {
+		http.Error(w, "Invalid secret", http.StatusUnauthorized)
+		return
+	}
+
+	// If the key is already set, return it immediately
+	if keyRequest.Key != "" {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte(keyRequest.Key)); err != nil {
+			log.Printf("Failed to write key: %v", err)
+		}
+		return
+	}
+
+	// Watch for changes to the key request
+	watchKey := model.KeyRequestKey(requestID)
+	watcher := s.etcd.Watch(ctx, watchKey, etcdc.WithRev(modRevision))
+
+	for {
+		select {
+		case <-ctx.Done():
+			http.Error(w, "Request timeout", http.StatusRequestTimeout)
+			return
+		case watchResp, ok := <-watcher:
+			if !ok {
+				http.Error(w, "Watch channel closed", http.StatusInternalServerError)
+				return
+			}
+			if watchResp.Err() != nil {
+				http.Error(w, fmt.Sprintf("Watch error: %v", watchResp.Err()), http.StatusInternalServerError)
+				return
+			}
+			for _, event := range watchResp.Events {
+				if event.Type == etcdc.EventTypePut {
+					var kr model.KeyRequest
+					if err := cbor.Unmarshal(event.Kv.Value, &kr); err != nil {
+						http.Error(w, fmt.Sprintf("Failed to unmarshal key request: %v", err), http.StatusInternalServerError)
+						return
+					}
+					if kr.Key != "" {
+						w.Header().Set("Content-Type", "text/plain")
+						w.WriteHeader(http.StatusOK)
+						if _, err := w.Write([]byte(kr.Key)); err != nil {
+							log.Printf("Failed to write key: %v", err)
+						}
+						return
+					}
+				}
+			}
+		}
 	}
 }
 

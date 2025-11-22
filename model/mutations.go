@@ -78,6 +78,10 @@ func SiteCounterKey(siteID uint64, counterType string) string {
 	return fmt.Sprintf("/C/s/%d/%s", siteID, counterType)
 }
 
+func KeyRequestKey(id string) string {
+	return fmt.Sprintf("/r/%s", id)
+}
+
 type UserMutation struct {
 	Name  *string `cbor:"2,keyasint,omitempty"`
 	Phone *string `cbor:"6,keyasint,omitempty"`
@@ -653,7 +657,7 @@ func DeleteWebPasskey(ctx context.Context, e *etcdc.Client, userID uint64, keyID
 	return nil
 }
 
-func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64) error {
+func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64, name string) error {
 	rnd := make([]byte, 16)
 	if _, err := rand.Read(rnd); err != nil {
 		return fmt.Errorf("key generation failed: %v", err)
@@ -680,6 +684,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 			user.APIKeys = make(map[protocol.Hash]CredInfo)
 		}
 		user.APIKeys[hash] = CredInfo{
+			Name:                name,
 			CreatedAt:           time.Now(),
 			CreatedBy:           userID,
 			CreatingSessionHash: sessionHash,
@@ -726,7 +731,7 @@ func InsertUserAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 	return nil
 }
 
-func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64, teamID uint64) error {
+func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64, teamID uint64, name string) error {
 	rnd := make([]byte, 16)
 	if _, err := rand.Read(rnd); err != nil {
 		return fmt.Errorf("key generation failed: %v", err)
@@ -759,6 +764,7 @@ func InsertTeamAPIKey(ctx context.Context, e *etcdc.Client, sessionHash protocol
 			team.APIKeys = make(map[protocol.Hash]CredInfo)
 		}
 		team.APIKeys[hash] = CredInfo{
+			Name:                name,
 			CreatedAt:           time.Now(),
 			CreatedBy:           userID,
 			CreatingSessionHash: sessionHash,
@@ -1378,4 +1384,26 @@ func AskForCert(ctx context.Context, e *etcdc.Client, domain string) (int64, err
 		return 0, fmt.Errorf("etcd write failed: %v", err)
 	}
 	return resp.Header.Revision, nil
+}
+
+func ApproveKeyRequestForUser(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64, requestID string) error {
+	kr, _, err := GetKeyRequest(ctx, e, requestID)
+	if err != nil {
+		return fmt.Errorf("get key request failed: %v", err)
+	}
+	if kr == nil {
+		return fmt.Errorf("key request not found")
+	}
+	return InsertUserAPIKey(ctx, e, sessionHash, userID, kr.Name)
+}
+
+func ApproveKeyRequestForTeam(ctx context.Context, e *etcdc.Client, sessionHash protocol.Hash, userID uint64, teamID uint64, requestID string) error {
+	kr, _, err := GetKeyRequest(ctx, e, requestID)
+	if err != nil {
+		return fmt.Errorf("get key request failed: %v", err)
+	}
+	if kr == nil {
+		return fmt.Errorf("key request not found")
+	}
+	return InsertTeamAPIKey(ctx, e, sessionHash, userID, teamID, kr.Name)
 }

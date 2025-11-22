@@ -158,6 +158,15 @@ type Challenge struct {
 	Payload string `cbor:"1,keyasint,omitempty"`
 }
 
+// KeyRequest is stored at /r/{UUID}
+type KeyRequest struct {
+	ID         string        `cbor:"1,keyasint,omitempty"`
+	CreatedAt  time.Time     `cbor:"2,keyasint,omitempty"`
+	Key        string        `cbor:"3,keyasint,omitempty"` // Set when approved
+	Name       string        `cbor:"4,keyasint,omitempty"` // Name for the API key
+	SecretHash protocol.Hash `cbor:"5,keyasint,omitempty"` // Hash of the secret held by requester
+}
+
 func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge string) (*Challenge, error) {
 	k := ChallengeKey(challenge)
 	kvs, err := etcd.Get(ctx, k, etcdc.WithSerializable())
@@ -563,6 +572,37 @@ func DeleteSession(ctx context.Context, etcd *etcdc.Client, sessionHash protocol
 	_, err := etcd.Delete(ctx, SessionKey(sessionHash))
 	if err != nil {
 		return fmt.Errorf("etcd delete failed: %v", err)
+	}
+	return nil
+}
+
+func GetKeyRequest(ctx context.Context, etcd *etcdc.Client, id string) (*KeyRequest, int64, error) {
+	kvs, err := etcd.Get(ctx, KeyRequestKey(id), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var kr KeyRequest
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &kr); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &kr, kvs.Kvs[0].ModRevision, nil
+}
+
+func CreateKeyRequest(ctx context.Context, etcd *etcdc.Client, kr *KeyRequest) error {
+	b, err := encoding.Mode.Marshal(kr)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	r, err := etcd.Lease.Grant(ctx, 600)
+	if err != nil {
+		return fmt.Errorf("etcd lease failed: %v", err)
+	}
+	_, err = etcd.Put(ctx, KeyRequestKey(kr.ID), string(b), etcdc.WithLease(r.ID))
+	if err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
 	}
 	return nil
 }
