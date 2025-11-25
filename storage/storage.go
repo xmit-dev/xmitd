@@ -160,7 +160,7 @@ func (w S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
 }
 
 func New(cache *memcache.Client) (Storage, error) {
-	endpoint := "http://127.0.0.1:9000"
+	endpoint := "https://fsn1.your-objectstorage.com"
 	creds := credentials.NewStaticCredentialsProvider(os.Getenv("STORAGE_ACCESS_KEY"), os.Getenv("STORAGE_SECRET_KEY"), "")
 	client := s3.New(s3.Options{
 		BaseEndpoint: &endpoint,
@@ -170,7 +170,7 @@ func New(cache *memcache.Client) (Storage, error) {
 	}, func(o *s3.Options) {})
 	raw := S3{
 		client: client,
-		bucket: shared.OurDomain,
+		bucket: "xmit",
 	}
 	if cache == nil {
 		return raw, nil
