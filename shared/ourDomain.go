@@ -41,7 +41,7 @@ func init() {
 }
 
 // CheckDomainReachable verifies that a domain is pointed at us by checking
-// if /.well-known/acme/xmit returns OurDomain
+// if /.well-known/acme-challenge/xmit returns OurDomain
 func CheckDomainReachable(domain string) error {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
@@ -49,7 +49,7 @@ func CheckDomainReachable(domain string) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Get(fmt.Sprintf("http://%s/.well-known/acme/xmit", domain))
+	resp, err := client.Get(fmt.Sprintf("http://%s/.well-known/acme-challenge/xmit", domain))
 	if err != nil {
 		return fmt.Errorf("domain not reachable: %v", err)
 	}

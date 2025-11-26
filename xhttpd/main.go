@@ -134,6 +134,11 @@ type httpHandler struct {
 
 func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if path == "/.well-known/acme-challenge/xmit" {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(shared.OurDomain))
+		return
+	}
 	if strings.HasPrefix(path, "/.well-known/acme-challenge/") {
 		token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
 		resp, err := h.etcd.Get(r.Context(), "/A/"+string(r.Host)+"/"+token)
@@ -152,11 +157,6 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if _, err := w.Write(kvs[0].Value); err != nil {
 			log.Printf("Could not write challenge: %v", err)
 		}
-		return
-	}
-	if path == "/.well-known/acme/xmit" {
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte(shared.OurDomain))
 		return
 	}
 	w.Header().Add("Alt-Svc", "h3=\":443\"; ma=3600")
