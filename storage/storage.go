@@ -5,11 +5,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/bradfitz/gomemcache/memcache"
 )
 
@@ -22,6 +26,37 @@ type Storage interface {
 }
 
 var ErrMissing = errors.New("no such key")
+
+func is429(err error) bool {
+	var re *smithyhttp.ResponseError
+	if errors.As(err, &re) {
+		return re.HTTPStatusCode() == http.StatusTooManyRequests
+	}
+	return false
+}
+
+func retryWithBackoff[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	const maxRetries = 5
+	var zero T
+	var lastErr error
+	for i := 0; i < maxRetries; i++ {
+		result, err := fn()
+		if err == nil {
+			return result, nil
+		}
+		if !is429(err) {
+			return zero, err
+		}
+		lastErr = err
+		backoff := time.Duration(1<<i)*100*time.Millisecond + time.Duration(rand.Intn(100))*time.Millisecond
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
+	return zero, lastErr
+}
 
 type S3 struct {
 	client *s3.Client
@@ -93,44 +128,55 @@ func (r Memcache) KeysOfPrefix(ctx context.Context, prefix string) ([]string, er
 }
 
 func (w S3) Has(ctx context.Context, key string) bool {
-	_, err := w.client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: &w.bucket,
-		Key:    &key,
+	_, err := retryWithBackoff(ctx, func() (struct{}, error) {
+		_, err := w.client.HeadObject(ctx, &s3.HeadObjectInput{
+			Bucket: &w.bucket,
+			Key:    &key,
+		})
+		return struct{}{}, err
 	})
 	return err == nil
 }
 
 func (w S3) Get(ctx context.Context, key string, cacheable bool) ([]byte, error) {
-	res, err := w.client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: &w.bucket,
-		Key:    &key,
-	})
-	if err != nil {
-		var ae smithy.APIError
-		if errors.As(err, &ae) && ae.ErrorCode() == "NoSuchKey" {
-			return nil, ErrMissing
+	return retryWithBackoff(ctx, func() ([]byte, error) {
+		res, err := w.client.GetObject(ctx, &s3.GetObjectInput{
+			Bucket: &w.bucket,
+			Key:    &key,
+		})
+		if err != nil {
+			var ae smithy.APIError
+			if errors.As(err, &ae) && ae.ErrorCode() == "NoSuchKey" {
+				return nil, ErrMissing
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	defer func() {
-		_ = res.Body.Close()
-	}()
-	return io.ReadAll(res.Body)
+		defer func() {
+			_ = res.Body.Close()
+		}()
+		return io.ReadAll(res.Body)
+	})
 }
 
 func (w S3) Put(ctx context.Context, key string, value []byte) error {
-	_, err := w.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &w.bucket,
-		Key:    &key,
-		Body:   bytes.NewReader(value),
+	_, err := retryWithBackoff(ctx, func() (struct{}, error) {
+		_, err := w.client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket: &w.bucket,
+			Key:    &key,
+			Body:   bytes.NewReader(value),
+		})
+		return struct{}{}, err
 	})
 	return err
 }
 
 func (w S3) Delete(ctx context.Context, key string) error {
-	_, err := w.client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: &w.bucket,
-		Key:    &key,
+	_, err := retryWithBackoff(ctx, func() (struct{}, error) {
+		_, err := w.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: &w.bucket,
+			Key:    &key,
+		})
+		return struct{}{}, err
 	})
 	return err
 }
@@ -139,10 +185,12 @@ func (w S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
 	res := []string{}
 	var tok *string
 	for {
-		out, err := w.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
-			Bucket:            &w.bucket,
-			Prefix:            &prefix,
-			ContinuationToken: tok,
+		out, err := retryWithBackoff(ctx, func() (*s3.ListObjectsV2Output, error) {
+			return w.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+				Bucket:            &w.bucket,
+				Prefix:            &prefix,
+				ContinuationToken: tok,
+			})
 		})
 		if err != nil {
 			return nil, err

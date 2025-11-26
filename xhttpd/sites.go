@@ -19,6 +19,7 @@ import (
 	gomail "github.com/go-mail/mail"
 	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/titanous/json5"
 	"github.com/xmit-co/xmit/config"
 	"github.com/xmit-co/xmit/protocol"
 	"github.com/xmit-co/xmitd/model"
@@ -142,7 +143,17 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	cfg := config.XmitTOML{}
 	if len(nodes) > 0 {
-		if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
+		if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.json"}, false); cfgHash != nil {
+			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			if err := json5.Unmarshal(cfgBytes, &cfg); err != nil {
+				internalError(w, err)
+				return
+			}
+		} else if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
 			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
 			if err != nil {
 				internalError(w, err)
@@ -218,7 +229,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 
 	p := strings.Trim(r.URL.Path, "/")
-	if p != "xmit.toml" {
+	if p != "xmit.toml" && p != "xmit.json" {
 		hash, name, modtime = findAssetInNodes(nodes, strings.Split(p, "/"), true)
 	}
 	if hash == nil {
