@@ -32,6 +32,7 @@ type server struct {
 	lego     *lego.Client
 	etcd     *etcdc.Client
 	stopChs  map[string]chan struct{}
+	wakeChs  map[string]chan struct{}
 	throttle <-chan time.Time
 }
 
@@ -45,23 +46,49 @@ func (s *server) react(events []*etcdc.Event) {
 			if ch, ok := s.stopChs[key]; ok {
 				close(ch)
 				delete(s.stopChs, key)
+				delete(s.wakeChs, key)
 			}
 		} else {
 			if _, ok := s.stopChs[key]; !ok {
-				ch := make(chan struct{})
-				s.stopChs[key] = ch
-				go s.handle(strings.TrimPrefix(key, "/c/"), ch)
+				stopCh := make(chan struct{})
+				wakeCh := make(chan struct{}, 1)
+				s.stopChs[key] = stopCh
+				s.wakeChs[key] = wakeCh
+				go s.handle(strings.TrimPrefix(key, "/c/"), stopCh, wakeCh)
 			}
 		}
 	}
 }
 
-func (s *server) handle(domain string, ch chan struct{}) {
+func (s *server) reactDomain(events []*etcdc.Event) {
+	s.RLock()
+	defer s.RUnlock()
+	for _, ev := range events {
+		if ev.Type == etcdc.EventTypeDelete {
+			continue
+		}
+		domain := strings.TrimPrefix(string(ev.Kv.Key), "/d/")
+		certKey := "/c/" + domain
+		if wakeCh, ok := s.wakeChs[certKey]; ok {
+			select {
+			case wakeCh <- struct{}{}:
+				shared.Logger.Info("Waking cert handler after domain change", zap.String("domain", domain))
+			default:
+				// Already has a wake pending
+			}
+		}
+	}
+}
+
+func (s *server) handle(domain string, stopCh, wakeCh chan struct{}) {
 	sleep := 0 * time.Second
 	for {
 		select {
-		case <-ch:
+		case <-stopCh:
 			return
+		case <-wakeCh:
+			sleep = 0
+			continue
 		case <-time.After(sleep):
 			// Check if cert issuance is paused for this domain
 			domRecord, _, err := model.GetDomain(s.ctx, s.etcd, domain)
@@ -279,6 +306,7 @@ func main() {
 		etcd:     etcd,
 		lego:     legoClient,
 		stopChs:  make(map[string]chan struct{}),
+		wakeChs:  make(map[string]chan struct{}),
 		throttle: time.Tick(200 * time.Millisecond), // 5 certs per second
 	}
 
@@ -302,6 +330,17 @@ func main() {
 				shared.Logger.Fatal("Watch canceled", zap.Error(ev.Err()))
 			}
 			srv.react(ev.Events)
+		}
+	}()
+
+	// Watch domain records to react to unpause events
+	go func() {
+		ch := etcd.Watch(ctx, "/d/", etcdc.WithPrefix())
+		for ev := range ch {
+			if ev.Canceled {
+				shared.Logger.Fatal("Domain watch canceled", zap.Error(ev.Err()))
+			}
+			srv.reactDomain(ev.Events)
 		}
 	}()
 
