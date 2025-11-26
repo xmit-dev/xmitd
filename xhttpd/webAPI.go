@@ -208,6 +208,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionH
 			internalError(w, err)
 			return
 		}
+		go shared.SendDiscordNotification(shared.AccountCreatedNotification(userID))
 		sessionKey := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, sessionKey[:]); err != nil {
 			internalError(w, err)

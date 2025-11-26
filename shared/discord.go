@@ -53,3 +53,14 @@ func CertPausedNotification(domain string, failureCount int, lastError string) s
 		domain, failureCount, lastError, OurDomain, domain,
 	)
 }
+
+func AccountCreatedNotification(userID uint64) string {
+	return fmt.Sprintf("👤 **New account created**\nUser ID: %d", userID)
+}
+
+func SiteDeployedNotification(domain string, launchID, siteID uint64) string {
+	return fmt.Sprintf(
+		"🚀 **Site deployed**\nDomain: `%s`\nLaunch #%d (Site #%d)",
+		domain, launchID, siteID,
+	)
+}
