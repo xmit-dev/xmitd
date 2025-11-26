@@ -114,7 +114,11 @@ func (s *server) handle(domain string, stopCh, wakeCh chan struct{}) {
 			} else {
 				v := kvs.Kvs[0].Value
 				if len(v) == 0 {
-					sleep = 0
+					// Empty value means cert was requested but not yet obtained
+					sleep, err = s.getCert(domain)
+					if err != nil {
+						shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
+					}
 					continue
 				}
 				t := shared.CertPair{}
