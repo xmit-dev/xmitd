@@ -806,11 +806,11 @@ func sanitizeAndExtractSuffix(in string) (sanitized string, teamID uint64, err e
 }
 
 func (s server) ensureCert(ctx context.Context, domain string) error {
-	certKvs, err := s.etcd.Get(ctx, fmt.Sprintf("/c/%s", domain), etcdc.WithKeysOnly(), etcdc.WithSerializable())
+	certKvs, err := s.etcd.Get(ctx, fmt.Sprintf("/c/%s", domain), etcdc.WithSerializable())
 	if err != nil {
 		return fmt.Errorf("could not get certs: %v", err)
 	}
-	if len(certKvs.Kvs) == 0 {
+	if len(certKvs.Kvs) == 0 || len(certKvs.Kvs[0].Value) == 0 {
 		var domains []string
 		if strings.HasPrefix(domain, "www.") {
 			domains = []string{domain}
