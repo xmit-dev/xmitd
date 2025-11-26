@@ -1,7 +1,12 @@
 package shared
 
 import (
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"strings"
+	"time"
 )
 
 var (
@@ -33,4 +38,35 @@ func init() {
 	if s, ok := os.LookupEnv("FASTDNS_DOMAIN"); ok {
 		FastDNSDomain = s
 	}
+}
+
+// CheckDomainReachable verifies that a domain is pointed at us by checking
+// if /.well-known/acme/xmit returns OurDomain
+func CheckDomainReachable(domain string) error {
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(fmt.Sprintf("http://%s/.well-known/acme/xmit", domain))
+	if err != nil {
+		return fmt.Errorf("domain not reachable: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("domain returned status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %v", err)
+	}
+
+	if strings.TrimSpace(string(body)) != OurDomain {
+		return fmt.Errorf("domain not pointed at us (got %q)", string(body))
+	}
+
+	return nil
 }

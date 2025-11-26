@@ -917,6 +917,13 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 										continue
 									}
 									if len(certKvs.Kvs) == 0 {
+										// Check domain is reachable before attempting cert issuance
+										if err := shared.CheckDomainReachable(domain); err != nil {
+											conn.trackCertFailure(domain, err)
+											_ = conn.sendWSError(fmt.Sprintf("Domain not reachable: %v", err))
+											continue
+										}
+
 										var domains []string
 										if strings.HasPrefix(domain, "www.") {
 											domains = []string{domain}

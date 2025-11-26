@@ -109,6 +109,11 @@ func (s *server) handle(domain string, ch chan struct{}) {
 }
 
 func (s *server) getCert(domain string) (time.Duration, error) {
+	// Check domain is reachable before attempting cert issuance
+	if err := shared.CheckDomainReachable(domain); err != nil {
+		return s.handleCertFailure(domain, err)
+	}
+
 	var domains []string
 	if strings.HasPrefix(domain, "www.") {
 		domains = []string{domain}

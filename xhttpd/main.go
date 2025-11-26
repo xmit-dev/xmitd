@@ -154,6 +154,11 @@ func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if path == "/.well-known/acme/xmit" {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(shared.OurDomain))
+		return
+	}
 	w.Header().Add("Alt-Svc", "h3=\":443\"; ma=3600")
 	r.URL.Scheme = "https"
 	r.URL.Host = r.Host
