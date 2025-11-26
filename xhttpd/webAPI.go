@@ -469,6 +469,25 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			toTraverse = append(toTraverse, fmt.Sprintf("/s/%d", k))
 		}
 		return []Update{{Key: k, Value: read}}, toTraverse, nil
+	} else if strings.HasPrefix(key, "/d/") {
+		var d model.Domain
+		if err := cbor.Unmarshal(*read, &d); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := encoding.Mode.Marshal([]interface{}{"d", d.Name})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of domain key failed: %v", err)
+		}
+		// Only send CertStatus to the client, not the full domain record
+		type domainView struct {
+			Cert *model.CertStatus `cbor:"5,keyasint,omitempty"`
+		}
+		dv := domainView{Cert: d.Cert}
+		b, err := encoding.Mode.Marshal(dv)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of domain value failed: %v", err)
+		}
+		return []Update{{Key: k, Value: &b}}, nil, nil
 	} else if strings.HasPrefix(key, "/s/") {
 		slashes := strings.Count(key, "/")
 		if slashes == 2 {
@@ -486,6 +505,9 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			}
 			for k := range s.Launches {
 				toTraverse = append(toTraverse, fmt.Sprintf("/s/%d/l/%d", s.ID, k))
+			}
+			for domain := range s.Domains {
+				toTraverse = append(toTraverse, fmt.Sprintf("/d/%s", domain))
 			}
 			return []Update{{Key: k, Value: read}}, toTraverse, nil
 		} else {
