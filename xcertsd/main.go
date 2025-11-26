@@ -28,10 +28,11 @@ const maxCertFailures = 10
 
 type server struct {
 	sync.RWMutex
-	ctx     context.Context
-	lego    *lego.Client
-	etcd    *etcdc.Client
-	stopChs map[string]chan struct{}
+	ctx      context.Context
+	lego     *lego.Client
+	etcd     *etcdc.Client
+	stopChs  map[string]chan struct{}
+	throttle <-chan time.Time
 }
 
 func (s *server) react(events []*etcdc.Event) {
@@ -78,7 +79,7 @@ func (s *server) handle(domain string, ch chan struct{}) {
 				shared.Logger.Error("Failed to get current cert", zap.String("domain", domain), zap.Error(err))
 				continue
 			}
-			if len(kvs.Kvs) == 0 || sleep <= 0 {
+			if len(kvs.Kvs) == 0 {
 				sleep, err = s.getCert(domain)
 				if err != nil {
 					shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
@@ -103,12 +104,15 @@ func (s *server) handle(domain string, ch chan struct{}) {
 					shared.Logger.Fatal("Failed to parse cert", zap.String("domain", domain), zap.Error(err))
 				}
 				sleep = time.Until(cert.NotAfter) - 168*time.Hour
+				s.clearCertFailures(domain)
 			}
 		}
 	}
 }
 
 func (s *server) getCert(domain string) (time.Duration, error) {
+	<-s.throttle // Rate limit cert issuance
+
 	// Check domain is reachable before attempting cert issuance
 	if err := shared.CheckDomainReachable(domain); err != nil {
 		return s.handleCertFailure(domain, err)
@@ -271,10 +275,11 @@ func main() {
 	}
 
 	srv := &server{
-		ctx:     ctx,
-		etcd:    etcd,
-		lego:    legoClient,
-		stopChs: make(map[string]chan struct{}),
+		ctx:      ctx,
+		etcd:     etcd,
+		lego:     legoClient,
+		stopChs:  make(map[string]chan struct{}),
+		throttle: time.Tick(200 * time.Millisecond), // 5 certs per second
 	}
 
 	kvs, err := etcd.Get(ctx, "/c/", etcdc.WithPrefix(), etcdc.WithKeysOnly(), etcdc.WithSerializable())
