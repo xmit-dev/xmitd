@@ -1,0 +1,55 @@
+package shared
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+)
+
+var DiscordWebhookURL string
+
+func init() {
+	DiscordWebhookURL = os.Getenv("DISCORD_WEBHOOK_URL")
+}
+
+type discordMessage struct {
+	Content string `json:"content"`
+}
+
+func SendDiscordNotification(message string) error {
+	if DiscordWebhookURL == "" {
+		Logger.Warn("DISCORD_WEBHOOK_URL not set, skipping notification")
+		return nil
+	}
+
+	msg := discordMessage{Content: message}
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("failed to marshal discord message: %v", err)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(DiscordWebhookURL, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("failed to send discord notification: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("discord webhook returned status %d", resp.StatusCode)
+	}
+
+	return nil
+}
+
+func CertPausedNotification(domain string, failureCount int, lastError string) string {
+	return fmt.Sprintf(
+		"🚨 **Certificate issuance paused for `%s`**\n"+
+			"Failed %d times. Last error: %s\n"+
+			"To unpause: https://%s/api/unpause/%s",
+		domain, failureCount, lastError, OurDomain, domain,
+	)
+}

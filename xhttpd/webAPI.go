@@ -93,6 +93,10 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/web/status":
 		s.serveDomainStatus(w, r, sessionHash)
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/unpause/") {
+			s.serveUnpause(w, r)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -900,6 +904,13 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 											continue
 										}
 									}
+									// Check if cert issuance is paused for this domain
+									domRecord, _, _ := model.GetDomain(conn.ctx, conn.server.etcd, domain)
+									if domRecord != nil && domRecord.Cert != nil && domRecord.Cert.Paused {
+										_ = conn.sendWSError(fmt.Sprintf("Certificate issuance is paused for %s after %d failures. To unpause: https://%s/api/unpause/%s", domain, domRecord.Cert.Failures, shared.OurDomain, domain))
+										continue
+									}
+
 									certKvs, err := conn.server.etcd.Get(conn.ctx, fmt.Sprintf("/c/%s", domain), etcdc.WithKeysOnly(), etcdc.WithSerializable())
 									if err != nil {
 										_ = conn.sendWSError(fmt.Sprintf("Could not get cert: %v", err))
@@ -917,9 +928,14 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 											Bundle:  true,
 										})
 										if err != nil {
+											// Track the failure
+											conn.trackCertFailure(domain, err)
 											_ = conn.sendWSError(fmt.Sprintf("Could not obtain cert: %v", err))
 											continue
 										}
+										// Success - clear any failure status
+										conn.clearCertFailures(domain)
+
 										pair := shared.CertPair{
 											Cert: res.Certificate,
 											Key:  res.PrivateKey,
@@ -955,6 +971,115 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 		}
 		_ = conn.sendWSError(fmt.Sprintf("Unknown mutation key %v", key))
 	}
+}
+
+const maxCertFailures = 10
+
+func (conn *connection) clearCertFailures(domain string) {
+	for {
+		domRecord, modRev, err := model.GetDomain(conn.ctx, conn.server.etcd, domain)
+		if err != nil {
+			log.Printf("Failed to get domain %s: %v", domain, err)
+			return
+		}
+		if domRecord == nil || domRecord.Cert == nil {
+			return
+		}
+
+		domRecord.Cert = nil
+
+		ok, setErr := model.UpdateDomain(conn.ctx, conn.server.etcd, domRecord, modRev)
+		if setErr != nil {
+			log.Printf("Failed to update domain %s: %v", domain, setErr)
+			return
+		}
+		if ok {
+			return
+		}
+		// CAS failed, retry
+	}
+}
+
+func (conn *connection) trackCertFailure(domain string, certErr error) {
+	for {
+		domRecord, modRev, err := model.GetDomain(conn.ctx, conn.server.etcd, domain)
+		if err != nil {
+			log.Printf("Failed to get domain %s: %v", domain, err)
+			return
+		}
+
+		if domRecord == nil {
+			log.Printf("Domain not found: %s", domain)
+			return
+		}
+
+		if domRecord.Cert == nil {
+			domRecord.Cert = &model.CertStatus{}
+		}
+
+		domRecord.Cert.Failures++
+		domRecord.Cert.LastFail = time.Now()
+		domRecord.Cert.LastErr = certErr.Error()
+
+		if domRecord.Cert.Failures >= maxCertFailures && !domRecord.Cert.Paused {
+			domRecord.Cert.Paused = true
+			log.Printf("Pausing cert issuance for %s after %d failures", domain, domRecord.Cert.Failures)
+
+			// Send Discord notification
+			msg := shared.CertPausedNotification(domain, domRecord.Cert.Failures, domRecord.Cert.LastErr)
+			if notifyErr := shared.SendDiscordNotification(msg); notifyErr != nil {
+				log.Printf("Failed to send Discord notification: %v", notifyErr)
+			}
+		}
+
+		ok, setErr := model.UpdateDomain(conn.ctx, conn.server.etcd, domRecord, modRev)
+		if setErr != nil {
+			log.Printf("Failed to update domain %s: %v", domain, setErr)
+			return
+		}
+		if ok {
+			return
+		}
+		// CAS failed, retry
+	}
+}
+
+func (s server) serveUnpause(w http.ResponseWriter, r *http.Request) {
+	domain := strings.TrimPrefix(r.URL.Path, "/api/unpause/")
+	if domain == "" {
+		http.Error(w, "missing domain", http.StatusBadRequest)
+		return
+	}
+
+	for {
+		domRecord, modRev, err := model.GetDomain(r.Context(), s.etcd, domain)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("failed to get domain: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if domRecord == nil {
+			http.Error(w, "domain not found", http.StatusNotFound)
+			return
+		}
+		if domRecord.Cert == nil || !domRecord.Cert.Paused {
+			fmt.Fprintf(w, "Certificate issuance for %s is not paused\n", domain)
+			return
+		}
+
+		domRecord.Cert = nil
+
+		ok, err := model.UpdateDomain(r.Context(), s.etcd, domRecord, modRev)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("failed to update domain: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if ok {
+			break
+		}
+		// CAS failed, retry
+	}
+
+	fmt.Fprintf(w, "Certificate issuance for %s has been unpaused\n", domain)
 }
 
 func (s server) serveWebAuthnChallenge(w http.ResponseWriter, r *http.Request) {

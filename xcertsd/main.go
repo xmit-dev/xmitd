@@ -17,11 +17,14 @@ import (
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/xmit-co/xmitd/certs"
 	"github.com/xmit-co/xmitd/encoding"
+	"github.com/xmit-co/xmitd/model"
 	"github.com/xmit-co/xmitd/shared"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 	"go.uber.org/zap"
 )
+
+const maxCertFailures = 10
 
 type server struct {
 	sync.RWMutex
@@ -59,6 +62,17 @@ func (s *server) handle(domain string, ch chan struct{}) {
 		case <-ch:
 			return
 		case <-time.After(sleep):
+			// Check if cert issuance is paused for this domain
+			domRecord, _, err := model.GetDomain(s.ctx, s.etcd, domain)
+			if err != nil {
+				shared.Logger.Error("Failed to get domain", zap.String("domain", domain), zap.Error(err))
+			}
+			if domRecord != nil && domRecord.Cert != nil && domRecord.Cert.Paused {
+				shared.Logger.Info("Cert issuance paused, skipping", zap.String("domain", domain))
+				sleep = 1 * time.Hour // Check again in an hour in case it's unpaused
+				continue
+			}
+
 			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
 			if err != nil {
 				shared.Logger.Error("Failed to get current cert", zap.String("domain", domain), zap.Error(err))
@@ -106,8 +120,12 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 		Bundle:  true,
 	})
 	if err != nil {
-		return 1 * time.Minute, err
+		return s.handleCertFailure(domain, err)
 	}
+
+	// Success - clear any failure status
+	s.clearCertFailures(domain)
+
 	pair := shared.CertPair{
 		Cert: res.Certificate,
 		Key:  res.PrivateKey,
@@ -126,6 +144,85 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 		return 1 * time.Minute, err
 	}
 	return time.Until(crt.NotAfter) - 168*time.Hour, nil
+}
+
+func (s *server) clearCertFailures(domain string) {
+	for {
+		domRecord, modRev, err := model.GetDomain(s.ctx, s.etcd, domain)
+		if err != nil {
+			shared.Logger.Error("Failed to get domain", zap.String("domain", domain), zap.Error(err))
+			return
+		}
+		if domRecord == nil || domRecord.Cert == nil {
+			return
+		}
+
+		domRecord.Cert = nil
+
+		ok, setErr := model.UpdateDomain(s.ctx, s.etcd, domRecord, modRev)
+		if setErr != nil {
+			shared.Logger.Error("Failed to update domain", zap.String("domain", domain), zap.Error(setErr))
+			return
+		}
+		if ok {
+			return
+		}
+		// CAS failed, retry
+	}
+}
+
+func (s *server) handleCertFailure(domain string, certErr error) (time.Duration, error) {
+	var paused bool
+	for {
+		domRecord, modRev, err := model.GetDomain(s.ctx, s.etcd, domain)
+		if err != nil {
+			shared.Logger.Error("Failed to get domain", zap.String("domain", domain), zap.Error(err))
+			return 1 * time.Minute, certErr
+		}
+
+		if domRecord == nil {
+			shared.Logger.Warn("Domain not found", zap.String("domain", domain))
+			return 1 * time.Minute, certErr
+		}
+
+		if domRecord.Cert == nil {
+			domRecord.Cert = &model.CertStatus{}
+		}
+
+		domRecord.Cert.Failures++
+		domRecord.Cert.LastFail = time.Now()
+		domRecord.Cert.LastErr = certErr.Error()
+
+		if domRecord.Cert.Failures >= maxCertFailures && !domRecord.Cert.Paused {
+			domRecord.Cert.Paused = true
+			shared.Logger.Warn("Pausing cert issuance after repeated failures",
+				zap.String("domain", domain),
+				zap.Int("failures", domRecord.Cert.Failures))
+
+			// Send Discord notification
+			msg := shared.CertPausedNotification(domain, domRecord.Cert.Failures, domRecord.Cert.LastErr)
+			if notifyErr := shared.SendDiscordNotification(msg); notifyErr != nil {
+				shared.Logger.Error("Failed to send Discord notification", zap.Error(notifyErr))
+			}
+		}
+
+		paused = domRecord.Cert.Paused
+
+		ok, setErr := model.UpdateDomain(s.ctx, s.etcd, domRecord, modRev)
+		if setErr != nil {
+			shared.Logger.Error("Failed to update domain", zap.String("domain", domain), zap.Error(setErr))
+			return 1 * time.Minute, certErr
+		}
+		if ok {
+			break
+		}
+		// CAS failed, retry
+	}
+
+	if paused {
+		return 1 * time.Hour, certErr // Long sleep when paused
+	}
+	return 1 * time.Minute, certErr
 }
 
 func main() {

@@ -41,12 +41,22 @@ type Signin struct {
 	Signature         []byte `cbor:"4,keyasint"`
 }
 
+// CertStatus tracks certificate issuance failures
+type CertStatus struct {
+	Failures int       `cbor:"1,keyasint,omitempty"`
+	LastFail time.Time `cbor:"2,keyasint,omitempty"`
+	LastErr  string    `cbor:"3,keyasint,omitempty"`
+	Paused   bool      `cbor:"4,keyasint,omitempty"`
+}
+
 // Domain is stored at /d/{Name}
 type Domain struct {
 	Name   string `cbor:"1,keyasint,omitempty"`
 	SiteID uint64 `cbor:"3,keyasint,omitempty"`
 	// Only set for x.x.xmit.co domains
 	Bundle *protocol.Hash `cbor:"4,keyasint,omitempty"`
+	// Certificate issuance status
+	Cert *CertStatus `cbor:"5,keyasint,omitempty"`
 }
 
 type SiteSettings struct {
@@ -308,6 +318,22 @@ func GetDomain(ctx context.Context, etcd *etcdc.Client, dom string) (*Domain, in
 		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &d, kvs.Kvs[0].ModRevision, nil
+}
+
+func UpdateDomain(ctx context.Context, etcd *etcdc.Client, d *Domain, modRev int64) (bool, error) {
+	b, err := encoding.Mode.Marshal(d)
+	if err != nil {
+		return false, fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	key := DomainKey(d.Name)
+	txn, err := etcd.Txn(ctx).
+		If(etcdc.Compare(etcdc.ModRevision(key), "=", modRev)).
+		Then(etcdc.OpPut(key, string(b))).
+		Commit()
+	if err != nil {
+		return false, fmt.Errorf("etcd write failed: %v", err)
+	}
+	return txn.Succeeded, nil
 }
 
 // GetUpload uses serializable read for performance
