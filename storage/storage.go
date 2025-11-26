@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 	"github.com/bradfitz/gomemcache/memcache"
-	"github.com/xmit-co/xmitd/shared"
 )
 
 type Storage interface {

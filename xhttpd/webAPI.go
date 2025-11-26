@@ -90,6 +90,8 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveSignout(w, r, sessionHash)
 	case "/api/web/socket":
 		s.serveWS(w, r, sessionHash)
+	case "/api/web/status":
+		s.serveDomainStatus(w, r, sessionHash)
 	default:
 		http.NotFound(w, r)
 	}
@@ -989,4 +991,70 @@ func (s server) serveSignout(w http.ResponseWriter, r *http.Request, sessionHash
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 	})
+}
+
+func (s server) serveDomainStatus(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
+	writeStatus := func(status string) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(status))
+	}
+
+	domain := r.URL.Query().Get("domain")
+	if domain == "" {
+		http.Error(w, "domain parameter is required", http.StatusBadRequest)
+		return
+	}
+
+	existingDomain, _, err := model.GetDomain(r.Context(), s.etcd, domain)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+
+	if existingDomain == nil {
+		writeStatus("Available")
+		return
+	}
+
+	if sessionHash == (protocol.Hash{}) {
+		writeStatus("Taken")
+		return
+	}
+
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if session == nil {
+		writeStatus("Taken")
+		return
+	}
+
+	site, _, err := model.GetSite(r.Context(), s.etcd, existingDomain.SiteID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if site == nil {
+		writeStatus("Taken")
+		return
+	}
+
+	user, _, err := model.GetUser(r.Context(), s.etcd, session.UserID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if user == nil {
+		writeStatus("Taken")
+		return
+	}
+
+	if _, ok := user.Teams[site.TeamID]; ok {
+		writeStatus("AlreadyPresent")
+		return
+	}
+
+	writeStatus("Taken")
 }
