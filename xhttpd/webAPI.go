@@ -93,10 +93,6 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/web/status":
 		s.serveDomainStatus(w, r, sessionHash)
 	default:
-		if strings.HasPrefix(r.URL.Path, "/api/unpause/") {
-			s.serveUnpause(w, r)
-			return
-		}
 		http.NotFound(w, r)
 	}
 }

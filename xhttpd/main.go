@@ -70,6 +70,10 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.serveWebAPI(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/unpause/") {
+			s.serveUnpause(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/await-key/") {
 			requestID := strings.TrimPrefix(r.URL.Path, "/api/await-key/")
 			s.serveAwaitKey(w, r, requestID)
