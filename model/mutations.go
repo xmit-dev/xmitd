@@ -22,6 +22,10 @@ func UserKey(userID uint64) string {
 	return fmt.Sprintf("/u/%d", userID)
 }
 
+func UserSettingsKey(userID uint64) string {
+	return fmt.Sprintf("/U/%d", userID)
+}
+
 func TeamKey(teamID uint64) string {
 	return fmt.Sprintf("/t/%d", teamID)
 }
@@ -1368,6 +1372,73 @@ func TransferSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 			Then(etcdc.OpPut(siteKey, string(sb)),
 				etcdc.OpPut(oldTeamKey, string(otb)),
 				etcdc.OpPut(newTeamKey, string(ntb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+func SaveAnalyticsView(ctx context.Context, e *etcdc.Client, userID uint64, name string, view AnalyticsView) error {
+	settingsKey := UserSettingsKey(userID)
+	for {
+		s, sm, err := GetUserSettings(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user settings failed: %v", err)
+		}
+		if s == nil {
+			s = &UserSettings{}
+			sm = 0
+		}
+		if s.AnalyticsViews == nil {
+			s.AnalyticsViews = make(map[string]AnalyticsView)
+		}
+		view.Name = name
+		s.AnalyticsViews[name] = view
+		sb, err := encoding.Mode.Marshal(s)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(settingsKey), "=", sm)).
+			Then(etcdc.OpPut(settingsKey, string(sb))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+func DeleteAnalyticsView(ctx context.Context, e *etcdc.Client, userID uint64, name string) error {
+	settingsKey := UserSettingsKey(userID)
+	for {
+		s, sm, err := GetUserSettings(ctx, e, userID)
+		if err != nil {
+			return fmt.Errorf("get user settings failed: %v", err)
+		}
+		if s == nil {
+			return nil // nothing to delete
+		}
+		if s.AnalyticsViews == nil {
+			return nil // nothing to delete
+		}
+		if _, ok := s.AnalyticsViews[name]; !ok {
+			return nil // view doesn't exist
+		}
+		delete(s.AnalyticsViews, name)
+		sb, err := encoding.Mode.Marshal(s)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(settingsKey), "=", sm)).
+			Then(etcdc.OpPut(settingsKey, string(sb))).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)

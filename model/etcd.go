@@ -126,6 +126,18 @@ type CredInfo struct {
 	CreatingSessionHash protocol.Hash `cbor:"4,keyasint,omitempty"`
 }
 
+// AnalyticsView stores saved analytics query settings
+type AnalyticsView struct {
+	Name        string   `cbor:"1,keyasint,omitempty"`
+	Range       string   `cbor:"2,keyasint,omitempty"` // "1d", "7d", "30d", "custom", etc.
+	Granularity string   `cbor:"3,keyasint,omitempty"` // "none", "hour", "day", "month"
+	GroupBy     []string `cbor:"4,keyasint,omitempty"`
+	Filters     string   `cbor:"5,keyasint,omitempty"` // JSON-encoded filters
+	Limit       uint64   `cbor:"6,keyasint,omitempty"`
+	Stacked     bool     `cbor:"7,keyasint,omitempty"`
+	SortByCount bool     `cbor:"8,keyasint,omitempty"`
+}
+
 // User is stored at /u/{ID}
 type User struct {
 	ID      uint64                     `cbor:"1,keyasint,omitempty"`
@@ -135,6 +147,11 @@ type User struct {
 	WebKeys map[string]CredInfo        `cbor:"5,keyasint,omitempty"`
 	Phone   string                     `cbor:"6,keyasint,omitempty"`
 	Email   string                     `cbor:"7,keyasint,omitempty"`
+}
+
+// UserSettings is stored at /U/{ID} (parallel to User record)
+type UserSettings struct {
+	AnalyticsViews map[string]AnalyticsView `cbor:"1,keyasint,omitempty"`
 }
 
 type APIKeyType uint8
@@ -258,6 +275,22 @@ func GetUser(ctx context.Context, etcd *etcdc.Client, id uint64) (*User, int64, 
 		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &u, v.ModRevision, nil
+}
+
+func GetUserSettings(ctx context.Context, etcd *etcdc.Client, id uint64) (*UserSettings, int64, error) {
+	kvs, err := etcd.Get(ctx, UserSettingsKey(id), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var s UserSettings
+	v := kvs.Kvs[0]
+	if err := cbor.Unmarshal(v.Value, &s); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &s, v.ModRevision, nil
 }
 
 func GetTeam(ctx context.Context, etcd *etcdc.Client, id uint64) (*Team, int64, error) {

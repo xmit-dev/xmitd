@@ -119,6 +119,7 @@ erDiagram
 flowchart LR
     subgraph "User & Auth"
         U["/u/ID - User"]
+        US["/U/ID - UserSettings"]
         S["/S/hash - Session"]
         E["/e/ID - WebAuthn Credential"]
         A["/a/hash - API Key Lookup"]
@@ -143,6 +144,7 @@ flowchart LR
         ACME["/A/host/token - ACME Challenges"]
     end
 
+    U --> US
     U --> T
     T --> SITE
     SITE --> UP
@@ -193,6 +195,27 @@ flowchart LR
 | `SiteID` | `uint64`      | Mapped site ID                    |
 | `Bundle` | `*[32]byte`   | Specific bundle (for upload URLs) |
 | `Cert`   | `*CertStatus` | Certificate tracking              |
+
+### UserSettings Record Structure
+
+Stored at `/U/{userID}` - parallel to User record for user preferences.
+
+| Field            | Type                       | Description                   |
+| ---------------- | -------------------------- | ----------------------------- |
+| `AnalyticsViews` | `map[string]AnalyticsView` | Saved analytics query configs |
+
+**AnalyticsView Structure:**
+
+| Field       | Type       | Description                          |
+| ----------- | ---------- | ------------------------------------ |
+| `Name`      | `string`   | View name                            |
+| `Range`     | `string`   | Time range (1d, 7d, 30d, custom)     |
+| `Granularity` | `string` | none, hour, day, month               |
+| `GroupBy`   | `[]string` | Columns to group by                  |
+| `Filters`   | `string`   | JSON-encoded filter configuration    |
+| `Limit`     | `uint64`   | Max rows to return                   |
+| `Stacked`   | `bool`     | Whether to stack chart segments      |
+| `SortByCount` | `bool`   | Sort by count instead of name        |
 
 ## S3 Storage Layout
 

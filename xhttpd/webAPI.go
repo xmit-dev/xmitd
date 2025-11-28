@@ -438,6 +438,10 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for t := range u.Teams {
 			toTraverse = append(toTraverse, fmt.Sprintf("/t/%d", t))
 		}
+		// Also traverse user settings for the current user
+		if t.conn.userID == u.ID {
+			toTraverse = append(toTraverse, fmt.Sprintf("/U/%d", u.ID))
+		}
 		for k, v := range u.APIKeys {
 			u.APIKeys[k] = censorCredInfo(v)
 		}
@@ -445,6 +449,20 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			u.WebKeys[k] = censorCredInfo(v)
 		}
 		return []Update{{Key: k, Value: &b}}, toTraverse, nil
+	} else if strings.HasPrefix(key, "/U/") {
+		var s model.UserSettings
+		if err := cbor.Unmarshal(*read, &s); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		k, err := encoding.Mode.Marshal("U")
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of user settings key failed: %v", err)
+		}
+		b, err := encoding.Mode.Marshal(s)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of user settings value failed: %v", err)
+		}
+		return []Update{{Key: k, Value: &b}}, nil, nil
 	} else if strings.HasPrefix(key, "/t/") {
 		var t model.Team
 		var toTraverse []string
@@ -844,6 +862,28 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						}
 					}
 				}
+			case "v":
+				// Analytics view: ["v", viewName]
+				viewName, ok := parts[1].(string)
+				if !ok {
+					_ = conn.sendWSError("Could not parse analytics view name")
+					continue
+				}
+				if u.Value == nil {
+					if err := model.DeleteAnalyticsView(conn.ctx, conn.server.etcd, conn.userID, viewName); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not delete analytics view: %v", err))
+					}
+				} else {
+					var view model.AnalyticsView
+					if err := cbor.Unmarshal(*u.Value, &view); err != nil {
+						_ = conn.sendWSError("Could not parse analytics view")
+					} else {
+						if err := model.SaveAnalyticsView(conn.ctx, conn.server.etcd, conn.userID, viewName, view); err != nil {
+							_ = conn.sendWSError(fmt.Sprintf("Could not save analytics view: %v", err))
+						}
+					}
+				}
+				continue
 			case "s":
 				if siteID, ok := parts[1].(uint64); !ok {
 					_ = conn.sendWSError("Could not parse site ID")
