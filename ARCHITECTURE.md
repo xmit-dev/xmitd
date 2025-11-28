@@ -37,6 +37,7 @@ flowchart TB
         Redis[(Redis<br/>Pub/Sub)]
         S3[(S3 Storage<br/>Bundles & Assets)]
         Memcache[(Memcache<br/>Cache L1)]
+        ClickHouse[(ClickHouse<br/>Analytics)]
     end
 
     subgraph "External Services"
@@ -58,8 +59,12 @@ flowchart TB
     SiteServe --> etcd
     SiteServe --> S3
     SiteServe --> Memcache
+    SiteServe --> ClickHouse
     WebAPI --> etcd
     WebAPI --> Redis
+    WebAPI --> ClickHouse
+    WebAPI --> LE
+    WebAPI --> Discord
     TLS --> etcd
 
     DNS --> etcd
@@ -404,13 +409,13 @@ sequenceDiagram
 
 ## Service Summary
 
-| Service     | Purpose                             | Ports   | Dependencies                 |
-| ----------- | ----------------------------------- | ------- | ---------------------------- |
-| **xhttpd**  | HTTP server, Web APIs, site serving | 80, 443 | etcd, Redis, S3, Memcache    |
-| **xcertsd** | Certificate lifecycle management    | -       | etcd, Let's Encrypt, Discord |
-| **xbind**   | Authoritative DNS server            | 53      | etcd, S3                     |
-| **retcdis** | etcd-to-Redis event bridge          | -       | etcd, Redis                  |
-| **xcron**   | Maintenance/cleanup jobs            | -       | etcd, S3                     |
+| Service     | Purpose                             | Ports   | Dependencies                                                   |
+| ----------- | ----------------------------------- | ------- | -------------------------------------------------------------- |
+| **xhttpd**  | HTTP server, Web APIs, site serving | 80, 443 | etcd, Redis, S3, Memcache, ClickHouse, Let's Encrypt, Discord  |
+| **xcertsd** | Certificate lifecycle management    | -       | etcd, Let's Encrypt, Discord                                   |
+| **xbind**   | Authoritative DNS server            | 53      | etcd, S3                                                       |
+| **retcdis** | etcd-to-Redis event bridge          | -       | etcd, Redis                                                    |
+| **xcron**   | Maintenance/cleanup jobs            | -       | etcd, S3                                                       |
 
 ## Authentication
 
