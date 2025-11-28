@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-acme/lego/v4/lego"
@@ -36,11 +38,25 @@ var (
 	httpsPort = flag.Int("https-port", 443, "Port for HTTPS to bind to")
 )
 
+type httpRequestLog struct {
+	time        time.Time
+	site        uint64
+	domain      string
+	path        string
+	userAgent   string
+	referer     string
+	deviceType  string
+	status      uint16
+	contentType string
+}
+
 type server struct {
 	store        storage.Storage
 	etcd         *etcdc.Client
 	redis        *redis.Client
 	cache        *memcache.Client
+	clickhouse   driver.Conn
+	httpLogs     chan httpRequestLog
 	solver       *doh.DoH
 	lego         *lego.Client
 	cliSemaphore chan struct{}
@@ -197,15 +213,56 @@ func main() {
 		shared.Logger.Fatal("Failed to launch lego", zap.Error(err))
 	}
 
+	ch, err := clickhouse.Open(&clickhouse.Options{
+		Addr: shared.ClickHouseAddrs,
+		Auth: clickhouse.Auth{
+			Database: shared.ClickHouseDatabase,
+			Username: shared.ClickHouseUsername,
+			Password: shared.ClickHousePassword,
+		},
+	})
+	if err != nil {
+		shared.Logger.Fatal("Failed to connect to ClickHouse", zap.Error(err))
+	}
+	defer func() {
+		_ = ch.Close()
+	}()
+
+	if err := ch.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE IF NOT EXISTS http_requests ON CLUSTER '%s'
+		(
+			time         DateTime,
+			site         UInt64,
+			domain       String,
+			path         String,
+			user_agent   String,
+			referer      String,
+			type         LowCardinality(String),
+			status       UInt16,
+			content_type LowCardinality(String)
+		)
+		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/http_requests', '{replica}')
+		PARTITION BY toDate(time)
+		ORDER BY (time, site, domain)
+	`, shared.ClickHouseCluster)); err != nil {
+		shared.Logger.Fatal("Failed to create http_requests table", zap.Error(err))
+	}
+
+	httpLogs := make(chan httpRequestLog, 10000)
+
 	srv := server{
 		store:        store,
 		etcd:         e,
 		redis:        redis.NewClient(&redis.Options{}),
 		cache:        cache,
+		clickhouse:   ch,
+		httpLogs:     httpLogs,
 		solver:       solver,
 		lego:         legoClient,
 		cliSemaphore: make(chan struct{}, 64),
 	}
+
+	go srv.flushHTTPLogs(ctx)
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
 	if err != nil {

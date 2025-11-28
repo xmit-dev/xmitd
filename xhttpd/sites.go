@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	gomail "github.com/go-mail/mail"
 	"github.com/google/uuid"
+	ua "github.com/mileusna/useragent"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/titanous/json5"
 	"github.com/xmit-co/xmit/config"
@@ -35,7 +37,8 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path), zap.String("client", r.RemoteAddr), zap.Any("headers", r.Header))
 
-	domain, _, err := model.GetDomain(ctx, s.etcd, strings.SplitN(r.Host, ":", 2)[0])
+	domainName := strings.SplitN(r.Host, ":", 2)[0]
+	domain, _, err := model.GetDomain(ctx, s.etcd, domainName)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -60,6 +63,12 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+
+	rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+	defer func() {
+		s.logHTTPRequest(r, domain.SiteID, domainName, rec.status, rec.Header().Get("Content-Type"))
+	}()
+	w = rec
 
 	if site.Settings.Password != "" {
 		_, pass, ok := r.BasicAuth()
@@ -431,4 +440,100 @@ func internalError(w http.ResponseWriter, err error) {
 	u := uuid.New()
 	shared.Logger.Warn("Internal error", zap.Error(err), zap.String("uuid", u.String()))
 	http.Error(w, fmt.Sprintf("Internal error (%v)", u), http.StatusInternalServerError)
+}
+
+func deviceType(userAgent string) string {
+	parsed := ua.Parse(userAgent)
+	if parsed.Bot {
+		return "bot"
+	}
+	if parsed.Mobile {
+		return "mobile"
+	}
+	if parsed.Tablet {
+		return "tablet"
+	}
+	return "desktop"
+}
+
+type responseRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (rr *responseRecorder) WriteHeader(code int) {
+	if !rr.wroteHeader {
+		rr.status = code
+		rr.wroteHeader = true
+	}
+	rr.ResponseWriter.WriteHeader(code)
+}
+
+func (rr *responseRecorder) Write(b []byte) (int, error) {
+	if !rr.wroteHeader {
+		rr.status = http.StatusOK
+		rr.wroteHeader = true
+	}
+	return rr.ResponseWriter.Write(b)
+}
+
+func (s server) logHTTPRequest(r *http.Request, siteID uint64, domainName string, status int, contentType string) {
+	select {
+	case s.httpLogs <- httpRequestLog{
+		time:        time.Now(),
+		site:        siteID,
+		domain:      domainName,
+		path:        r.URL.Path,
+		userAgent:   r.Header.Get("User-Agent"),
+		referer:     r.Header.Get("Referer"),
+		deviceType:  deviceType(r.Header.Get("User-Agent")),
+		status:      uint16(status),
+		contentType: contentType,
+	}:
+	default:
+		shared.Logger.Warn("HTTP log buffer full, dropping request")
+	}
+}
+
+func (s server) flushHTTPLogs(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	var batch []httpRequestLog
+
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		b, err := s.clickhouse.PrepareBatch(ctx, `INSERT INTO http_requests (time, site, domain, path, user_agent, referer, type, status, content_type)`)
+		if err != nil {
+			shared.Logger.Warn("Failed to prepare ClickHouse batch", zap.Error(err))
+			return
+		}
+		for _, l := range batch {
+			if err := b.Append(l.time, l.site, l.domain, l.path, l.userAgent, l.referer, l.deviceType, l.status, l.contentType); err != nil {
+				shared.Logger.Warn("Failed to append to ClickHouse batch", zap.Error(err))
+			}
+		}
+		if err := b.Send(); err != nil {
+			shared.Logger.Warn("Failed to send ClickHouse batch", zap.Error(err))
+		}
+		batch = batch[:0]
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			flush()
+			return
+		case <-ticker.C:
+			flush()
+		case l := <-s.httpLogs:
+			batch = append(batch, l)
+			if len(batch) >= 1000 {
+				flush()
+			}
+		}
+	}
 }
