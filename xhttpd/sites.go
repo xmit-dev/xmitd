@@ -66,7 +66,10 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 	defer func() {
-		s.logHTTPRequest(r, domain.SiteID, domainName, rec.status, rec.Header().Get("Content-Type"))
+		// Don't log analytics for domains with a specific bundle ID (preview domains)
+		if domain.Bundle == nil {
+			s.logHTTPRequest(r, domain.SiteID, domainName, rec.status, rec.Header().Get("Content-Type"))
+		}
 	}()
 	w = rec
 

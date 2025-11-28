@@ -92,6 +92,8 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveWS(w, r, sessionHash)
 	case "/api/web/status":
 		s.serveDomainStatus(w, r, sessionHash)
+	case "/api/web/analytics":
+		s.serveAnalytics(w, r, sessionHash)
 	default:
 		http.NotFound(w, r)
 	}
@@ -1208,4 +1210,286 @@ func (s server) serveDomainStatus(w http.ResponseWriter, r *http.Request, sessio
 	}
 
 	writeStatus("Taken")
+}
+
+type AnalyticsFilter struct {
+	Column string   `cbor:"1,keyasint"`
+	In     []string `cbor:"2,keyasint,omitempty"`
+	NotIn  []string `cbor:"3,keyasint,omitempty"`
+}
+
+type AnalyticsRequest struct {
+	SiteID      uint64            `cbor:"1,keyasint"`
+	Start       time.Time         `cbor:"2,keyasint"`
+	End         time.Time         `cbor:"3,keyasint"`
+	Granularity string            `cbor:"4,keyasint"` // "hour", "day", "month"
+	Filters     []AnalyticsFilter `cbor:"5,keyasint,omitempty"`
+	GroupBy     []string          `cbor:"6,keyasint,omitempty"`
+	Limit       uint64            `cbor:"7,keyasint,omitempty"`
+}
+
+type AnalyticsBucket struct {
+	Time   time.Time     `cbor:"1,keyasint"`
+	Groups []interface{} `cbor:"2,keyasint,omitempty"`
+	Count  uint64        `cbor:"3,keyasint"`
+}
+
+type AnalyticsResponse struct {
+	GroupKeys []string          `cbor:"1,keyasint,omitempty"`
+	Buckets   []AnalyticsBucket `cbor:"2,keyasint"`
+}
+
+var allowedColumns = map[string]bool{
+	"domain":       true,
+	"path":         true,
+	"type":         true,
+	"status":       true,
+	"content_type": true,
+	"referer":      true,
+}
+
+func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Verify session
+	if sessionHash == (protocol.Hash{}) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if session == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// Parse request
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "failed to read body", http.StatusBadRequest)
+		return
+	}
+
+	var req AnalyticsRequest
+	if err := cbor.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	// Verify user has access to site
+	site, _, err := model.GetSite(r.Context(), s.etcd, req.SiteID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if site == nil {
+		http.Error(w, "site not found", http.StatusNotFound)
+		return
+	}
+
+	user, _, err := model.GetUser(r.Context(), s.etcd, session.UserID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if user == nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+
+	if _, ok := user.Teams[site.TeamID]; !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	// Validate time range
+	now := time.Now()
+	maxRange := 90 * 24 * time.Hour
+	if req.End.After(now) {
+		req.End = now
+	}
+	if req.Start.After(req.End) {
+		http.Error(w, "start must be before end", http.StatusBadRequest)
+		return
+	}
+	if req.End.Sub(req.Start) > maxRange {
+		http.Error(w, "time range exceeds 90 days", http.StatusBadRequest)
+		return
+	}
+
+	// Validate granularity
+	var truncFunc string
+	switch req.Granularity {
+	case "hour":
+		if req.End.Sub(req.Start) > 3*24*time.Hour {
+			http.Error(w, "hourly granularity limited to 3 days", http.StatusBadRequest)
+			return
+		}
+		truncFunc = "toStartOfHour(time)"
+	case "day":
+		truncFunc = "toStartOfDay(time)"
+	case "month":
+		truncFunc = "toStartOfMonth(time)"
+	case "", "none":
+		truncFunc = ""
+	default:
+		http.Error(w, "invalid granularity, must be hour, day, month, or none", http.StatusBadRequest)
+		return
+	}
+
+	// Validate filters and group by columns
+	for _, f := range req.Filters {
+		if !allowedColumns[f.Column] {
+			http.Error(w, fmt.Sprintf("invalid filter column: %s", f.Column), http.StatusBadRequest)
+			return
+		}
+	}
+	for _, g := range req.GroupBy {
+		if !allowedColumns[g] {
+			http.Error(w, fmt.Sprintf("invalid group by column: %s", g), http.StatusBadRequest)
+			return
+		}
+	}
+
+	// Set default limit
+	if req.Limit == 0 || req.Limit > 10000 {
+		req.Limit = 10000
+	}
+
+	// Build query
+	var query strings.Builder
+	query.WriteString("SELECT ")
+
+	if truncFunc != "" {
+		query.WriteString(truncFunc)
+		query.WriteString(" AS bucket")
+		if len(req.GroupBy) > 0 {
+			query.WriteString(", ")
+		}
+	}
+
+	for i, g := range req.GroupBy {
+		if i > 0 {
+			query.WriteString(", ")
+		}
+		query.WriteString(g)
+	}
+
+	if truncFunc != "" || len(req.GroupBy) > 0 {
+		query.WriteString(", ")
+	}
+	query.WriteString("count() AS count FROM http_requests WHERE site = ? AND time >= ? AND time < ?")
+
+	args := []interface{}{req.SiteID, req.Start, req.End}
+
+	for _, f := range req.Filters {
+		if len(f.In) > 0 {
+			query.WriteString(fmt.Sprintf(" AND %s IN (?)", f.Column))
+			args = append(args, f.In)
+		}
+		if len(f.NotIn) > 0 {
+			query.WriteString(fmt.Sprintf(" AND %s NOT IN (?)", f.Column))
+			args = append(args, f.NotIn)
+		}
+	}
+
+	if truncFunc != "" || len(req.GroupBy) > 0 {
+		query.WriteString(" GROUP BY ")
+		if truncFunc != "" {
+			query.WriteString("bucket")
+			if len(req.GroupBy) > 0 {
+				query.WriteString(", ")
+			}
+		}
+		for i, g := range req.GroupBy {
+			if i > 0 {
+				query.WriteString(", ")
+			}
+			query.WriteString(g)
+		}
+	}
+
+	if truncFunc != "" {
+		query.WriteString(" ORDER BY bucket, count DESC")
+	} else {
+		query.WriteString(" ORDER BY count DESC")
+	}
+	query.WriteString(fmt.Sprintf(" LIMIT %d", req.Limit))
+
+	// Execute query
+	rows, err := s.clickhouse.Query(r.Context(), query.String(), args...)
+	if err != nil {
+		log.Printf("ClickHouse query error: %v", err)
+		http.Error(w, fmt.Sprintf("query failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
+	var buckets []AnalyticsBucket
+	for rows.Next() {
+		var bucket AnalyticsBucket
+
+		// Build scan targets based on time bucketing and group by columns
+		var scanTargets []interface{}
+		if truncFunc != "" {
+			scanTargets = append(scanTargets, &bucket.Time)
+		}
+		groupValues := make([]interface{}, len(req.GroupBy))
+		for i, col := range req.GroupBy {
+			switch col {
+			case "status":
+				groupValues[i] = new(uint16)
+			default:
+				groupValues[i] = new(string)
+			}
+			scanTargets = append(scanTargets, groupValues[i])
+		}
+		scanTargets = append(scanTargets, &bucket.Count)
+
+		if err := rows.Scan(scanTargets...); err != nil {
+			log.Printf("ClickHouse scan error: %v", err)
+			http.Error(w, fmt.Sprintf("scan failed: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		if len(groupValues) > 0 {
+			bucket.Groups = make([]interface{}, len(groupValues))
+			for i, v := range groupValues {
+				switch ptr := v.(type) {
+				case *uint16:
+					bucket.Groups[i] = *ptr
+				case *string:
+					bucket.Groups[i] = *ptr
+				}
+			}
+		}
+
+		buckets = append(buckets, bucket)
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Printf("ClickHouse rows error: %v", err)
+		http.Error(w, fmt.Sprintf("rows iteration failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	resp := AnalyticsResponse{
+		GroupKeys: req.GroupBy,
+		Buckets:   buckets,
+	}
+	respBytes, err := encoding.Mode.Marshal(resp)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/cbor")
+	w.Write(respBytes)
 }
