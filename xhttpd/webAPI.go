@@ -1288,6 +1288,7 @@ type AnalyticsRequest struct {
 	Filters     []AnalyticsFilter `cbor:"5,keyasint,omitempty"`
 	GroupBy     []string          `cbor:"6,keyasint,omitempty"`
 	Limit       uint64            `cbor:"7,keyasint,omitempty"`
+	MinCount    uint64            `cbor:"8,keyasint,omitempty"`
 }
 
 type AnalyticsBucket struct {
@@ -1473,6 +1474,10 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 			}
 			query.WriteString(g)
 		}
+	}
+
+	if req.MinCount > 0 {
+		query.WriteString(fmt.Sprintf(" HAVING count >= %d", req.MinCount))
 	}
 
 	if truncFunc != "" {

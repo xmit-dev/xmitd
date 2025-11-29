@@ -212,7 +212,7 @@ func respondCBORCompressed(w http.ResponseWriter, contentType string, compressor
 	w.Header().Add("Content-Type", contentType)
 	w.Header().Add("Cache-Control", "no-cache")
 	defer compressor.Close()
-	return cbor.NewEncoder(compressor).Encode(v)
+	return encoding.Mode.NewEncoder(compressor).Encode(v)
 }
 
 func respondCBOR(w http.ResponseWriter, r *http.Request, v interface{}) error {

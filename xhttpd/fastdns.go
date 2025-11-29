@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/xmit-co/xmitd/encoding"
 	"github.com/xmit-co/xmitd/model"
 	"github.com/xmit-co/xmitd/shared"
 	"github.com/xmit-co/xmitd/storage"
@@ -108,7 +109,7 @@ func (s server) serveFastDNS(w http.ResponseWriter, r *http.Request) {
 		}
 		newRecord.Destinations = ips
 
-		data, err := cbor.Marshal(newRecord)
+		data, err := encoding.Mode.Marshal(newRecord)
 		if err != nil {
 			http.Error(w, "Error encoding record: "+err.Error(), http.StatusInternalServerError)
 			return
