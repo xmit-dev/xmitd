@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,27 @@ import (
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
+
+// writeCBOR writes a CBOR response, optionally gzip-compressed based on Accept-Encoding
+func writeCBOR(w http.ResponseWriter, r *http.Request, data []byte) {
+	acceptEncoding := r.Header.Get("Accept-Encoding")
+	if strings.Contains(acceptEncoding, "gzip") {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		if _, err := gz.Write(data); err == nil {
+			if err := gz.Close(); err == nil && buf.Len() < len(data) {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Type", "application/cbor")
+				w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+				_, _ = w.Write(buf.Bytes())
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/cbor")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
+}
 
 type connection struct {
 	server      *server
@@ -1269,14 +1292,15 @@ type AnalyticsRequest struct {
 }
 
 type AnalyticsBucket struct {
-	Time   time.Time     `cbor:"1,keyasint"`
-	Groups []interface{} `cbor:"2,keyasint,omitempty"`
-	Count  uint64        `cbor:"3,keyasint"`
+	Time   time.Time `cbor:"1,keyasint,omitempty"`
+	Groups []uint64  `cbor:"2,keyasint,omitempty"` // Indices into Strings table
+	Count  uint64    `cbor:"3,keyasint"`
 }
 
 type AnalyticsResponse struct {
 	GroupKeys []string          `cbor:"1,keyasint,omitempty"`
 	Buckets   []AnalyticsBucket `cbor:"2,keyasint"`
+	Strings   []string          `cbor:"3,keyasint,omitempty"` // String interning table
 }
 
 var allowedColumns = map[string]bool{
@@ -1469,6 +1493,19 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	defer rows.Close()
 
 	var buckets []AnalyticsBucket
+	stringTable := make(map[string]uint64)
+	var strings []string
+
+	intern := func(s string) uint64 {
+		if idx, ok := stringTable[s]; ok {
+			return idx
+		}
+		idx := uint64(len(strings))
+		stringTable[s] = idx
+		strings = append(strings, s)
+		return idx
+	}
+
 	for rows.Next() {
 		var bucket AnalyticsBucket
 
@@ -1496,14 +1533,16 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		}
 
 		if len(groupValues) > 0 {
-			bucket.Groups = make([]interface{}, len(groupValues))
+			bucket.Groups = make([]uint64, len(groupValues))
 			for i, v := range groupValues {
+				var s string
 				switch ptr := v.(type) {
 				case *uint16:
-					bucket.Groups[i] = *ptr
+					s = strconv.FormatUint(uint64(*ptr), 10)
 				case *string:
-					bucket.Groups[i] = *ptr
+					s = *ptr
 				}
+				bucket.Groups[i] = intern(s)
 			}
 		}
 
@@ -1519,6 +1558,7 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	resp := AnalyticsResponse{
 		GroupKeys: req.GroupBy,
 		Buckets:   buckets,
+		Strings:   strings,
 	}
 	respBytes, err := encoding.Mode.Marshal(resp)
 	if err != nil {
@@ -1526,9 +1566,5 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/cbor")
-	w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
-	if _, err := w.Write(respBytes); err != nil {
-		log.Printf("Failed to write analytics response: %v", err)
-	}
+	writeCBOR(w, r, respBytes)
 }
