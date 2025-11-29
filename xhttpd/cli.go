@@ -216,9 +216,18 @@ func respondCBORCompressed(w http.ResponseWriter, contentType string, compressor
 }
 
 func respondCBOR(w http.ResponseWriter, r *http.Request, v interface{}) error {
+<<<<<<< HEAD
 	accept := r.Header.Get("Accept")
 	// Only send gzip if client explicitly accepts "application/cbor+gzip"
 	if strings.Contains(accept, "application/cbor+gzip") {
+||||||| parent of 8ef72ef (oops)
+	acceptEncoding := r.Header.Get("Accept-Encoding")
+	if strings.Contains(acceptEncoding, "gzip") {
+=======
+	accept := r.Header.Get("Accept")
+	// Use gzip only when client explicitly accepts application/cbor+gzip
+	if strings.Contains(accept, "application/cbor+gzip") {
+>>>>>>> 8ef72ef (oops)
 		return respondCBORCompressed(w, "application/cbor+gzip", gzip.NewWriter(w), v)
 	}
 	// Default to zstd for all other cases

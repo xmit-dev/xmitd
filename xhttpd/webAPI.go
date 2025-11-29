@@ -1368,10 +1368,6 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	var truncFunc string
 	switch req.Granularity {
 	case "hour":
-		if req.End.Sub(req.Start) > 3*24*time.Hour {
-			http.Error(w, "hourly granularity limited to 3 days", http.StatusBadRequest)
-			return
-		}
 		truncFunc = "toStartOfHour(time)"
 	case "day":
 		truncFunc = "toStartOfDay(time)"
@@ -1531,5 +1527,8 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	}
 
 	w.Header().Set("Content-Type", "application/cbor")
-	w.Write(respBytes)
+	w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+	if _, err := w.Write(respBytes); err != nil {
+		log.Printf("Failed to write analytics response: %v", err)
+	}
 }
