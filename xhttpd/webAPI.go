@@ -31,8 +31,7 @@ import (
 
 // writeCBOR writes a CBOR response, optionally gzip-compressed based on Accept-Encoding
 func writeCBOR(w http.ResponseWriter, r *http.Request, data []byte) {
-	acceptEncoding := r.Header.Get("Accept-Encoding")
-	if strings.Contains(acceptEncoding, "gzip") {
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
 		if _, err := gz.Write(data); err == nil {
