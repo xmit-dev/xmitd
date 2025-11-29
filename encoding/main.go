@@ -7,8 +7,10 @@ var (
 )
 
 func init() {
+	opts := cbor.CanonicalEncOptions()
+	opts.IndefLength = cbor.IndefLengthForbidden
 	var err error
-	if Mode, err = cbor.CanonicalEncOptions().EncMode(); err != nil {
+	if Mode, err = opts.EncMode(); err != nil {
 		panic(err)
 	}
 }
