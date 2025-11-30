@@ -1498,15 +1498,17 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 
 	var buckets []AnalyticsBucket
 	stringTable := make(map[string]uint64)
-	var strings []string
+	var internedStrings []string
 
 	intern := func(s string) uint64 {
+		// Ensure valid UTF-8 for CBOR text string encoding
+		s = strings.ToValidUTF8(s, "\uFFFD")
 		if idx, ok := stringTable[s]; ok {
 			return idx
 		}
-		idx := uint64(len(strings))
+		idx := uint64(len(internedStrings))
 		stringTable[s] = idx
-		strings = append(strings, s)
+		internedStrings = append(internedStrings, s)
 		return idx
 	}
 
@@ -1562,7 +1564,7 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	resp := AnalyticsResponse{
 		GroupKeys: req.GroupBy,
 		Buckets:   buckets,
-		Strings:   strings,
+		Strings:   internedStrings,
 	}
 	respBytes, err := encoding.Mode.Marshal(resp)
 	if err != nil {

@@ -153,7 +153,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	cfg := config.XmitTOML{}
+	cfg := config.XmitConfig{}
 	if len(nodes) > 0 {
 		if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.json"}, false); cfgHash != nil {
 			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
