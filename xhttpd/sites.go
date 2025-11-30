@@ -68,7 +68,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		// Don't log analytics for domains with a specific bundle ID (preview domains)
 		if domain.Bundle == nil {
-			s.logHTTPRequest(r, domain.SiteID, domainName, rec.status, rec.Header().Get("Content-Type"))
+			s.logHTTPRequest(r, domain.SiteID, domainName, rec.status, rec.Header().Get("Content-Type"), rec.size)
 		}
 	}()
 	w = rec
@@ -463,6 +463,7 @@ type responseRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	size        uint64
 }
 
 func (rr *responseRecorder) WriteHeader(code int) {
@@ -478,21 +479,24 @@ func (rr *responseRecorder) Write(b []byte) (int, error) {
 		rr.status = http.StatusOK
 		rr.wroteHeader = true
 	}
-	return rr.ResponseWriter.Write(b)
+	n, err := rr.ResponseWriter.Write(b)
+	rr.size += uint64(n)
+	return n, err
 }
 
-func (s server) logHTTPRequest(r *http.Request, siteID uint64, domainName string, status int, contentType string) {
+func (s server) logHTTPRequest(r *http.Request, siteID uint64, domainName string, status int, contentType string, responseSize uint64) {
 	select {
 	case s.httpLogs <- httpRequestLog{
-		time:        time.Now(),
-		site:        siteID,
-		domain:      domainName,
-		path:        r.URL.Path,
-		userAgent:   r.Header.Get("User-Agent"),
-		referer:     r.Header.Get("Referer"),
-		deviceType:  deviceType(r.Header.Get("User-Agent")),
-		status:      uint16(status),
-		contentType: contentType,
+		time:         time.Now(),
+		site:         siteID,
+		domain:       domainName,
+		path:         r.URL.Path,
+		userAgent:    r.Header.Get("User-Agent"),
+		referer:      r.Header.Get("Referer"),
+		deviceType:   deviceType(r.Header.Get("User-Agent")),
+		status:       uint16(status),
+		contentType:  contentType,
+		responseSize: responseSize,
 	}:
 	default:
 		shared.Logger.Warn("HTTP log buffer full, dropping request")
@@ -509,13 +513,13 @@ func (s server) flushHTTPLogs(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
-		b, err := s.clickhouse.PrepareBatch(ctx, `INSERT INTO http_requests (time, site, domain, path, user_agent, referer, type, status, content_type)`)
+		b, err := s.clickhouse.PrepareBatch(ctx, `INSERT INTO http_requests (time, site, domain, path, user_agent, referer, type, status, content_type, response_size)`)
 		if err != nil {
 			shared.Logger.Warn("Failed to prepare ClickHouse batch", zap.Error(err))
 			return
 		}
 		for _, l := range batch {
-			if err := b.Append(l.time, l.site, l.domain, l.path, l.userAgent, l.referer, l.deviceType, l.status, l.contentType); err != nil {
+			if err := b.Append(l.time, l.site, l.domain, l.path, l.userAgent, l.referer, l.deviceType, l.status, l.contentType, l.responseSize); err != nil {
 				shared.Logger.Warn("Failed to append to ClickHouse batch", zap.Error(err))
 			}
 		}

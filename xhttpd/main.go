@@ -39,15 +39,16 @@ var (
 )
 
 type httpRequestLog struct {
-	time        time.Time
-	site        uint64
-	domain      string
-	path        string
-	userAgent   string
-	referer     string
-	deviceType  string
-	status      uint16
-	contentType string
+	time         time.Time
+	site         uint64
+	domain       string
+	path         string
+	userAgent    string
+	referer      string
+	deviceType   string
+	status       uint16
+	contentType  string
+	responseSize uint64
 }
 
 type server struct {
@@ -231,15 +232,16 @@ func main() {
 	if err := ch.Exec(ctx, fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS http_requests ON CLUSTER '%s'
 		(
-			time         DateTime,
-			site         UInt64,
-			domain       String,
-			path         String,
-			user_agent   String,
-			referer      String,
-			type         LowCardinality(String),
-			status       UInt16,
-			content_type LowCardinality(String)
+			time          DateTime,
+			site          UInt64,
+			domain        String,
+			path          String,
+			user_agent    String,
+			referer       String,
+			type          LowCardinality(String),
+			status        UInt16,
+			content_type  LowCardinality(String),
+			response_size UInt64 DEFAULT 0
 		)
 		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/http_requests', '{replica}')
 		PARTITION BY toDate(time)

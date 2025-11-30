@@ -1289,6 +1289,7 @@ type AnalyticsRequest struct {
 	GroupBy     []string          `cbor:"6,keyasint,omitempty"`
 	Limit       uint64            `cbor:"7,keyasint,omitempty"`
 	MinCount    uint64            `cbor:"8,keyasint,omitempty"`
+	Metric      string            `cbor:"9,keyasint,omitempty"` // "hits" (default) or "bytes"
 }
 
 type AnalyticsBucket struct {
@@ -1304,12 +1305,13 @@ type AnalyticsResponse struct {
 }
 
 var allowedColumns = map[string]bool{
-	"domain":       true,
-	"path":         true,
-	"type":         true,
-	"status":       true,
-	"content_type": true,
-	"referer":      true,
+	"domain":        true,
+	"path":          true,
+	"type":          true,
+	"status":        true,
+	"content_type":  true,
+	"referer":       true,
+	"response_size": true,
 }
 
 func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
@@ -1423,6 +1425,15 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		req.Limit = 10000
 	}
 
+	// Determine aggregation function based on metric
+	var aggFunc string
+	switch req.Metric {
+	case "bytes":
+		aggFunc = "sum(response_size)"
+	default:
+		aggFunc = "count()"
+	}
+
 	// Build query
 	var query strings.Builder
 	query.WriteString("SELECT ")
@@ -1445,7 +1456,8 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	if truncFunc != "" || len(req.GroupBy) > 0 {
 		query.WriteString(", ")
 	}
-	query.WriteString("count() AS count FROM http_requests WHERE site = ? AND time >= ? AND time < ?")
+	query.WriteString(aggFunc)
+	query.WriteString(" AS count FROM http_requests WHERE site = ? AND time >= ? AND time < ?")
 
 	args := []interface{}{req.SiteID, req.Start, req.End}
 
