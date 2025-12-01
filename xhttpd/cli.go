@@ -11,9 +11,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -365,15 +367,41 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		b := req.Bundle
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
-		if err = s.store.Put(ctx, p, b); err != nil {
-			sendCLIError(w, r, err)
+
+		// Upload bundle and find missing parts in parallel
+		var wg sync.WaitGroup
+		var uploadErr, missingErr error
+		var missing []protocol.Hash
+
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+			if err := s.store.Put(ctx, p, b); err != nil {
+				uploadErr = err
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			var err error
+			missing, err = s.findMissingFromBundle(ctx, b, site.ID)
+			if err != nil {
+				missingErr = err
+			}
+		}()
+
+		wg.Wait()
+
+		if uploadErr != nil {
+			sendCLIError(w, r, uploadErr)
 			return
 		}
-		missing, err := s.findMissingFromBundle(ctx, b, site.ID)
-		if err != nil {
-			sendCLIError(w, r, err)
+		if missingErr != nil {
+			sendCLIError(w, r, missingErr)
 			return
 		}
+
 		if err = respondCBOR(w, r, protocol.BundleUploadResponse{
 			Response: protocol.Response{
 				Success: true,
@@ -384,42 +412,14 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/missing", "/api/0/missing":
-		var req protocol.MissingUploadRequest
-		if err := decoder.Decode(&req); err != nil {
-			sendCLIError(w, r, err)
+		// Stream parts directly from CBOR decoder
+		site, uploadErr := s.streamMissingParts(ctx, decoder)
+		if uploadErr != nil {
+			sendCLIError(w, r, uploadErr)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
-		if err != nil {
-			sendCLIError(w, r, err)
-			return
-		}
-		for _, b := range req.Parts {
-			h := blake3.Sum256(b)
-			h64 := base64.RawURLEncoding.EncodeToString(h[:])
-			p := fmt.Sprintf("%d/p/%s", site.ID, h64)
-			if err = s.store.Put(ctx, p, b); err != nil {
-				sendCLIError(w, r, err)
-			}
-			gzipp := fmt.Sprintf("%d/z/%s", site.ID, h64)
-			gzips := shared.Gzip(b)
-			gzipb, err := encoding.Mode.Marshal(gzips)
-			if err != nil {
-				sendCLIError(w, r, err)
-			}
-			if err = s.store.Put(ctx, gzipp, gzipb); err != nil {
-				sendCLIError(w, r, err)
-			}
-			brotlip := fmt.Sprintf("%d/B/%s", site.ID, h64)
-			brotlis := shared.Brotli(b)
-			brotlib, err := encoding.Mode.Marshal(brotlis)
-			if err != nil {
-				sendCLIError(w, r, err)
-			}
-			if err = s.store.Put(ctx, brotlip, brotlib); err != nil {
-				sendCLIError(w, r, err)
-			}
-		}
+		_ = site // site used for processing
+
 		if err = respondCBOR(w, r, protocol.MissingUploadResponse{
 			Response: protocol.Response{
 				Success: true,
@@ -750,14 +750,35 @@ func (s server) findMissingFromPath(ctx context.Context, path string, siteID uin
 }
 
 func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, siteID uint64) ([]protocol.Hash, error) {
+	// Unmarshal bundle and fetch known parts in parallel
 	var n protocol.Node
-	err := cbor.Unmarshal(bundle, &n)
-	if err != nil {
-		return nil, err
-	}
+	var partKeys []string
+	var unmarshalErr, keysErr error
+	var wg sync.WaitGroup
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		unmarshalErr = cbor.Unmarshal(bundle, &n)
+	}()
+
 	partPrefix := fmt.Sprintf("%d/p/", siteID)
-	partKeys, err := s.store.KeysOfPrefix(ctx, partPrefix)
-	known := make(map[protocol.Hash]struct{})
+	go func() {
+		defer wg.Done()
+		partKeys, keysErr = s.store.KeysOfPrefix(ctx, partPrefix)
+	}()
+
+	wg.Wait()
+
+	if unmarshalErr != nil {
+		return nil, unmarshalErr
+	}
+	if keysErr != nil {
+		return nil, keysErr
+	}
+
+	known := make(map[protocol.Hash]struct{}, len(partKeys))
 	for _, k := range partKeys {
 		h64 := strings.TrimPrefix(k, partPrefix)
 		h, err := base64.RawURLEncoding.DecodeString(h64)
@@ -765,9 +786,6 @@ func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, siteID
 			return nil, fmt.Errorf("could not decode hash %s: %v", h64, err)
 		}
 		known[protocol.Hash(h)] = struct{}{}
-	}
-	if err != nil {
-		return nil, err
 	}
 	var missing []protocol.Hash
 	missingTraversal(&n, &missing, known)
@@ -785,6 +803,152 @@ func missingTraversal(p *protocol.Node, missing *[]protocol.Hash, known map[prot
 			missingTraversal(c, missing, known)
 		}
 	}
+}
+
+func (s server) streamMissingParts(ctx context.Context, decoder *cbor.Decoder) (*model.Site, error) {
+	var req protocol.MissingUploadRequest
+	if err := decoder.Decode(&req); err != nil {
+		return nil, fmt.Errorf("decode request: %w", err)
+	}
+
+	site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
+	if err != nil {
+		return nil, err
+	}
+
+	// Process parts in parallel
+	parts := make(chan []byte, shared.Workers*2)
+	var wg sync.WaitGroup
+	var uploadErr error
+	var errOnce sync.Once
+
+	// Start workers
+	for range shared.Workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for b := range parts {
+				if err := s.processPart(ctx, site.ID, b); err != nil {
+					errOnce.Do(func() { uploadErr = err })
+					return
+				}
+			}
+		}()
+	}
+
+	// Feed parts to workers
+	for _, b := range req.Parts {
+		if uploadErr != nil {
+			break
+		}
+		parts <- b
+	}
+	close(parts)
+	wg.Wait()
+
+	if uploadErr != nil {
+		return nil, uploadErr
+	}
+	return site, nil
+}
+
+func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error {
+	h := blake3.Sum256(b)
+	h64 := base64.RawURLEncoding.EncodeToString(h[:])
+
+	// Stream to gzip and brotli compressors in parallel while uploading raw
+	// Each compressor uploads immediately after finishing
+	var wg sync.WaitGroup
+	var uploadErr error
+	var errOnce sync.Once
+
+	// Set up pipes for streaming compression
+	gzipPR, gzipPW := io.Pipe()
+	brotliPR, brotliPW := io.Pipe()
+
+	wg.Add(4)
+
+	// Gzip compressor + upload goroutine
+	go func() {
+		defer wg.Done()
+		var gzipBuf bytes.Buffer
+		gzipW := gzip.NewWriter(&gzipBuf)
+		if _, err := io.Copy(gzipW, gzipPR); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip compress: %w", err) })
+			return
+		}
+		gzipW.Close()
+
+		// Upload immediately after compression
+		gzipResult := &shared.PersistedCompression{}
+		if gzipBuf.Len() < len(b) {
+			gzipResult.Data = gzipBuf.Bytes()
+		} else {
+			gzipResult.Skipped = true
+		}
+		gzipBytes, err := encoding.Mode.Marshal(gzipResult)
+		if err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip marshal: %w", err) })
+			return
+		}
+		gzipp := fmt.Sprintf("%d/z/%s", siteID, h64)
+		if err := s.store.Put(ctx, gzipp, gzipBytes); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip upload: %w", err) })
+		}
+	}()
+
+	// Brotli compressor + upload goroutine
+	go func() {
+		defer wg.Done()
+		var brotliBuf bytes.Buffer
+		cmd := exec.Command("brotli", "-q", "6", "--stdout")
+		cmd.Stdin = brotliPR
+		cmd.Stdout = &brotliBuf
+		if err := cmd.Run(); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli compress: %w", err) })
+			return
+		}
+
+		// Upload immediately after compression
+		brotliResult := &shared.PersistedCompression{}
+		if brotliBuf.Len() < len(b) {
+			brotliResult.Data = brotliBuf.Bytes()
+		} else {
+			brotliResult.Skipped = true
+		}
+		brotliBytes, err := encoding.Mode.Marshal(brotliResult)
+		if err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli marshal: %w", err) })
+			return
+		}
+		brotlip := fmt.Sprintf("%d/B/%s", siteID, h64)
+		if err := s.store.Put(ctx, brotlip, brotliBytes); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli upload: %w", err) })
+		}
+	}()
+
+	// Stream input to both compressors
+	go func() {
+		defer wg.Done()
+		defer gzipPW.Close()
+		defer brotliPW.Close()
+		mw := io.MultiWriter(gzipPW, brotliPW)
+		if _, err := io.Copy(mw, bytes.NewReader(b)); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("stream to compressors: %w", err) })
+		}
+	}()
+
+	// Upload raw in parallel
+	go func() {
+		defer wg.Done()
+		p := fmt.Sprintf("%d/p/%s", siteID, h64)
+		if err := s.store.Put(ctx, p, b); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("raw upload: %w", err) })
+		}
+	}()
+
+	wg.Wait()
+	return uploadErr
 }
 
 func sanitizeAndExtractSuffix(in string) (sanitized string, teamID uint64, err error) {
