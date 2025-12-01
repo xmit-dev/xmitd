@@ -11,3 +11,12 @@ var Workers = func() int {
 	}
 	return n
 }()
+
+// CompressionPool limits concurrent compression operations globally.
+var CompressionPool = make(chan struct{}, Workers*2)
+
+// AcquireCompression acquires a slot in the compression pool.
+func AcquireCompression() { CompressionPool <- struct{}{} }
+
+// ReleaseCompression releases a slot in the compression pool.
+func ReleaseCompression() { <-CompressionPool }

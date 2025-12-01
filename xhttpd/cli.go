@@ -806,8 +806,6 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 	h := blake3.Sum256(b)
 	h64 := base64.RawURLEncoding.EncodeToString(h[:])
 
-	// Stream to gzip and brotli compressors in parallel while uploading raw
-	// Each compressor uploads immediately after finishing
 	var wg sync.WaitGroup
 	var uploadErr error
 	var errOnce sync.Once
@@ -821,6 +819,9 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 	// Gzip compressor + upload goroutine
 	go func() {
 		defer wg.Done()
+		shared.AcquireCompression()
+		defer shared.ReleaseCompression()
+
 		var gzipBuf bytes.Buffer
 		gzipW := gzip.NewWriter(&gzipBuf)
 		if _, err := io.Copy(gzipW, gzipPR); err != nil {
@@ -829,20 +830,18 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 		}
 		gzipW.Close()
 
-		// Upload immediately after compression
-		gzipResult := &shared.PersistedCompression{}
+		result := &shared.PersistedCompression{}
 		if gzipBuf.Len() < len(b) {
-			gzipResult.Data = gzipBuf.Bytes()
+			result.Data = gzipBuf.Bytes()
 		} else {
-			gzipResult.Skipped = true
+			result.Skipped = true
 		}
-		gzipBytes, err := encoding.Mode.Marshal(gzipResult)
+		data, err := encoding.Mode.Marshal(result)
 		if err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip marshal: %w", err) })
 			return
 		}
-		gzipp := fmt.Sprintf("%d/z/%s", siteID, h64)
-		if err := s.store.Put(ctx, gzipp, gzipBytes); err != nil {
+		if err := s.store.Put(ctx, fmt.Sprintf("%d/z/%s", siteID, h64), data); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip upload: %w", err) })
 		}
 	}()
@@ -850,6 +849,9 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 	// Brotli compressor + upload goroutine
 	go func() {
 		defer wg.Done()
+		shared.AcquireCompression()
+		defer shared.ReleaseCompression()
+
 		var brotliBuf bytes.Buffer
 		cmd := exec.Command("brotli", "-q", "6", "--stdout")
 		cmd.Stdin = brotliPR
@@ -859,20 +861,18 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 			return
 		}
 
-		// Upload immediately after compression
-		brotliResult := &shared.PersistedCompression{}
+		result := &shared.PersistedCompression{}
 		if brotliBuf.Len() < len(b) {
-			brotliResult.Data = brotliBuf.Bytes()
+			result.Data = brotliBuf.Bytes()
 		} else {
-			brotliResult.Skipped = true
+			result.Skipped = true
 		}
-		brotliBytes, err := encoding.Mode.Marshal(brotliResult)
+		data, err := encoding.Mode.Marshal(result)
 		if err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli marshal: %w", err) })
 			return
 		}
-		brotlip := fmt.Sprintf("%d/B/%s", siteID, h64)
-		if err := s.store.Put(ctx, brotlip, brotliBytes); err != nil {
+		if err := s.store.Put(ctx, fmt.Sprintf("%d/B/%s", siteID, h64), data); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli upload: %w", err) })
 		}
 	}()
@@ -882,8 +882,7 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 		defer wg.Done()
 		defer gzipPW.Close()
 		defer brotliPW.Close()
-		mw := io.MultiWriter(gzipPW, brotliPW)
-		if _, err := io.Copy(mw, bytes.NewReader(b)); err != nil {
+		if _, err := io.Copy(io.MultiWriter(gzipPW, brotliPW), bytes.NewReader(b)); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("stream to compressors: %w", err) })
 		}
 	}()
@@ -891,8 +890,7 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 	// Upload raw in parallel
 	go func() {
 		defer wg.Done()
-		p := fmt.Sprintf("%d/p/%s", siteID, h64)
-		if err := s.store.Put(ctx, p, b); err != nil {
+		if err := s.store.Put(ctx, fmt.Sprintf("%d/p/%s", siteID, h64), b); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("raw upload: %w", err) })
 		}
 	}()
