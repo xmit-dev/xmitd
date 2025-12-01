@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -12,7 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,78 +233,56 @@ func respondCBOR(w http.ResponseWriter, r *http.Request, v interface{}) error {
 }
 
 func sendCLIError(w http.ResponseWriter, r *http.Request, err error) {
-	var msg string
-	if err == nil {
-		msg = "unknown error"
-	} else {
+	msg := "unknown error"
+	if err != nil {
 		msg = err.Error()
 	}
-	if err = respondCBOR(w, r, protocol.Response{
-		Errors: []string{fmt.Sprintf("Error encountered: %s", msg)},
+	if err := respondCBOR(w, r, protocol.Response{
+		Errors: []string{"Error encountered: " + msg},
 	}); err != nil {
 		log.Printf("Failed to respond: %v", err)
 	}
 }
 
-type zstdReadCloser struct {
-	*zstd.Decoder
-}
+type zstdReadCloser struct{ *zstd.Decoder }
 
-func (z *zstdReadCloser) Close() error {
-	z.Decoder.Close()
-	return nil
-}
+func (z *zstdReadCloser) Close() error { z.Decoder.Close(); return nil }
+
+var (
+	gzipMagic = []byte{0x1f, 0x8b}
+	zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+)
 
 func getDecompressor(r *http.Request, body io.Reader) (io.ReadCloser, error) {
 	contentType := r.Header.Get("Content-Type")
-
-	// Use buffered reader to allow peeking at magic bytes
 	br := bufio.NewReader(body)
 
-	// Check headers first for explicit encoding
 	if strings.Contains(contentType, "gzip") {
 		return gzip.NewReader(br)
 	}
 
-	// Peek at first 4 bytes to detect compression format
 	magic, err := br.Peek(4)
 	if err != nil && err != io.EOF {
-		return nil, fmt.Errorf("failed to peek at data: %w", err)
+		return nil, fmt.Errorf("peek: %w", err)
 	}
 
-	// Check for gzip magic bytes (1f 8b)
-	if len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+	if bytes.HasPrefix(magic, gzipMagic) {
 		return gzip.NewReader(br)
 	}
-
-	// Check for zstd magic bytes (28 b5 2f fd)
-	if len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd {
-		decoder, err := zstd.NewReader(br)
+	if bytes.HasPrefix(magic, zstdMagic) || strings.Contains(contentType, "zstd") {
+		dec, err := zstd.NewReader(br)
 		if err != nil {
-			return nil, fmt.Errorf("zstd decompression failed: %w", err)
+			return nil, fmt.Errorf("zstd: %w", err)
 		}
-		return &zstdReadCloser{decoder}, nil
+		return &zstdReadCloser{dec}, nil
 	}
 
-	// For backward compatibility, if Content-Type suggests zstd but magic bytes don't match,
-	// try zstd anyway (in case of older format or variation)
-	if strings.Contains(contentType, "zstd") {
-		decoder, err := zstd.NewReader(br)
-		if err != nil {
-			return nil, fmt.Errorf("zstd decompression failed: %w", err)
-		}
-		return &zstdReadCloser{decoder}, nil
-	}
-
-	// No compression detected, return as-is
 	return io.NopCloser(br), nil
 }
 
 func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 	s.cliSemaphore <- struct{}{}
-	defer func() {
-		<-s.cliSemaphore
-	}()
+	defer func() { <-s.cliSemaphore }()
 
 	capped := http.MaxBytesReader(w, r.Body, 1<<28) // 256MB compressed ought to be enough for anyone
 	decompressed, err := getDecompressor(r, capped)
@@ -331,9 +310,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(req.ID[:]))
 		if !s.store.Has(ctx, p) {
 			if err = respondCBOR(w, r, protocol.BundleSuggestResponse{
-				Response: protocol.Response{
-					Success: true,
-				},
+				Response: protocol.Response{Success: true},
 			}); err != nil {
 				log.Printf("Failed to respond: %v", err)
 			}
@@ -345,11 +322,9 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = respondCBOR(w, r, protocol.BundleSuggestResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
-			Present: true,
-			Missing: missing,
+			Response: protocol.Response{Success: true},
+			Present:  true,
+			Missing:  missing,
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
@@ -403,27 +378,19 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err = respondCBOR(w, r, protocol.BundleUploadResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
-			ID:      bh,
-			Missing: missing,
+			Response: protocol.Response{Success: true},
+			ID:       bh,
+			Missing:  missing,
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
 	case "/api/cli/0/missing", "/api/0/missing":
-		// Stream parts directly from CBOR decoder
-		site, uploadErr := s.streamMissingParts(ctx, decoder)
-		if uploadErr != nil {
-			sendCLIError(w, r, uploadErr)
+		if _, err := s.streamMissingParts(ctx, decoder); err != nil {
+			sendCLIError(w, r, err)
 			return
 		}
-		_ = site // site used for processing
-
 		if err = respondCBOR(w, r, protocol.MissingUploadResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
+			Response: protocol.Response{Success: true},
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
@@ -444,10 +411,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = respondCBOR(w, r, protocol.FinalizeUploadResponse{
-			Response: protocol.Response{
-				Messages: []string{msg},
-				Success:  true,
-			},
+			Response: protocol.Response{Messages: []string{msg}, Success: true},
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
@@ -493,10 +457,8 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = respondCBOR(w, r, &protocol.BundleDownloadResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
-			Bundle: bundle,
+			Response: protocol.Response{Success: true},
+			Bundle:   bundle,
 		}); err != nil {
 			log.Printf("Failed to respond: %v", err)
 		}
@@ -511,19 +473,14 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, r, err)
 			return
 		}
-		resp := &protocol.PartsDownloadResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
-		}
-		hashes := make(map[string]struct{})
+		resp := &protocol.PartsDownloadResponse{Response: protocol.Response{Success: true}}
+		hashes := make(map[string]struct{}, len(req.Hashes))
 		for _, h := range req.Hashes {
 			hashes[base64.RawURLEncoding.EncodeToString(h[:])] = struct{}{}
 		}
-		size := 0
+		var size int
 		for h := range hashes {
-			partPath := fmt.Sprintf("%d/p/%s", site.ID, h)
-			part, err := s.store.Get(ctx, partPath, true)
+			part, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", site.ID, h), true)
 			if err != nil {
 				sendCLIError(w, r, err)
 				return
@@ -575,14 +532,11 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if user != nil {
-				// Collect team IDs and sort them from highest to lowest
-				var teamIDs []uint64
+				teamIDs := make([]uint64, 0, len(user.Teams))
 				for teamID := range user.Teams {
 					teamIDs = append(teamIDs, teamID)
 				}
-				sort.Slice(teamIDs, func(i, j int) bool {
-					return teamIDs[i] > teamIDs[j]
-				})
+				slices.SortFunc(teamIDs, func(a, b uint64) int { return cmp.Compare(b, a) }) // descending
 
 				for _, teamID := range teamIDs {
 					team, _, err := model.GetTeam(ctx, s.etcd, teamID)
@@ -601,9 +555,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err = respondCBOR(w, r, protocol.ListTeamsResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
+			Response:      protocol.Response{Success: true},
 			Teams:         teams,
 			ManagementURL: "https://" + shared.OurDomain + "/admin",
 		}); err != nil {
@@ -649,9 +601,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		pollURL := fmt.Sprintf("/api/await-key/%s", requestID)
 
 		if err = respondCBOR(w, r, protocol.RequestKeyResponse{
-			Response: protocol.Response{
-				Success: true,
-			},
+			Response:   protocol.Response{Success: true},
 			BrowserURL: browserURL,
 			PollURL:    pollURL,
 			Secret:     secret,
