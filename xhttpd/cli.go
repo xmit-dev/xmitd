@@ -1072,7 +1072,9 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		}); err != nil {
 			return "", fmt.Errorf("could not create launch: %v", err)
 		}
-		go shared.SendDiscordNotification(shared.SiteDeployedNotification(domain, launchID, site.ID))
+		if lastLaunch == nil {
+			go shared.SendDiscordNotification(shared.SiteDeployedNotification(domain, site.ID))
+		}
 		return fmt.Sprintf("🚀 Launch #%d complete, visible at https://%s & https://%s", launchID, domain, uploadDomain), nil
 	}
 

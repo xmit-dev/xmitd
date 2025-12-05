@@ -58,11 +58,8 @@ func AccountCreatedNotification(userID uint64) string {
 	return fmt.Sprintf("👤 **New account created**\nUser ID: %d", userID)
 }
 
-func SiteDeployedNotification(domain string, launchID, siteID uint64) string {
-	return fmt.Sprintf(
-		"🚀 **Site deployed**\nDomain: `%s`\nLaunch #%d (Site #%d)",
-		domain, launchID, siteID,
-	)
+func SiteDeployedNotification(domain string, siteID uint64) string {
+	return fmt.Sprintf("🚀 **New site deployed**\nDomain: `%s`\nSite #%d", domain, siteID)
 }
 
 func TicketStatusNotification(ticketID uint64, title string, oldStatus, newStatus string) string {
