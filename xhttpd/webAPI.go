@@ -55,6 +55,9 @@ type connection struct {
 	ctx         context.Context
 	sessionHash protocol.Hash
 	userID      uint64
+	teams       map[uint64]struct{}
+	isSupport   bool
+	session     *model.Session
 	ps          *redis.PubSub
 	read        map[string]*[]byte
 	exposed     map[string][]byte
@@ -116,6 +119,8 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveDomainStatus(w, r, sessionHash)
 	case "/api/web/analytics":
 		s.serveAnalytics(w, r, sessionHash)
+	case "/api/web/tickets/content":
+		s.serveTicketContent(w, r, sessionHash)
 	default:
 		http.NotFound(w, r)
 	}
@@ -391,6 +396,36 @@ func censorCredInfo(ci model.CredInfo) model.CredInfo {
 	}
 }
 
+func ticketStatusName(status model.TicketStatus) string {
+	switch status {
+	case model.TicketStatusAwaitingCustomer:
+		return "Awaiting Customer"
+	case model.TicketStatusAwaitingSupport:
+		return "Awaiting Support"
+	case model.TicketStatusClosed:
+		return "Closed"
+	default:
+		return "Unknown"
+	}
+}
+
+// storeTicketMessage wraps message content in CBOR, stores it in S3, and returns the content hash
+func (conn *connection) storeTicketMessage(content string) (protocol.Hash, error) {
+	messageObj := struct {
+		Content string `cbor:"1,keyasint"`
+	}{Content: content}
+	contentBytes, err := encoding.Mode.Marshal(messageObj)
+	if err != nil {
+		return protocol.Hash{}, fmt.Errorf("could not marshal message: %w", err)
+	}
+	contentHash := protocol.Hash(blake3.Sum256(contentBytes))
+	contentKey := fmt.Sprintf("m/%s", base64.RawURLEncoding.EncodeToString(contentHash[:]))
+	if err := conn.server.store.Put(conn.ctx, contentKey, contentBytes); err != nil {
+		return protocol.Hash{}, fmt.Errorf("could not store message: %w", err)
+	}
+	return contentHash, nil
+}
+
 func (t *traversal) Extract(key string) ([]Update, []string, error) {
 	read := t.conn.read[key]
 	if read == nil {
@@ -416,11 +451,16 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 		} else {
 			t.conn.userID = s.UserID
+			t.conn.session = &s
 			k, err := encoding.Mode.Marshal("S")
 			if err != nil {
 				return nil, nil, fmt.Errorf("cbor marshal of session key failed: %v", err)
 			}
-			return []Update{{Key: k, Value: read}}, []string{fmt.Sprintf("/u/%d", s.UserID)}, nil
+			b, err := encoding.Mode.Marshal(s)
+			if err != nil {
+				return nil, nil, fmt.Errorf("cbor marshal of session value failed: %v", err)
+			}
+			return []Update{{Key: k, Value: &b}}, []string{fmt.Sprintf("/u/%d", s.UserID)}, nil
 		}
 	} else if strings.HasPrefix(key, "/i/") {
 		var i model.Invite
@@ -445,24 +485,44 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("cbor marshal of user key failed: %v", err)
 		}
-		if t.conn.userID != u.ID {
+		var toTraverse []string
+		var updates []Update
+		if t.conn.userID == u.ID {
+			// Cache team memberships on connection
+			t.conn.teams = u.Teams
+			// Check support team membership
+			isSupport := false
+			if u.Teams != nil && shared.SupportTeam != 0 {
+				_, isSupport = u.Teams[shared.SupportTeam]
+			}
+			t.conn.isSupport = isSupport
+			// Always send updated session with correct IsSupport
+			if t.conn.session != nil {
+				updatedSession := *t.conn.session
+				updatedSession.IsSupport = isSupport
+				sk, err := encoding.Mode.Marshal("S")
+				if err == nil {
+					sb, err := encoding.Mode.Marshal(updatedSession)
+					if err == nil {
+						updates = append(updates, Update{Key: sk, Value: &sb})
+					}
+				}
+			}
+			// Traverse teams and user settings
+			for teamID := range u.Teams {
+				toTraverse = append(toTraverse, fmt.Sprintf("/t/%d", teamID))
+			}
+			toTraverse = append(toTraverse, fmt.Sprintf("/U/%d", u.ID))
+			// Support team members get all tickets
+			if isSupport {
+				toTraverse = append(toTraverse, "/T/open")
+			}
+		} else {
 			u.Phone = ""
 			u.Email = ""
 			u.APIKeys = nil
 			u.WebKeys = nil
 			u.Teams = nil
-		}
-		b, err := encoding.Mode.Marshal(u)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cbor marshal of user value failed: %v", err)
-		}
-		var toTraverse []string
-		for t := range u.Teams {
-			toTraverse = append(toTraverse, fmt.Sprintf("/t/%d", t))
-		}
-		// Also traverse user settings for the current user
-		if t.conn.userID == u.ID {
-			toTraverse = append(toTraverse, fmt.Sprintf("/U/%d", u.ID))
 		}
 		for k, v := range u.APIKeys {
 			u.APIKeys[k] = censorCredInfo(v)
@@ -470,7 +530,12 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for k, v := range u.WebKeys {
 			u.WebKeys[k] = censorCredInfo(v)
 		}
-		return []Update{{Key: k, Value: &b}}, toTraverse, nil
+		b, err := encoding.Mode.Marshal(u)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of user value failed: %v", err)
+		}
+		updates = append(updates, Update{Key: k, Value: &b})
+		return updates, toTraverse, nil
 	} else if strings.HasPrefix(key, "/U/") {
 		var s model.UserSettings
 		if err := cbor.Unmarshal(*read, &s); err != nil {
@@ -507,6 +572,8 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 		for k := range t.Sites {
 			toTraverse = append(toTraverse, fmt.Sprintf("/s/%d", k))
 		}
+		// Traverse team's tickets
+		toTraverse = append(toTraverse, fmt.Sprintf("/T/t/%d", t.ID))
 		return []Update{{Key: k, Value: read}}, toTraverse, nil
 	} else if strings.HasPrefix(key, "/d/") {
 		var d model.Domain
@@ -575,6 +642,66 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 				}
 				return []Update{{Key: k, Value: read}}, nil, nil
 			}
+		}
+	} else if strings.HasPrefix(key, "/T/") {
+		parts := strings.Split(key, "/")
+		// /T/open - Index of all non-closed tickets for support team
+		if key == "/T/open" {
+			var ot model.OpenTickets
+			if err := cbor.Unmarshal(*read, &ot); err != nil {
+				return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+			k, err := encoding.Mode.Marshal([]interface{}{"T", "open"})
+			if err != nil {
+				return nil, nil, fmt.Errorf("cbor marshal of open tickets key failed: %v", err)
+			}
+			var toTraverse []string
+			for ticketID := range ot.Tickets {
+				toTraverse = append(toTraverse, fmt.Sprintf("/T/%d", ticketID))
+			}
+			return []Update{{Key: k, Value: read}}, toTraverse, nil
+		}
+		// /T/t/{teamID} - TeamTickets mapping
+		if len(parts) == 4 && parts[2] == "t" {
+			var tt model.TeamTickets
+			if err := cbor.Unmarshal(*read, &tt); err != nil {
+				return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+			var toTraverse []string
+			for ticketID := range tt.Tickets {
+				toTraverse = append(toTraverse, fmt.Sprintf("/T/%d", ticketID))
+			}
+			// Don't send TeamTickets to client, just traverse to tickets
+			return nil, toTraverse, nil
+		}
+		// /T/{ticketID} - Ticket
+		if len(parts) == 3 {
+			var ticket model.Ticket
+			if err := cbor.Unmarshal(*read, &ticket); err != nil {
+				return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+			k, err := encoding.Mode.Marshal([]interface{}{"T", ticket.ID})
+			if err != nil {
+				return nil, nil, fmt.Errorf("cbor marshal of ticket key failed: %v", err)
+			}
+			// Traverse message refs
+			var toTraverse []string
+			for i := uint64(1); i <= ticket.MessageCount; i++ {
+				toTraverse = append(toTraverse, fmt.Sprintf("/T/%d/m/%d", ticket.ID, i))
+			}
+			return []Update{{Key: k, Value: read}}, toTraverse, nil
+		}
+		// /T/{ticketID}/m/{messageID} - TicketMessageRef
+		if len(parts) == 5 && parts[3] == "m" {
+			var ref model.TicketMessageRef
+			if err := cbor.Unmarshal(*read, &ref); err != nil {
+				return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+			k, err := encoding.Mode.Marshal([]interface{}{"T", ref.TicketID, "m", ref.ID})
+			if err != nil {
+				return nil, nil, fmt.Errorf("cbor marshal of message ref key failed: %v", err)
+			}
+			return []Update{{Key: k, Value: read}}, nil, nil
 		}
 	}
 	return nil, nil, fmt.Errorf("we don't know how to extract from %s", key)
@@ -1057,6 +1184,185 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						}
 					}
 				}
+			case "T":
+				// Ticket operations: ["T", teamID] for new, ["T", ticketID] for update, ["T", ticketID, "m"] for message
+				if len(parts) == 2 {
+					// Check if this is a create or update by looking at the value
+					teamOrTicketID, ok := parts[1].(uint64)
+					if !ok {
+						_ = conn.sendWSError("Could not parse ID")
+						continue
+					}
+
+					if u.Value != nil {
+						// Check if value contains a title (create) or title/status (update)
+						var createReq struct {
+							Title   *string             `cbor:"1,keyasint,omitempty"`
+							Status  *model.TicketStatus `cbor:"2,keyasint,omitempty"`
+							Message *string             `cbor:"3,keyasint,omitempty"`
+						}
+						if err := cbor.Unmarshal(*u.Value, &createReq); err != nil {
+							_ = conn.sendWSError("Could not parse request")
+							continue
+						}
+
+						// Try to get it as a ticket first
+						ticket, _, err := model.GetTicket(conn.ctx, conn.server.etcd, teamOrTicketID)
+						if err != nil {
+							_ = conn.sendWSError(fmt.Sprintf("Could not get ticket: %v", err))
+							continue
+						}
+
+						if ticket != nil {
+							// This is an update to an existing ticket
+							var update struct {
+								Title  *string             `cbor:"1,keyasint,omitempty"`
+								Status *model.TicketStatus `cbor:"2,keyasint,omitempty"`
+							}
+							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
+								_ = conn.sendWSError("Could not parse ticket update")
+								continue
+							}
+							// Check access - team member or support team
+							_, isTeamMember := conn.teams[ticket.TeamID]
+							if !isTeamMember && !conn.isSupport {
+								_ = conn.sendWSError("Not authorized")
+								continue
+							}
+							oldStatus := ticket.Status
+							if err := model.UpdateTicket(conn.ctx, conn.server.etcd, teamOrTicketID, update.Title, update.Status, false); err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not update ticket: %v", err))
+							} else if update.Status != nil && *update.Status != oldStatus {
+								// Notify Discord of status change
+								go func() {
+									msg := shared.TicketStatusNotification(
+										ticket.ID, ticket.Title,
+										ticketStatusName(oldStatus), ticketStatusName(*update.Status),
+									)
+									if err := shared.SendDiscordNotification(msg); err != nil {
+										log.Printf("Failed to send Discord notification: %v", err)
+									}
+								}()
+							}
+						} else {
+							// This is a create request - teamOrTicketID is the team ID
+							teamID := teamOrTicketID
+							// Verify user is a member of the team
+							_, isTeamMember := conn.teams[teamID]
+							if !isTeamMember {
+								_ = conn.sendWSError("Not a member of this team")
+								continue
+							}
+							title := "New Support Ticket"
+							if createReq.Title != nil {
+								title = *createReq.Title
+							}
+							ticket, err := model.CreateTicket(conn.ctx, conn.server.etcd, teamID, conn.userID, title)
+							if err != nil {
+								_ = conn.sendWSError(fmt.Sprintf("Could not create ticket: %v", err))
+							} else {
+								go shared.SendDiscordNotification(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
+								// Add initial message if provided
+								if createReq.Message != nil && *createReq.Message != "" {
+									if contentHash, err := conn.storeTicketMessage(*createReq.Message); err != nil {
+										_ = conn.sendWSError(fmt.Sprintf("Could not store initial message: %v", err))
+									} else if _, err := model.AddTicketMessage(conn.ctx, conn.server.etcd, ticket.ID, conn.userID, false, contentHash, nil); err != nil {
+										_ = conn.sendWSError(fmt.Sprintf("Could not add initial message: %v", err))
+									}
+								}
+							}
+						}
+					} else {
+						// Delete ticket - only support team can delete
+						if !conn.isSupport {
+							_ = conn.sendWSError("Only support team can delete tickets")
+							continue
+						}
+						ticket, _, err := model.GetTicket(conn.ctx, conn.server.etcd, teamOrTicketID)
+						if err != nil {
+							_ = conn.sendWSError(fmt.Sprintf("Could not get ticket: %v", err))
+							continue
+						}
+						if ticket == nil {
+							_ = conn.sendWSError("Ticket not found")
+							continue
+						}
+						if err := model.DeleteTicket(conn.ctx, conn.server.etcd, teamOrTicketID); err != nil {
+							_ = conn.sendWSError(fmt.Sprintf("Could not delete ticket: %v", err))
+						} else {
+							go shared.SendDiscordNotification(shared.TicketDeletedNotification(ticket.ID, ticket.Title))
+						}
+					}
+					continue
+				}
+				if len(parts) == 3 && parts[2] == "m" {
+					// Add message: ["T", ticketID, "m"]
+					ticketID, ok := parts[1].(uint64)
+					if !ok {
+						_ = conn.sendWSError("Could not parse ticket ID")
+						continue
+					}
+					if u.Value == nil {
+						_ = conn.sendWSError("Message content required")
+						continue
+					}
+					// Value is an object with content and optional status
+					var msg struct {
+						Content string              `cbor:"1,keyasint"`
+						Status  *model.TicketStatus `cbor:"2,keyasint,omitempty"`
+					}
+					if err := cbor.Unmarshal(*u.Value, &msg); err != nil {
+						_ = conn.sendWSError("Could not parse message")
+						continue
+					}
+					if msg.Content == "" {
+						_ = conn.sendWSError("Empty message")
+						continue
+					}
+
+					// Check access to ticket
+					ticket, _, err := model.GetTicket(conn.ctx, conn.server.etcd, ticketID)
+					if err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not get ticket: %v", err))
+						continue
+					}
+					if ticket == nil {
+						_ = conn.sendWSError("Ticket not found")
+						continue
+					}
+
+					// Check access - team member or support team
+					_, isTeamMember := conn.teams[ticket.TeamID]
+					if !isTeamMember && !conn.isSupport {
+						_ = conn.sendWSError("Not authorized")
+						continue
+					}
+
+					// Store message content
+					contentHash, err := conn.storeTicketMessage(msg.Content)
+					if err != nil {
+						_ = conn.sendWSError(err.Error())
+						continue
+					}
+
+					// Add message ref to etcd atomically
+					oldStatus := ticket.Status
+					if _, err := model.AddTicketMessage(conn.ctx, conn.server.etcd, ticketID, conn.userID, conn.isSupport, contentHash, msg.Status); err != nil {
+						_ = conn.sendWSError(fmt.Sprintf("Could not add message: %v", err))
+					} else if msg.Status != nil && *msg.Status != oldStatus {
+						// Notify Discord of status change
+						go func() {
+							notification := shared.TicketStatusNotification(
+								ticket.ID, ticket.Title,
+								ticketStatusName(oldStatus), ticketStatusName(*msg.Status),
+							)
+							if err := shared.SendDiscordNotification(notification); err != nil {
+								log.Printf("Failed to send Discord notification: %v", err)
+							}
+						}()
+					}
+					continue
+				}
 			}
 		}
 		_ = conn.sendWSError(fmt.Sprintf("Unknown mutation key %v", key))
@@ -1314,6 +1620,15 @@ var allowedColumns = map[string]bool{
 	"response_size": true,
 }
 
+var allowedGroupBy = map[string]bool{
+	"domain":       true,
+	"path":         true,
+	"type":         true,
+	"status":       true,
+	"content_type": true,
+	"referer":      true,
+}
+
 func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1414,7 +1729,7 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		}
 	}
 	for _, g := range req.GroupBy {
-		if !allowedColumns[g] {
+		if !allowedGroupBy[g] {
 			http.Error(w, fmt.Sprintf("invalid group by column: %s", g), http.StatusBadRequest)
 			return
 		}
@@ -1584,5 +1899,176 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		return
 	}
 
+	writeCBOR(w, r, respBytes)
+}
+
+// Ticket content API - retrieves message content from S3 given message refs from etcd
+
+type TicketContentRequest struct {
+	TicketID uint64 `cbor:"1,keyasint"`
+	AfterID  uint64 `cbor:"2,keyasint,omitempty"` // Get messages after this ID
+}
+
+type TicketContentResponse struct {
+	Messages []model.TicketMessage `cbor:"1,keyasint,omitempty"`
+}
+
+func (s server) serveTicketContent(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Verify session
+	if sessionHash == (protocol.Hash{}) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	session, _, err := model.GetSession(r.Context(), s.etcd, sessionHash)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if session == nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "failed to read body", http.StatusBadRequest)
+		return
+	}
+
+	var req TicketContentRequest
+	if err := cbor.Unmarshal(body, &req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	// Check access to ticket
+	ticket, _, err := model.GetTicket(r.Context(), s.etcd, req.TicketID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if ticket == nil {
+		http.Error(w, "ticket not found", http.StatusNotFound)
+		return
+	}
+
+	// Check access - team member or support team
+	user, _, err := model.GetUser(r.Context(), s.etcd, session.UserID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if user == nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	_, isTeamMember := user.Teams[ticket.TeamID]
+	_, isSupport := user.Teams[shared.SupportTeam]
+	if shared.SupportTeam == 0 {
+		isSupport = false
+	}
+	if !isTeamMember && !isSupport {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	// Get message refs from etcd
+	refs, err := model.GetTicketMessageRefs(r.Context(), s.etcd, req.TicketID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+
+	// Filter refs to only those after AfterID
+	var toFetch []model.TicketMessageRef
+	for _, ref := range refs {
+		if ref.ID > req.AfterID {
+			toFetch = append(toFetch, ref)
+		}
+	}
+
+	if len(toFetch) == 0 {
+		resp := TicketContentResponse{Messages: nil}
+		respBytes, err := encoding.Mode.Marshal(resp)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		writeCBOR(w, r, respBytes)
+		return
+	}
+
+	// Fetch content in parallel
+	type fetchResult struct {
+		idx     int
+		message model.TicketMessage
+		err     error
+	}
+
+	resultCh := make(chan fetchResult, len(toFetch))
+
+	for i, ref := range toFetch {
+		go func(idx int, ref model.TicketMessageRef) {
+			contentKey := fmt.Sprintf("m/%s", base64.RawURLEncoding.EncodeToString(ref.ContentHash[:]))
+			contentBytes, err := s.store.Get(r.Context(), contentKey, true)
+			if err != nil {
+				resultCh <- fetchResult{idx: idx, err: err}
+				return
+			}
+			// Decode CBOR object with Message field
+			var messageObj struct {
+				Content string `cbor:"1,keyasint"`
+			}
+			if err := cbor.Unmarshal(contentBytes, &messageObj); err != nil {
+				resultCh <- fetchResult{idx: idx, err: fmt.Errorf("could not unmarshal message: %v", err)}
+				return
+			}
+			resultCh <- fetchResult{
+				idx: idx,
+				message: model.TicketMessage{
+					ID:        ref.ID,
+					TicketID:  ref.TicketID,
+					UserID:    ref.UserID,
+					IsAdmin:   ref.IsAdmin,
+					Content:   messageObj.Content,
+					CreatedAt: ref.CreatedAt,
+				},
+			}
+		}(i, ref)
+	}
+
+	// Collect results maintaining order
+	results := make([]model.TicketMessage, len(toFetch))
+	hasResult := make([]bool, len(toFetch))
+	for range toFetch {
+		result := <-resultCh
+		if result.err != nil {
+			log.Printf("Failed to get message content: %v", result.err)
+			continue
+		}
+		results[result.idx] = result.message
+		hasResult[result.idx] = true
+	}
+
+	// Build final message list (excluding failed fetches)
+	var messages []model.TicketMessage
+	for i, msg := range results {
+		if hasResult[i] {
+			messages = append(messages, msg)
+		}
+	}
+
+	resp := TicketContentResponse{Messages: messages}
+	respBytes, err := encoding.Mode.Marshal(resp)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
 	writeCBOR(w, r, respBytes)
 }

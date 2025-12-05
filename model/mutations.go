@@ -86,6 +86,48 @@ func KeyRequestKey(id string) string {
 	return fmt.Sprintf("/r/%s", id)
 }
 
+func TicketKey(ticketID uint64) string {
+	return fmt.Sprintf("/T/%d", ticketID)
+}
+
+func TicketMessageRefKey(ticketID, messageID uint64) string {
+	return fmt.Sprintf("/T/%d/m/%d", ticketID, messageID)
+}
+
+func TicketMessagesPrefix(ticketID uint64) string {
+	return fmt.Sprintf("/T/%d/m/", ticketID)
+}
+
+func TicketCounterKey() string {
+	return "/C/T"
+}
+
+func TeamTicketsKey(teamID uint64) string {
+	return fmt.Sprintf("/T/t/%d", teamID)
+}
+
+func OpenTicketsKey() string {
+	return "/T/open"
+}
+
+func GetOpenTickets(ctx context.Context, e *etcdc.Client) (*OpenTickets, int64, error) {
+	kvs, err := e.Get(ctx, OpenTicketsKey(), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return &OpenTickets{Tickets: make(map[uint64]struct{})}, 0, nil
+	}
+	var ot OpenTickets
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &ot); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	if ot.Tickets == nil {
+		ot.Tickets = make(map[uint64]struct{})
+	}
+	return &ot, kvs.Kvs[0].ModRevision, nil
+}
+
 type UserMutation struct {
 	Name  *string `cbor:"2,keyasint,omitempty"`
 	Phone *string `cbor:"6,keyasint,omitempty"`
@@ -1477,4 +1519,420 @@ func ApproveKeyRequestForTeam(ctx context.Context, e *etcdc.Client, sessionHash 
 		return fmt.Errorf("key request not found")
 	}
 	return InsertTeamAPIKey(ctx, e, sessionHash, userID, teamID, kr.Name)
+}
+
+// Ticket operations
+
+func GetTicket(ctx context.Context, e *etcdc.Client, ticketID uint64) (*Ticket, int64, error) {
+	kvs, err := e.Get(ctx, TicketKey(ticketID), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var ticket Ticket
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &ticket); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &ticket, kvs.Kvs[0].ModRevision, nil
+}
+
+func GetTeamTickets(ctx context.Context, e *etcdc.Client, teamID uint64) (*TeamTickets, int64, error) {
+	kvs, err := e.Get(ctx, TeamTicketsKey(teamID), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var tt TeamTickets
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &tt); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &tt, kvs.Kvs[0].ModRevision, nil
+}
+
+func CreateTicket(ctx context.Context, e *etcdc.Client, teamID uint64, userID uint64, title string) (*Ticket, error) {
+	// Get next ticket ID
+	ticketID, err := etcd.IncAndGet(ctx, e, TicketCounterKey())
+	if err != nil {
+		return nil, fmt.Errorf("could not get ticket ID: %v", err)
+	}
+
+	now := time.Now()
+	ticket := &Ticket{
+		ID:           ticketID,
+		TeamID:       teamID,
+		Title:        title,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		Status:       TicketStatusAwaitingSupport,
+		MessageCount: 0,
+		CreatedBy:    userID,
+	}
+
+	ticketBytes, err := encoding.Mode.Marshal(ticket)
+	if err != nil {
+		return nil, fmt.Errorf("could not marshal ticket: %v", err)
+	}
+
+	// Single transaction: store ticket, add to team tickets, add to open tickets
+	for {
+		tt, ttMtime, err := GetTeamTickets(ctx, e, teamID)
+		if err != nil {
+			return nil, fmt.Errorf("could not get team tickets: %v", err)
+		}
+		if tt == nil {
+			tt = &TeamTickets{Tickets: make(map[uint64]struct{})}
+		}
+		tt.Tickets[ticketID] = struct{}{}
+		ttBytes, err := encoding.Mode.Marshal(tt)
+		if err != nil {
+			return nil, fmt.Errorf("could not marshal team tickets: %v", err)
+		}
+
+		ot, otMtime, err := GetOpenTickets(ctx, e)
+		if err != nil {
+			return nil, fmt.Errorf("could not get open tickets: %v", err)
+		}
+		ot.Tickets[ticketID] = struct{}{}
+		otBytes, err := encoding.Mode.Marshal(ot)
+		if err != nil {
+			return nil, fmt.Errorf("could not marshal open tickets: %v", err)
+		}
+
+		ticketKey := TicketKey(ticketID)
+		ttKey := TeamTicketsKey(teamID)
+		otKey := OpenTicketsKey()
+
+		var conds []etcdc.Cmp
+		conds = append(conds, etcdc.Compare(etcdc.CreateRevision(ticketKey), "=", 0))
+		if ttMtime == 0 {
+			conds = append(conds, etcdc.Compare(etcdc.CreateRevision(ttKey), "=", 0))
+		} else {
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(ttKey), "=", ttMtime))
+		}
+		if otMtime == 0 {
+			conds = append(conds, etcdc.Compare(etcdc.CreateRevision(otKey), "=", 0))
+		} else {
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(otKey), "=", otMtime))
+		}
+
+		r, err := e.Txn(ctx).
+			If(conds...).
+			Then(
+				etcdc.OpPut(ticketKey, string(ticketBytes)),
+				etcdc.OpPut(ttKey, string(ttBytes)),
+				etcdc.OpPut(otKey, string(otBytes)),
+			).Commit()
+		if err != nil {
+			return nil, fmt.Errorf("etcd write failed: %v", err)
+		}
+		if r.Succeeded {
+			break
+		}
+	}
+
+	return ticket, nil
+}
+
+func UpdateTicket(ctx context.Context, e *etcdc.Client, ticketID uint64, title *string, status *TicketStatus, incMessageCount bool) error {
+	for {
+		ticket, ticketMtime, err := GetTicket(ctx, e, ticketID)
+		if err != nil {
+			return fmt.Errorf("could not get ticket: %v", err)
+		}
+		if ticket == nil {
+			return fmt.Errorf("ticket not found")
+		}
+
+		oldStatus := ticket.Status
+		if title != nil {
+			ticket.Title = *title
+		}
+		if status != nil {
+			ticket.Status = *status
+		}
+		if incMessageCount {
+			ticket.MessageCount++
+		}
+		ticket.UpdatedAt = time.Now()
+
+		ticketBytes, err := encoding.Mode.Marshal(ticket)
+		if err != nil {
+			return fmt.Errorf("could not marshal ticket: %v", err)
+		}
+
+		ticketKey := TicketKey(ticketID)
+		wasOpen := oldStatus != TicketStatusClosed
+		isOpen := ticket.Status != TicketStatusClosed
+
+		// If status didn't change between open/closed, just update ticket
+		if wasOpen == isOpen {
+			r, err := e.Txn(ctx).
+				If(etcdc.Compare(etcdc.ModRevision(ticketKey), "=", ticketMtime)).
+				Then(etcdc.OpPut(ticketKey, string(ticketBytes))).
+				Commit()
+			if err != nil {
+				return fmt.Errorf("etcd write failed: %v", err)
+			}
+			if r.Succeeded {
+				return nil
+			}
+			continue
+		}
+
+		// Status changed between open/closed - update both ticket and open tickets index
+		ot, otMtime, err := GetOpenTickets(ctx, e)
+		if err != nil {
+			return fmt.Errorf("could not get open tickets: %v", err)
+		}
+		if isOpen {
+			ot.Tickets[ticketID] = struct{}{}
+		} else {
+			delete(ot.Tickets, ticketID)
+		}
+		otBytes, err := encoding.Mode.Marshal(ot)
+		if err != nil {
+			return fmt.Errorf("could not marshal open tickets: %v", err)
+		}
+
+		otKey := OpenTicketsKey()
+		conds := []etcdc.Cmp{
+			etcdc.Compare(etcdc.ModRevision(ticketKey), "=", ticketMtime),
+		}
+		if otMtime == 0 {
+			conds = append(conds, etcdc.Compare(etcdc.CreateRevision(otKey), "=", 0))
+		} else {
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(otKey), "=", otMtime))
+		}
+
+		r, err := e.Txn(ctx).
+			If(conds...).
+			Then(
+				etcdc.OpPut(ticketKey, string(ticketBytes)),
+				etcdc.OpPut(otKey, string(otBytes)),
+			).Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if r.Succeeded {
+			return nil
+		}
+	}
+}
+
+// DeleteTicket removes a ticket and all its message refs
+func DeleteTicket(ctx context.Context, e *etcdc.Client, ticketID uint64) error {
+	for {
+		ticket, ticketMtime, err := GetTicket(ctx, e, ticketID)
+		if err != nil {
+			return fmt.Errorf("could not get ticket: %v", err)
+		}
+		if ticket == nil {
+			return nil // Already deleted
+		}
+
+		ticketKey := TicketKey(ticketID)
+		ttKey := TeamTicketsKey(ticket.TeamID)
+		otKey := OpenTicketsKey()
+
+		// Get team tickets
+		tt, ttMtime, err := GetTeamTickets(ctx, e, ticket.TeamID)
+		if err != nil {
+			return fmt.Errorf("could not get team tickets: %v", err)
+		}
+		delete(tt.Tickets, ticketID)
+		ttBytes, err := encoding.Mode.Marshal(tt)
+		if err != nil {
+			return fmt.Errorf("could not marshal team tickets: %v", err)
+		}
+
+		// Get open tickets (only if ticket was open)
+		var otBytes []byte
+		var otMtime int64
+		if ticket.Status != TicketStatusClosed {
+			var ot *OpenTickets
+			ot, otMtime, err = GetOpenTickets(ctx, e)
+			if err != nil {
+				return fmt.Errorf("could not get open tickets: %v", err)
+			}
+			delete(ot.Tickets, ticketID)
+			otBytes, err = encoding.Mode.Marshal(ot)
+			if err != nil {
+				return fmt.Errorf("could not marshal open tickets: %v", err)
+			}
+		}
+
+		// Build transaction conditions
+		conds := []etcdc.Cmp{
+			etcdc.Compare(etcdc.ModRevision(ticketKey), "=", ticketMtime),
+		}
+		if ttMtime == 0 {
+			conds = append(conds, etcdc.Compare(etcdc.CreateRevision(ttKey), "=", 0))
+		} else {
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(ttKey), "=", ttMtime))
+		}
+
+		// Build operations
+		ops := []etcdc.Op{
+			etcdc.OpDelete(ticketKey),
+			etcdc.OpPut(ttKey, string(ttBytes)),
+		}
+
+		// Add open tickets update if ticket was open
+		if otBytes != nil {
+			if otMtime == 0 {
+				conds = append(conds, etcdc.Compare(etcdc.CreateRevision(otKey), "=", 0))
+			} else {
+				conds = append(conds, etcdc.Compare(etcdc.ModRevision(otKey), "=", otMtime))
+			}
+			ops = append(ops, etcdc.OpPut(otKey, string(otBytes)))
+		}
+
+		// Delete all message refs for this ticket
+		ops = append(ops, etcdc.OpDelete(TicketMessagesPrefix(ticketID), etcdc.WithPrefix()))
+
+		r, err := e.Txn(ctx).
+			If(conds...).
+			Then(ops...).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if r.Succeeded {
+			return nil
+		}
+	}
+}
+
+// GetTicketMessageRefs returns all message refs for a ticket
+func GetTicketMessageRefs(ctx context.Context, e *etcdc.Client, ticketID uint64) ([]TicketMessageRef, error) {
+	prefix := TicketMessagesPrefix(ticketID)
+	kvs, err := e.Get(ctx, prefix, etcdc.WithPrefix(), etcdc.WithSort(etcdc.SortByKey, etcdc.SortAscend))
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	var refs []TicketMessageRef
+	for _, kv := range kvs.Kvs {
+		var ref TicketMessageRef
+		if err := cbor.Unmarshal(kv.Value, &ref); err != nil {
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+// AddTicketMessage atomically inserts a message ref using transactions to avoid collisions
+// Access is checked by the caller (team membership or support team membership)
+// newStatus optionally sets the ticket status (if nil, status is unchanged)
+func AddTicketMessage(ctx context.Context, e *etcdc.Client, ticketID uint64, userID uint64, isAdmin bool, contentHash protocol.Hash, newStatus *TicketStatus) (*TicketMessageRef, error) {
+	for {
+		// Get current ticket to get message count
+		ticket, ticketMtime, err := GetTicket(ctx, e, ticketID)
+		if err != nil {
+			return nil, fmt.Errorf("could not get ticket: %v", err)
+		}
+		if ticket == nil {
+			return nil, fmt.Errorf("ticket not found")
+		}
+
+		messageID := ticket.MessageCount + 1
+		now := time.Now()
+
+		// Create message ref
+		ref := &TicketMessageRef{
+			ID:          messageID,
+			TicketID:    ticketID,
+			UserID:      userID,
+			IsAdmin:     isAdmin,
+			ContentHash: contentHash,
+			CreatedAt:   now,
+		}
+
+		refBytes, err := encoding.Mode.Marshal(ref)
+		if err != nil {
+			return nil, fmt.Errorf("could not marshal message ref: %v", err)
+		}
+
+		// Update ticket with new message count, timestamp, and status
+		ticket.MessageCount = messageID
+		ticket.UpdatedAt = now
+		oldStatus := ticket.Status
+		// Update status if provided and ticket is not already closed
+		if newStatus != nil && ticket.Status != TicketStatusClosed {
+			ticket.Status = *newStatus
+		}
+
+		ticketBytes, err := encoding.Mode.Marshal(ticket)
+		if err != nil {
+			return nil, fmt.Errorf("could not marshal ticket: %v", err)
+		}
+
+		ticketKey := TicketKey(ticketID)
+		refKey := TicketMessageRefKey(ticketID, messageID)
+
+		wasOpen := oldStatus != TicketStatusClosed
+		isOpen := ticket.Status != TicketStatusClosed
+
+		// If status didn't change between open/closed, just update ticket and add message
+		if wasOpen == isOpen {
+			r, err := e.Txn(ctx).
+				If(etcdc.Compare(etcdc.ModRevision(ticketKey), "=", ticketMtime)).
+				Then(
+					etcdc.OpPut(ticketKey, string(ticketBytes)),
+					etcdc.OpPut(refKey, string(refBytes)),
+				).
+				Commit()
+			if err != nil {
+				return nil, fmt.Errorf("etcd write failed: %v", err)
+			}
+			if r.Succeeded {
+				return ref, nil
+			}
+			continue
+		}
+
+		// Status changed between open/closed - also update open tickets index
+		ot, otMtime, err := GetOpenTickets(ctx, e)
+		if err != nil {
+			return nil, fmt.Errorf("could not get open tickets: %v", err)
+		}
+		if isOpen {
+			ot.Tickets[ticketID] = struct{}{}
+		} else {
+			delete(ot.Tickets, ticketID)
+		}
+		otBytes, err := encoding.Mode.Marshal(ot)
+		if err != nil {
+			return nil, fmt.Errorf("could not marshal open tickets: %v", err)
+		}
+
+		otKey := OpenTicketsKey()
+		conds := []etcdc.Cmp{
+			etcdc.Compare(etcdc.ModRevision(ticketKey), "=", ticketMtime),
+		}
+		if otMtime == 0 {
+			conds = append(conds, etcdc.Compare(etcdc.CreateRevision(otKey), "=", 0))
+		} else {
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(otKey), "=", otMtime))
+		}
+
+		r, err := e.Txn(ctx).
+			If(conds...).
+			Then(
+				etcdc.OpPut(ticketKey, string(ticketBytes)),
+				etcdc.OpPut(refKey, string(refBytes)),
+				etcdc.OpPut(otKey, string(otBytes)),
+			).Commit()
+		if err != nil {
+			return nil, fmt.Errorf("etcd write failed: %v", err)
+		}
+		if r.Succeeded {
+			return ref, nil
+		}
+		// Retry on conflict
+	}
 }

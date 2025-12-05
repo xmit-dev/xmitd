@@ -5,12 +5,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var (
 	OurTeam            = "0"
+	SupportTeam        uint64
 	OurDomain          = "xmit.co"
 	FreeForAllSuffixes = []string{".xmit.dev", ".madethis.site"}
 	ZeroPWDomain       = "0pw.me"
@@ -22,6 +24,11 @@ var (
 func init() {
 	if s, ok := os.LookupEnv("XMIT_TEAM"); ok {
 		OurTeam = s
+	}
+	if s, ok := os.LookupEnv("SUPPORT_TEAM"); ok {
+		if v, err := strconv.ParseUint(s, 10, 64); err == nil {
+			SupportTeam = v
+		}
 	}
 	if s, ok := os.LookupEnv("XMIT_DOMAIN"); ok {
 		OurDomain = s

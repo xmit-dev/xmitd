@@ -64,3 +64,35 @@ func SiteDeployedNotification(domain string, launchID, siteID uint64) string {
 		domain, launchID, siteID,
 	)
 }
+
+func TicketStatusNotification(ticketID uint64, title string, oldStatus, newStatus string) string {
+	return fmt.Sprintf(
+		"🎫 **Ticket #%d status changed**\n`%s`\n%s → %s\nhttps://%s/helpdesk/%d",
+		ticketID, title, oldStatus, newStatus, OurDomain, ticketID,
+	)
+}
+
+func TicketCreatedNotification(ticketID uint64, title string, teamID uint64) string {
+	return fmt.Sprintf(
+		"🎫 **New ticket #%d**\n`%s`\nTeam #%d\nhttps://%s/helpdesk/%d",
+		ticketID, title, teamID, OurDomain, ticketID,
+	)
+}
+
+func TicketMessageNotification(ticketID uint64, title string, isAdmin bool, userName string) string {
+	role := "Customer"
+	if isAdmin {
+		role = "Support"
+	}
+	return fmt.Sprintf(
+		"💬 **New message on ticket #%d**\n`%s`\nFrom: %s (%s)\nhttps://%s/helpdesk/%d",
+		ticketID, title, userName, role, OurDomain, ticketID,
+	)
+}
+
+func TicketDeletedNotification(ticketID uint64, title string) string {
+	return fmt.Sprintf(
+		"🗑️ **Ticket #%d deleted**\n`%s`",
+		ticketID, title,
+	)
+}

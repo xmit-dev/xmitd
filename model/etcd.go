@@ -166,6 +166,7 @@ type Session struct {
 	UserID         uint64                   `cbor:"1,keyasint,omitempty"`
 	CreatedAPIKeys map[protocol.Hash]string `cbor:"2,keyasint,omitempty"`
 	CreatedAt      time.Time                `cbor:"3,keyasint,omitempty"`
+	IsSupport      bool                     `cbor:"4,keyasint,omitempty"` // Cached support team membership
 }
 
 // APIKeyLookup is stored at /a/{key}
@@ -192,6 +193,60 @@ type KeyRequest struct {
 	Key        string        `cbor:"3,keyasint,omitempty"` // Set when approved
 	Name       string        `cbor:"4,keyasint,omitempty"` // Name for the API key
 	SecretHash protocol.Hash `cbor:"5,keyasint,omitempty"` // Hash of the secret held by requester
+}
+
+// TicketStatus represents the state of a support ticket
+type TicketStatus uint8
+
+const (
+	TicketStatusAwaitingCustomer TicketStatus = iota
+	TicketStatusAwaitingSupport
+	TicketStatusClosed
+)
+
+// Ticket is stored at /T/{ID}
+// Message refs are stored at /T/{ID}/m/{messageID} -> TicketMessageRef
+// Message content is stored in S3 at m/{hash} (content-addressable)
+type Ticket struct {
+	ID           uint64       `cbor:"1,keyasint,omitempty"`
+	TeamID       uint64       `cbor:"2,keyasint,omitempty"`
+	Title        string       `cbor:"3,keyasint,omitempty"`
+	CreatedAt    time.Time    `cbor:"4,keyasint,omitempty"`
+	UpdatedAt    time.Time    `cbor:"5,keyasint,omitempty"`
+	Status       TicketStatus `cbor:"6,keyasint,omitempty"`
+	MessageCount uint64       `cbor:"7,keyasint,omitempty"`
+	CreatedBy    uint64       `cbor:"8,keyasint,omitempty"` // User who created the ticket
+}
+
+// TicketMessageRef is stored at /T/{ticketID}/m/{messageID}
+// Points to content-addressable message in S3
+type TicketMessageRef struct {
+	ID          uint64        `cbor:"1,keyasint,omitempty"`
+	TicketID    uint64        `cbor:"2,keyasint,omitempty"`
+	UserID      uint64        `cbor:"3,keyasint,omitempty"`
+	IsAdmin     bool          `cbor:"4,keyasint,omitempty"`
+	ContentHash protocol.Hash `cbor:"5,keyasint,omitempty"` // Hash of content in S3
+	CreatedAt   time.Time     `cbor:"6,keyasint,omitempty"`
+}
+
+// TicketMessage is the full message including content (for API responses)
+type TicketMessage struct {
+	ID        uint64    `cbor:"1,keyasint,omitempty"`
+	TicketID  uint64    `cbor:"2,keyasint,omitempty"`
+	UserID    uint64    `cbor:"3,keyasint,omitempty"`
+	IsAdmin   bool      `cbor:"4,keyasint,omitempty"`
+	Content   string    `cbor:"5,keyasint,omitempty"`
+	CreatedAt time.Time `cbor:"6,keyasint,omitempty"`
+}
+
+// TeamTickets tracks which tickets belong to a team, stored at /T/t/{teamID}
+type TeamTickets struct {
+	Tickets map[uint64]struct{} `cbor:"1,keyasint,omitempty"`
+}
+
+// OpenTickets tracks all non-closed tickets, stored at /T/open
+type OpenTickets struct {
+	Tickets map[uint64]struct{} `cbor:"1,keyasint,omitempty"`
 }
 
 func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge string) (*Challenge, error) {
