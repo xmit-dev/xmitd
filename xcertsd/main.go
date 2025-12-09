@@ -27,13 +27,26 @@ import (
 const maxCertFailures = 10
 
 type server struct {
-	sync.RWMutex
+	sync.Mutex
 	ctx      context.Context
 	lego     *lego.Client
 	etcd     *etcdc.Client
 	stopChs  map[string]chan struct{}
 	wakeChs  map[string]chan struct{}
 	throttle <-chan time.Time
+}
+
+// startHandler starts a cert handler for domain if not already running. Must hold lock.
+func (s *server) startHandler(domain string) {
+	certKey := "/c/" + domain
+	if _, ok := s.stopChs[certKey]; ok {
+		return
+	}
+	stopCh := make(chan struct{})
+	wakeCh := make(chan struct{}, 1)
+	s.stopChs[certKey] = stopCh
+	s.wakeChs[certKey] = wakeCh
+	go s.handle(domain, stopCh, wakeCh)
 }
 
 func (s *server) react(events []*etcdc.Event) {
@@ -49,112 +62,115 @@ func (s *server) react(events []*etcdc.Event) {
 				delete(s.wakeChs, key)
 			}
 		} else {
-			if _, ok := s.stopChs[key]; !ok {
-				stopCh := make(chan struct{})
-				wakeCh := make(chan struct{}, 1)
-				s.stopChs[key] = stopCh
-				s.wakeChs[key] = wakeCh
-				go s.handle(strings.TrimPrefix(key, "/c/"), stopCh, wakeCh)
-			}
+			s.startHandler(strings.TrimPrefix(key, "/c/"))
 		}
 	}
 }
 
 func (s *server) reactDomain(events []*etcdc.Event) {
-	s.RLock()
-	defer s.RUnlock()
+	s.Lock()
+	defer s.Unlock()
 	for _, ev := range events {
 		if ev.Type == etcdc.EventTypeDelete {
 			continue
 		}
 		domain := strings.TrimPrefix(string(ev.Kv.Key), "/d/")
 		certKey := "/c/" + domain
-		if wakeCh, ok := s.wakeChs[certKey]; ok {
+		if _, ok := s.stopChs[certKey]; !ok {
+			s.startHandler(domain)
+			shared.Logger.Info("Started cert handler after domain change", zap.String("domain", domain))
+		} else if wakeCh := s.wakeChs[certKey]; wakeCh != nil {
 			select {
 			case wakeCh <- struct{}{}:
 				shared.Logger.Info("Waking cert handler after domain change", zap.String("domain", domain))
 			default:
-				// Already has a wake pending
 			}
 		}
 	}
 }
 
 func (s *server) handle(domain string, stopCh, wakeCh chan struct{}) {
-	sleep := 0 * time.Second
+	certKey := "/c/" + domain
+	defer func() {
+		s.Lock()
+		delete(s.stopChs, certKey)
+		delete(s.wakeChs, certKey)
+		s.Unlock()
+	}()
+
+	var sleep time.Duration
 	for {
 		select {
 		case <-stopCh:
 			return
 		case <-wakeCh:
 			sleep = 0
-			continue
 		case <-time.After(sleep):
-			// Check if cert issuance is paused for this domain
-			domRecord, _, err := model.GetDomain(s.ctx, s.etcd, domain)
-			if err != nil {
-				shared.Logger.Error("Failed to get domain", zap.String("domain", domain), zap.Error(err))
-			}
-			if domRecord != nil && domRecord.Cert != nil && domRecord.Cert.Paused {
-				shared.Logger.Info("Cert issuance paused, skipping", zap.String("domain", domain))
-				sleep = 1 * time.Hour // Check again in an hour in case it's unpaused
-				continue
-			}
-
-			kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
-			if err != nil {
-				shared.Logger.Error("Failed to get current cert", zap.String("domain", domain), zap.Error(err))
-				continue
-			}
-			if len(kvs.Kvs) == 0 {
-				sleep, err = s.getCert(domain)
-				if err != nil {
-					shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
-				}
-			} else {
-				v := kvs.Kvs[0].Value
-				if len(v) == 0 {
-					// Empty value means cert was requested but not yet obtained
-					sleep, err = s.getCert(domain)
-					if err != nil {
-						shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
-					}
-					continue
-				}
-				t := shared.CertPair{}
-				err = cbor.Unmarshal(v, &t)
-				if err != nil {
-					shared.Logger.Error("Failed to unmarshal cert", zap.String("domain", domain), zap.Error(err))
-				}
-				pair, err := tls.X509KeyPair(t.Cert, t.Key)
-				if err != nil {
-					shared.Logger.Fatal("Failed to load cert", zap.String("domain", domain), zap.Error(err))
-				}
-				cert, err := x509.ParseCertificate(pair.Certificate[0])
-				if err != nil {
-					shared.Logger.Fatal("Failed to parse cert", zap.String("domain", domain), zap.Error(err))
-				}
-				sleep = time.Until(cert.NotAfter) - 168*time.Hour
-				s.clearCertFailures(domain)
+			sleep = s.checkCert(domain)
+			if sleep < 0 {
+				return // paused
 			}
 		}
 	}
 }
 
-func (s *server) getCert(domain string) (time.Duration, error) {
-	<-s.throttle // Rate limit cert issuance
+// checkCert checks and renews cert if needed. Returns sleep duration, or -1 if paused.
+func (s *server) checkCert(domain string) time.Duration {
+	domRecord, _, err := model.GetDomain(s.ctx, s.etcd, domain)
+	if err != nil {
+		shared.Logger.Error("Failed to get domain", zap.String("domain", domain), zap.Error(err))
+		return time.Minute
+	}
+	if domRecord != nil && domRecord.Cert != nil && domRecord.Cert.Paused {
+		shared.Logger.Info("Cert issuance paused, stopping handler", zap.String("domain", domain))
+		return -1
+	}
 
-	// Check domain is reachable before attempting cert issuance
+	kvs, err := s.etcd.Get(s.ctx, "/c/"+domain)
+	if err != nil {
+		shared.Logger.Error("Failed to get current cert", zap.String("domain", domain), zap.Error(err))
+		return time.Minute
+	}
+
+	// No cert or empty value (requested but not obtained) - get one
+	if len(kvs.Kvs) == 0 || len(kvs.Kvs[0].Value) == 0 {
+		sleep, err := s.getCert(domain)
+		if err != nil {
+			shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
+		}
+		return sleep
+	}
+
+	// Parse existing cert to determine renewal time
+	var pair shared.CertPair
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &pair); err != nil {
+		shared.Logger.Error("Failed to unmarshal cert", zap.String("domain", domain), zap.Error(err))
+		return time.Minute
+	}
+	tlsPair, err := tls.X509KeyPair(pair.Cert, pair.Key)
+	if err != nil {
+		shared.Logger.Fatal("Failed to load cert", zap.String("domain", domain), zap.Error(err))
+	}
+	cert, err := x509.ParseCertificate(tlsPair.Certificate[0])
+	if err != nil {
+		shared.Logger.Fatal("Failed to parse cert", zap.String("domain", domain), zap.Error(err))
+	}
+	s.clearCertFailures(domain)
+	return time.Until(cert.NotAfter) - 168*time.Hour
+}
+
+func (s *server) getCert(domain string) (time.Duration, error) {
+	<-s.throttle
+
 	if err := shared.CheckDomainReachable(domain); err != nil {
 		return s.handleCertFailure(domain, err)
 	}
 
-	var domains []string
-	if strings.HasPrefix(domain, "www.") {
-		domains = []string{domain}
-	} else {
-		domains = []string{domain, "www." + domain}
+	domains := []string{domain}
+	if !strings.HasPrefix(domain, "www.") {
+		domains = append(domains, "www."+domain)
 	}
+
 	res, err := s.lego.Certificate.Obtain(certificate.ObtainRequest{
 		Domains: domains,
 		Bundle:  true,
@@ -163,25 +179,21 @@ func (s *server) getCert(domain string) (time.Duration, error) {
 		return s.handleCertFailure(domain, err)
 	}
 
-	// Success - clear any failure status
 	s.clearCertFailures(domain)
 
-	pair := shared.CertPair{
-		Cert: res.Certificate,
-		Key:  res.PrivateKey,
-	}
-	bytes, err := encoding.Mode.Marshal(pair)
+	pair := shared.CertPair{Cert: res.Certificate, Key: res.PrivateKey}
+	data, err := encoding.Mode.Marshal(pair)
 	if err != nil {
 		shared.Logger.Fatal("Failed to marshal cert", zap.String("domain", domain), zap.Error(err))
 	}
-	_, err = s.etcd.Put(s.ctx, "/c/"+domain, string(bytes))
-	if err != nil {
-		return 1 * time.Minute, err
+	if _, err := s.etcd.Put(s.ctx, "/c/"+domain, string(data)); err != nil {
+		return time.Minute, err
 	}
+
 	block, _ := pem.Decode(pair.Cert)
 	crt, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return 1 * time.Minute, err
+		return time.Minute, err
 	}
 	return time.Until(crt.NotAfter) - 168*time.Hour, nil
 }
@@ -196,39 +208,33 @@ func (s *server) clearCertFailures(domain string) {
 		if domRecord == nil || domRecord.Cert == nil {
 			return
 		}
-
 		domRecord.Cert = nil
-
-		ok, setErr := model.UpdateDomain(s.ctx, s.etcd, domRecord, modRev)
-		if setErr != nil {
-			shared.Logger.Error("Failed to update domain", zap.String("domain", domain), zap.Error(setErr))
+		ok, err := model.UpdateDomain(s.ctx, s.etcd, domRecord, modRev)
+		if err != nil {
+			shared.Logger.Error("Failed to update domain", zap.String("domain", domain), zap.Error(err))
 			return
 		}
 		if ok {
 			return
 		}
-		// CAS failed, retry
 	}
 }
 
 func (s *server) handleCertFailure(domain string, certErr error) (time.Duration, error) {
-	var paused bool
 	for {
 		domRecord, modRev, err := model.GetDomain(s.ctx, s.etcd, domain)
 		if err != nil {
 			shared.Logger.Error("Failed to get domain", zap.String("domain", domain), zap.Error(err))
-			return 1 * time.Minute, certErr
+			return time.Minute, certErr
 		}
-
 		if domRecord == nil {
 			shared.Logger.Warn("Domain not found", zap.String("domain", domain))
-			return 1 * time.Minute, certErr
+			return time.Minute, certErr
 		}
 
 		if domRecord.Cert == nil {
 			domRecord.Cert = &model.CertStatus{}
 		}
-
 		domRecord.Cert.Failures++
 		domRecord.Cert.LastFail = time.Now()
 		domRecord.Cert.LastErr = certErr.Error()
@@ -238,31 +244,21 @@ func (s *server) handleCertFailure(domain string, certErr error) (time.Duration,
 			shared.Logger.Warn("Pausing cert issuance after repeated failures",
 				zap.String("domain", domain),
 				zap.Int("failures", domRecord.Cert.Failures))
-
-			// Send Discord notification
 			msg := shared.CertPausedNotification(domain, domRecord.Cert.Failures, domRecord.Cert.LastErr)
-			if notifyErr := shared.SendDiscordNotification(msg); notifyErr != nil {
-				shared.Logger.Error("Failed to send Discord notification", zap.Error(notifyErr))
+			if err := shared.SendDiscordNotification(msg); err != nil {
+				shared.Logger.Error("Failed to send Discord notification", zap.Error(err))
 			}
 		}
 
-		paused = domRecord.Cert.Paused
-
-		ok, setErr := model.UpdateDomain(s.ctx, s.etcd, domRecord, modRev)
-		if setErr != nil {
-			shared.Logger.Error("Failed to update domain", zap.String("domain", domain), zap.Error(setErr))
-			return 1 * time.Minute, certErr
+		ok, err := model.UpdateDomain(s.ctx, s.etcd, domRecord, modRev)
+		if err != nil {
+			shared.Logger.Error("Failed to update domain", zap.String("domain", domain), zap.Error(err))
+			return time.Minute, certErr
 		}
 		if ok {
-			break
+			return time.Minute, certErr
 		}
-		// CAS failed, retry
 	}
-
-	if paused {
-		return 1 * time.Hour, certErr // Long sleep when paused
-	}
-	return 1 * time.Minute, certErr
 }
 
 func main() {
@@ -277,28 +273,21 @@ func main() {
 	if err != nil {
 		shared.Logger.Fatal("Failed to dial etcd", zap.Error(err))
 	}
-	defer func() {
-		_ = etcd.Close()
-	}()
+	defer etcd.Close()
 
-	s, err := concurrency.NewSession(etcd)
+	sess, err := concurrency.NewSession(etcd)
 	if err != nil {
 		shared.Logger.Fatal("Failed to create concurrency session", zap.Error(err))
 	}
-	defer func() {
-		_ = s.Close()
-	}()
+	defer sess.Close()
 
-	e := concurrency.NewElection(s, "/xcertsd")
-	if err := e.Campaign(ctx, hostname); err != nil {
+	election := concurrency.NewElection(sess, "/xcertsd")
+	if err := election.Campaign(ctx, hostname); err != nil {
 		shared.Logger.Fatal("Failed to campaign for election", zap.Error(err))
 	}
+	defer election.Resign(ctx)
 
 	shared.Logger.Info("Elected leader")
-
-	defer func() {
-		_ = e.Resign(ctx)
-	}()
 
 	legoClient, err := certs.Launch(etcd)
 	if err != nil {
@@ -311,24 +300,21 @@ func main() {
 		lego:     legoClient,
 		stopChs:  make(map[string]chan struct{}),
 		wakeChs:  make(map[string]chan struct{}),
-		throttle: time.Tick(200 * time.Millisecond), // 5 certs per second
+		throttle: time.Tick(200 * time.Millisecond),
 	}
 
 	kvs, err := etcd.Get(ctx, "/c/", etcdc.WithPrefix(), etcdc.WithKeysOnly(), etcdc.WithSerializable())
 	if err != nil {
 		shared.Logger.Fatal("Initial get failed", zap.Error(err))
 	}
-	var evs []*etcdc.Event
-	for kv := range kvs.Kvs {
-		evs = append(evs, &etcdc.Event{Type: etcdc.EventTypePut, Kv: kvs.Kvs[kv]})
+	evs := make([]*etcdc.Event, len(kvs.Kvs))
+	for i, kv := range kvs.Kvs {
+		evs[i] = &etcdc.Event{Type: etcdc.EventTypePut, Kv: kv}
 	}
 	srv.react(evs)
 
 	go func() {
-		ch := etcd.Watch(ctx, "/c/",
-			etcdc.WithPrefix(),
-			etcdc.WithKeysOnly(),
-			etcdc.WithRev(kvs.Header.Revision))
+		ch := etcd.Watch(ctx, "/c/", etcdc.WithPrefix(), etcdc.WithKeysOnly(), etcdc.WithRev(kvs.Header.Revision))
 		for ev := range ch {
 			if ev.Canceled {
 				shared.Logger.Fatal("Watch canceled", zap.Error(ev.Err()))
@@ -337,10 +323,8 @@ func main() {
 		}
 	}()
 
-	// Watch domain records to react to unpause events
 	go func() {
-		ch := etcd.Watch(ctx, "/d/", etcdc.WithPrefix())
-		for ev := range ch {
+		for ev := range etcd.Watch(ctx, "/d/", etcdc.WithPrefix()) {
 			if ev.Canceled {
 				shared.Logger.Fatal("Domain watch canceled", zap.Error(ev.Err()))
 			}
@@ -350,6 +334,5 @@ func main() {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	si := <-sig
-	shared.Logger.Info("Received signal", zap.String("signal", si.String()))
+	shared.Logger.Info("Received signal", zap.Stringer("signal", <-sig))
 }
