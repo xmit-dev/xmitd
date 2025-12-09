@@ -56,14 +56,14 @@ type server struct {
 	etcd         *etcdc.Client
 	redis        *redis.Client
 	cache        *memcache.Client
-	clickhouse   driver.Conn
+	clickhouse   driver.Conn // may be nil if ClickHouse unavailable
 	httpLogs     chan httpRequestLog
 	solver       *doh.DoH
 	lego         *lego.Client
 	cliSemaphore chan struct{}
 }
 
-func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header := w.Header()
 	header.Add("Server", "xmit")
 	header.Add("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
@@ -214,57 +214,56 @@ func main() {
 		shared.Logger.Fatal("Failed to launch lego", zap.Error(err))
 	}
 
-	ch, err := clickhouse.Open(&clickhouse.Options{
-		Addr: shared.ClickHouseAddrs,
-		Auth: clickhouse.Auth{
-			Database: shared.ClickHouseDatabase,
-			Username: shared.ClickHouseUsername,
-			Password: shared.ClickHousePassword,
-		},
-	})
-	if err != nil {
-		shared.Logger.Fatal("Failed to connect to ClickHouse", zap.Error(err))
-	}
-	defer func() {
-		_ = ch.Close()
-	}()
-
-	if err := ch.Exec(ctx, fmt.Sprintf(`
-		CREATE TABLE IF NOT EXISTS http_requests ON CLUSTER '%s'
-		(
-			time          DateTime,
-			site          UInt64,
-			domain        String,
-			path          String,
-			user_agent    String,
-			referer       String,
-			type          LowCardinality(String),
-			status        UInt16,
-			content_type  LowCardinality(String),
-			response_size UInt64 DEFAULT 0
-		)
-		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/http_requests', '{replica}')
-		PARTITION BY toDate(time)
-		ORDER BY (time, site, domain)
-	`, shared.ClickHouseCluster)); err != nil {
-		shared.Logger.Fatal("Failed to create http_requests table", zap.Error(err))
-	}
-
-	httpLogs := make(chan httpRequestLog, 10000)
-
-	srv := server{
+	srv := &server{
 		store:        store,
 		etcd:         e,
 		redis:        redis.NewClient(&redis.Options{}),
 		cache:        cache,
-		clickhouse:   ch,
-		httpLogs:     httpLogs,
+		httpLogs:     make(chan httpRequestLog, 10000),
 		solver:       solver,
 		lego:         legoClient,
 		cliSemaphore: make(chan struct{}, 64),
 	}
 
-	go srv.flushHTTPLogs(ctx)
+	// Connect to ClickHouse asynchronously
+	go func() {
+		ch, err := clickhouse.Open(&clickhouse.Options{
+			Addr: shared.ClickHouseAddrs,
+			Auth: clickhouse.Auth{
+				Database: shared.ClickHouseDatabase,
+				Username: shared.ClickHouseUsername,
+				Password: shared.ClickHousePassword,
+			},
+		})
+		if err != nil {
+			shared.Logger.Error("Failed to connect to ClickHouse", zap.Error(err))
+			return
+		}
+
+		if err := ch.Exec(ctx, fmt.Sprintf(`
+			CREATE TABLE IF NOT EXISTS http_requests ON CLUSTER '%s'
+			(
+				time          DateTime,
+				site          UInt64,
+				domain        String,
+				path          String,
+				user_agent    String,
+				referer       String,
+				type          LowCardinality(String),
+				status        UInt16,
+				content_type  LowCardinality(String),
+				response_size UInt64 DEFAULT 0
+			)
+			ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/http_requests', '{replica}')
+			PARTITION BY toDate(time)
+			ORDER BY (time, site, domain)
+		`, shared.ClickHouseCluster)); err != nil {
+			shared.Logger.Error("Failed to create http_requests table", zap.Error(err))
+		}
+
+		srv.clickhouse = ch
+		flushHTTPLogs(ctx, ch, srv.httpLogs)
+	}()
 
 	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
 	if err != nil {

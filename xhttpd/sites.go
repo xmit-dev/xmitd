@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/fxamacker/cbor/v2"
 	gomail "github.com/go-mail/mail"
 	"github.com/google/uuid"
@@ -503,7 +504,9 @@ func (s server) logHTTPRequest(r *http.Request, siteID uint64, domainName string
 	}
 }
 
-func (s server) flushHTTPLogs(ctx context.Context) {
+func flushHTTPLogs(ctx context.Context, ch driver.Conn, logs <-chan httpRequestLog) {
+	defer ch.Close()
+
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -513,7 +516,7 @@ func (s server) flushHTTPLogs(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
-		b, err := s.clickhouse.PrepareBatch(ctx, `INSERT INTO http_requests (time, site, domain, path, user_agent, referer, type, status, content_type, response_size)`)
+		b, err := ch.PrepareBatch(ctx, `INSERT INTO http_requests (time, site, domain, path, user_agent, referer, type, status, content_type, response_size)`)
 		if err != nil {
 			shared.Logger.Warn("Failed to prepare ClickHouse batch", zap.Error(err))
 			return
@@ -536,7 +539,7 @@ func (s server) flushHTTPLogs(ctx context.Context) {
 			return
 		case <-ticker.C:
 			flush()
-		case l := <-s.httpLogs:
+		case l := <-logs:
 			batch = append(batch, l)
 			if len(batch) >= 1000 {
 				flush()

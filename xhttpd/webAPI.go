@@ -1634,6 +1634,10 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if s.clickhouse == nil {
+		http.Error(w, "analytics unavailable", http.StatusServiceUnavailable)
+		return
+	}
 
 	// Verify session
 	if sessionHash == (protocol.Hash{}) {
