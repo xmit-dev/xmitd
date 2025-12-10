@@ -136,6 +136,7 @@ type AnalyticsView struct {
 	Limit       uint64   `cbor:"6,keyasint,omitempty"`
 	Stacked     bool     `cbor:"7,keyasint,omitempty"`
 	SortByCount bool     `cbor:"8,keyasint,omitempty"`
+	SiteIDs     []uint64 `cbor:"9,keyasint,omitempty"`
 }
 
 // User is stored at /u/{ID}
