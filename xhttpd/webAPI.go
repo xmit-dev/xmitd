@@ -1587,7 +1587,7 @@ type AnalyticsFilter struct {
 }
 
 type AnalyticsRequest struct {
-	SiteID      uint64            `cbor:"1,keyasint"`
+	SiteIDs     []uint64          `cbor:"1,keyasint"`
 	Start       time.Time         `cbor:"2,keyasint"`
 	End         time.Time         `cbor:"3,keyasint"`
 	Granularity string            `cbor:"4,keyasint"` // "hour", "day", "month"
@@ -1608,9 +1608,12 @@ type AnalyticsResponse struct {
 	GroupKeys []string          `cbor:"1,keyasint,omitempty"`
 	Buckets   []AnalyticsBucket `cbor:"2,keyasint"`
 	Strings   []string          `cbor:"3,keyasint,omitempty"` // String interning table
+	Start     time.Time         `cbor:"4,keyasint,omitempty"` // Rounded start time for bucket generation
+	End       time.Time         `cbor:"5,keyasint,omitempty"` // Rounded end time for bucket generation
 }
 
 var allowedColumns = map[string]bool{
+	"site":          true,
 	"domain":        true,
 	"path":          true,
 	"type":          true,
@@ -1621,6 +1624,7 @@ var allowedColumns = map[string]bool{
 }
 
 var allowedGroupBy = map[string]bool{
+	"site":         true,
 	"domain":       true,
 	"path":         true,
 	"type":         true,
@@ -1668,14 +1672,9 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		return
 	}
 
-	// Verify user has access to site
-	site, _, err := model.GetSite(r.Context(), s.etcd, req.SiteID)
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	if site == nil {
-		http.Error(w, "site not found", http.StatusNotFound)
+	// Validate site IDs
+	if len(req.SiteIDs) == 0 {
+		http.Error(w, "at least one site ID required", http.StatusBadRequest)
 		return
 	}
 
@@ -1689,9 +1688,21 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		return
 	}
 
-	if _, ok := user.Teams[site.TeamID]; !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+	// Verify user has access to all sites
+	for _, siteID := range req.SiteIDs {
+		site, _, err := model.GetSite(r.Context(), s.etcd, siteID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if site == nil {
+			http.Error(w, fmt.Sprintf("site %d not found", siteID), http.StatusNotFound)
+			return
+		}
+		if _, ok := user.Teams[site.TeamID]; !ok {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 	}
 
 	// Validate time range
@@ -1709,15 +1720,37 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		return
 	}
 
-	// Validate granularity
+	// Validate granularity and round times to boundaries
+	// Truncate start time down, ceil end time up (to include partial buckets)
 	var truncFunc string
 	switch req.Granularity {
 	case "hour":
 		truncFunc = "toStartOfHour(time)"
+		req.Start = req.Start.Truncate(time.Hour)
+		endTrunc := req.End.Truncate(time.Hour)
+		if endTrunc.Before(req.End) {
+			req.End = endTrunc.Add(time.Hour)
+		} else {
+			req.End = endTrunc
+		}
 	case "day":
 		truncFunc = "toStartOfDay(time)"
+		req.Start = req.Start.Truncate(24 * time.Hour)
+		endTrunc := req.End.Truncate(24 * time.Hour)
+		if endTrunc.Before(req.End) {
+			req.End = endTrunc.Add(24 * time.Hour)
+		} else {
+			req.End = endTrunc
+		}
 	case "month":
 		truncFunc = "toStartOfMonth(time)"
+		req.Start = time.Date(req.Start.Year(), req.Start.Month(), 1, 0, 0, 0, 0, time.UTC)
+		endTrunc := time.Date(req.End.Year(), req.End.Month(), 1, 0, 0, 0, 0, time.UTC)
+		if endTrunc.Before(req.End) {
+			req.End = time.Date(req.End.Year(), req.End.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		} else {
+			req.End = endTrunc
+		}
 	case "", "none":
 		truncFunc = ""
 	default:
@@ -1776,9 +1809,9 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		query.WriteString(", ")
 	}
 	query.WriteString(aggFunc)
-	query.WriteString(" AS count FROM http_requests WHERE site = ? AND time >= ? AND time < ?")
+	query.WriteString(" AS count FROM http_requests WHERE site IN (?) AND time >= ? AND time < ?")
 
-	args := []interface{}{req.SiteID, req.Start, req.End}
+	args := []interface{}{req.SiteIDs, req.Start, req.End}
 
 	for _, f := range req.Filters {
 		if len(f.In) > 0 {
@@ -1854,6 +1887,8 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		groupValues := make([]interface{}, len(req.GroupBy))
 		for i, col := range req.GroupBy {
 			switch col {
+			case "site":
+				groupValues[i] = new(uint64)
 			case "status":
 				groupValues[i] = new(uint16)
 			default:
@@ -1874,6 +1909,8 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 			for i, v := range groupValues {
 				var s string
 				switch ptr := v.(type) {
+				case *uint64:
+					s = strconv.FormatUint(*ptr, 10)
 				case *uint16:
 					s = strconv.FormatUint(uint64(*ptr), 10)
 				case *string:
@@ -1896,6 +1933,8 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 		GroupKeys: req.GroupBy,
 		Buckets:   buckets,
 		Strings:   internedStrings,
+		Start:     req.Start,
+		End:       req.End,
 	}
 	respBytes, err := encoding.Mode.Marshal(resp)
 	if err != nil {
