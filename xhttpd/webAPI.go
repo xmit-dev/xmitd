@@ -80,19 +80,22 @@ func (s server) createConnection(ctx context.Context, ws *websocket.Conn, sessio
 }
 
 type Update struct {
-	_     struct{} `cbor:",toarray"`
-	Key   []byte
-	Value *[]byte
+	_       struct{} `cbor:",toarray"`
+	Key     []byte
+	Value   *[]byte
+	QueryID uint64
 }
 
 type WSMessage struct {
 	Loaded  bool      `cbor:"1,keyasint,omitempty"` // Connection fully initialized (transmitted state is complete).
 	Updates []Update  `cbor:"2,keyasint,omitempty"`
 	Errors  []WSError `cbor:"3,keyasint,omitempty"`
+	Acks    []uint64  `cbor:"4,keyasint,omitempty"` // QueryIDs of successfully processed mutations
 }
 
 type WSError struct {
-	Message string `cbor:"1,keyasint"`
+	QueryID uint64 `cbor:"1,keyasint,omitempty"`
+	Message string `cbor:"2,keyasint"`
 }
 
 func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
@@ -134,9 +137,15 @@ func (conn *connection) send(m *WSMessage) error {
 	return conn.ws.Write(conn.ctx, websocket.MessageBinary, b)
 }
 
-func (conn *connection) sendWSError(message string) error {
+func (conn *connection) sendWSError(queryID uint64, message string) error {
 	return conn.send(&WSMessage{
-		Errors: []WSError{{Message: message}},
+		Errors: []WSError{{QueryID: queryID, Message: message}},
+	})
+}
+
+func (conn *connection) sendAck(queryID uint64) error {
+	return conn.send(&WSMessage{
+		Acks: []uint64{queryID},
 	})
 }
 
@@ -757,36 +766,43 @@ func (conn *connection) syncState(sendLoaded bool) error {
 
 func (conn *connection) handleClientUpdates(updates []Update) {
 	for _, u := range updates {
+		qid := u.QueryID
 		var key interface{}
 		if err := cbor.Unmarshal(u.Key, &key); err != nil {
-			_ = conn.sendWSError(fmt.Sprintf("Could not parse key: %v", err))
+			_ = conn.sendWSError(qid, fmt.Sprintf("Could not parse key: %v", err))
 			continue
 		}
 		switch key {
 		case "t":
 			if err := model.StartTeam(conn.ctx, conn.server.etcd, conn.userID, ""); err != nil {
-				_ = conn.sendWSError(fmt.Sprintf("Could not create team: %v", err))
+				_ = conn.sendWSError(qid, fmt.Sprintf("Could not create team: %v", err))
+			} else {
+				_ = conn.sendAck(qid)
 			}
 			continue
 		case "u":
 			if err := model.UpdateUser(conn.ctx, conn.server.etcd, conn.userID, *u.Value); err != nil {
-				_ = conn.sendWSError(fmt.Sprintf("Could not update user: %v", err))
+				_ = conn.sendWSError(qid, fmt.Sprintf("Could not update user: %v", err))
+			} else {
+				_ = conn.sendAck(qid)
 			}
 			continue
 		case "k":
 			if err := model.InsertUserAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, ""); err != nil {
-				_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
+				_ = conn.sendWSError(qid, fmt.Sprintf("Could not create API key: %v", err))
+			} else {
+				_ = conn.sendAck(qid)
 			}
 			continue
 		default:
 			var parts []interface{}
 			var ok bool
 			if parts, ok = key.([]interface{}); !ok {
-				_ = conn.sendWSError("Could not parse key")
+				_ = conn.sendWSError(qid, "Could not parse key")
 				continue
 			}
 			if len(parts) < 2 {
-				_ = conn.sendWSError("Key too short")
+				_ = conn.sendWSError(qid, "Key too short")
 				continue
 			}
 			switch parts[0] {
@@ -794,15 +810,19 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				keyID := protocol.Hash(parts[1].([]byte))
 				if u.Value == nil {
 					if err := model.DeleteAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not delete API key: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete API key: %v", err))
+					} else {
+						_ = conn.sendAck(qid)
 					}
 				} else {
 					var update model.NameOnlyMutation
 					if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-						_ = conn.sendWSError("Could not parse API key update")
+						_ = conn.sendWSError(qid, "Could not parse API key update")
 					} else {
 						if err := model.UpdateAPIKey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
-							_ = conn.sendWSError(fmt.Sprintf("Could not update API key: %v", err))
+							_ = conn.sendWSError(qid, fmt.Sprintf("Could not update API key: %v", err))
+						} else {
+							_ = conn.sendAck(qid)
 						}
 					}
 				}
@@ -810,12 +830,12 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			case "r":
 				// Key request: ["r", requestID]
 				if len(parts) < 2 {
-					_ = conn.sendWSError("Key request ID missing")
+					_ = conn.sendWSError(qid, "Key request ID missing")
 					continue
 				}
 				requestID, ok := parts[1].(string)
 				if !ok {
-					_ = conn.sendWSError("Invalid key request ID")
+					_ = conn.sendWSError(qid, "Invalid key request ID")
 					continue
 				}
 
@@ -830,7 +850,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						built: make(map[string][]byte),
 					}
 					if err := t.Of(key); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not subscribe to key request: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not subscribe to key request: %v", err))
 						continue
 					}
 					// Build updates by comparing new built state with exposed state
@@ -849,28 +869,30 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							conn.exposed[k] = v
 						}
 					}
+					_ = conn.sendAck(qid)
 					continue
 				}
 				var approvalData struct {
 					TeamID *uint64 `cbor:"1,keyasint,omitempty"`
 				}
 				if err := cbor.Unmarshal(*u.Value, &approvalData); err != nil {
-					_ = conn.sendWSError("Could not parse key request approval")
+					_ = conn.sendWSError(qid, "Could not parse key request approval")
 					continue
 				}
 
 				// Approve the key request
 				var apiKey string
+				var approvalErr error
 				if approvalData.TeamID != nil {
 					// Approve for team
 					if err := model.ApproveKeyRequestForTeam(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, *approvalData.TeamID, requestID); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not approve key request for team: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not approve key request for team: %v", err))
 						continue
 					}
 					// Get the created API key from session
 					session, _, err := model.GetSession(conn.ctx, conn.server.etcd, conn.sessionHash)
 					if err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not get session: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not get session: %v", err))
 						continue
 					}
 					// Find the most recently created key
@@ -881,13 +903,13 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				} else {
 					// Approve for user
 					if err := model.ApproveKeyRequestForUser(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, requestID); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not approve key request for user: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not approve key request for user: %v", err))
 						continue
 					}
 					// Get the created API key from session
 					session, _, err := model.GetSession(conn.ctx, conn.server.etcd, conn.sessionHash)
 					if err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not get session: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not get session: %v", err))
 						continue
 					}
 					// Find the most recently created key
@@ -901,17 +923,20 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				for {
 					kr, modRev, err := model.GetKeyRequest(conn.ctx, conn.server.etcd, requestID)
 					if err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not get key request: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not get key request: %v", err))
+						approvalErr = err
 						break
 					}
 					if kr == nil {
-						_ = conn.sendWSError("Key request not found")
+						_ = conn.sendWSError(qid, "Key request not found")
+						approvalErr = fmt.Errorf("key request not found")
 						break
 					}
 					kr.Key = apiKey
 					krBytes, err := encoding.Mode.Marshal(kr)
 					if err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not marshal key request: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not marshal key request: %v", err))
+						approvalErr = err
 						break
 					}
 					txn, err := conn.server.etcd.Txn(conn.ctx).
@@ -919,27 +944,35 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						Then(etcdc.OpPut(model.KeyRequestKey(requestID), string(krBytes))).
 						Commit()
 					if err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not update key request: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not update key request: %v", err))
+						approvalErr = err
 						break
 					}
 					if txn.Succeeded {
 						break
 					}
 				}
+				if approvalErr == nil {
+					_ = conn.sendAck(qid)
+				}
 				continue
 			case "p":
 				keyID := parts[1].(string)
 				if u.Value == nil {
 					if err := model.DeleteWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not delete web passkey: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete web passkey: %v", err))
+					} else {
+						_ = conn.sendAck(qid)
 					}
 				} else {
 					var update model.NameOnlyMutation
 					if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-						_ = conn.sendWSError("Could not parse web passkey update")
+						_ = conn.sendWSError(qid, "Could not parse web passkey update")
 					} else {
 						if err := model.UpdateWebPasskey(conn.ctx, conn.server.etcd, conn.userID, keyID, update); err != nil {
-							_ = conn.sendWSError(fmt.Sprintf("Could not update web passkey: %v", err))
+							_ = conn.sendWSError(qid, fmt.Sprintf("Could not update web passkey: %v", err))
+						} else {
+							_ = conn.sendAck(qid)
 						}
 					}
 				}
@@ -947,26 +980,32 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 			case "i":
 				inviteID := parts[1].(string)
 				if err := model.AcceptInvite(conn.ctx, conn.server.etcd, conn.userID, inviteID); err != nil {
-					_ = conn.sendWSError(fmt.Sprintf("Could not accept invite: %v", err))
+					_ = conn.sendWSError(qid, fmt.Sprintf("Could not accept invite: %v", err))
+				} else {
+					_ = conn.sendAck(qid)
 				}
 				continue
 			case "t":
 				if teamID, ok := parts[1].(uint64); !ok {
-					_ = conn.sendWSError("Could not parse team ID")
+					_ = conn.sendWSError(qid, "Could not parse team ID")
 					continue
 				} else {
 					if len(parts) == 2 {
 						if u.Value == nil {
 							if err := model.DeleteTeam(conn.ctx, conn.server.etcd, conn.userID, teamID); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not delete team: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete team: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 						} else {
 							var update model.NameOnlyMutation
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse team update")
+								_ = conn.sendWSError(qid, "Could not parse team update")
 							} else {
 								if err := model.UpdateTeam(conn.ctx, conn.server.etcd, conn.userID, teamID, update); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not update team: %v", err))
+									_ = conn.sendWSError(qid, fmt.Sprintf("Could not update team: %v", err))
+								} else {
+									_ = conn.sendAck(qid)
 								}
 							}
 						}
@@ -975,36 +1014,44 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						switch parts[2] {
 						case "k":
 							if err := model.InsertTeamAPIKey(conn.ctx, conn.server.etcd, conn.sessionHash, conn.userID, teamID, ""); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not create API key: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not create API key: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 							continue
 						case "i":
 							if _, err := model.InsertTeamInvite(conn.ctx, conn.server.etcd, conn.userID, teamID); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not create invite: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not create invite: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 							continue
 						case "s":
 							if u.Value == nil {
-								_ = conn.sendWSError("Team settings update missing")
+								_ = conn.sendWSError(qid, "Team settings update missing")
 								continue
 							}
 							var update model.SettingsMutation
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse team settings update")
+								_ = conn.sendWSError(qid, "Could not parse team settings update")
 								continue
 							}
 							if err := model.UpdateDefaultSettings(conn.ctx, conn.server.etcd, conn.userID, teamID, update); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not update default settings: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not update default settings: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 							continue
 						case "u":
 							if len(parts) < 4 {
-								_ = conn.sendWSError("Team user key too short")
+								_ = conn.sendWSError(qid, "Team user key too short")
 							} else {
 								if removedUserID, ok := parts[3].(uint64); !ok {
-									_ = conn.sendWSError("Could not parse team user ID")
+									_ = conn.sendWSError(qid, "Could not parse team user ID")
 								} else if err := model.RemoveMember(conn.ctx, conn.server.etcd, conn.userID, teamID, removedUserID); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not remove member: %v", err))
+									_ = conn.sendWSError(qid, fmt.Sprintf("Could not remove member: %v", err))
+								} else {
+									_ = conn.sendAck(qid)
 								}
 							}
 							continue
@@ -1015,42 +1062,50 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 				// Analytics view: ["v", viewName]
 				viewName, ok := parts[1].(string)
 				if !ok {
-					_ = conn.sendWSError("Could not parse analytics view name")
+					_ = conn.sendWSError(qid, "Could not parse analytics view name")
 					continue
 				}
 				if u.Value == nil {
 					if err := model.DeleteAnalyticsView(conn.ctx, conn.server.etcd, conn.userID, viewName); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not delete analytics view: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete analytics view: %v", err))
+					} else {
+						_ = conn.sendAck(qid)
 					}
 				} else {
 					var view model.AnalyticsView
 					if err := cbor.Unmarshal(*u.Value, &view); err != nil {
-						_ = conn.sendWSError("Could not parse analytics view")
+						_ = conn.sendWSError(qid, "Could not parse analytics view")
 					} else {
 						if err := model.SaveAnalyticsView(conn.ctx, conn.server.etcd, conn.userID, viewName, view); err != nil {
-							_ = conn.sendWSError(fmt.Sprintf("Could not save analytics view: %v", err))
+							_ = conn.sendWSError(qid, fmt.Sprintf("Could not save analytics view: %v", err))
+						} else {
+							_ = conn.sendAck(qid)
 						}
 					}
 				}
 				continue
 			case "s":
 				if siteID, ok := parts[1].(uint64); !ok {
-					_ = conn.sendWSError("Could not parse site ID")
+					_ = conn.sendWSError(qid, "Could not parse site ID")
 					continue
 				} else {
 					switch len(parts) {
 					case 2:
 						if u.Value == nil {
 							if err := model.DeleteSite(conn.ctx, conn.server.etcd, conn.userID, siteID); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not delete site: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete site: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 						} else {
 							var update model.NameOnlyMutation
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse site update")
+								_ = conn.sendWSError(qid, "Could not parse site update")
 							} else {
 								if err := model.UpdateSite(conn.ctx, conn.server.etcd, conn.userID, siteID, update); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not update site: %v", err))
+									_ = conn.sendWSError(qid, fmt.Sprintf("Could not update site: %v", err))
+								} else {
+									_ = conn.sendAck(qid)
 								}
 							}
 						}
@@ -1059,16 +1114,18 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						switch parts[2] {
 						case "s":
 							if u.Value == nil {
-								_ = conn.sendWSError("Site settings update missing")
+								_ = conn.sendWSError(qid, "Site settings update missing")
 								continue
 							}
 							var update model.SettingsMutation
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse site settings update")
+								_ = conn.sendWSError(qid, "Could not parse site settings update")
 								continue
 							}
 							if err := model.UpdateSiteSettings(conn.ctx, conn.server.etcd, conn.userID, siteID, update); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not update site settings: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not update site settings: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 							continue
 						}
@@ -1076,61 +1133,72 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						switch parts[2] {
 						case "u":
 							if uploadID, ok := parts[3].(uint64); !ok {
-								_ = conn.sendWSError("Could not parse site subkey ID")
+								_ = conn.sendWSError(qid, "Could not parse site subkey ID")
 							} else {
 								if u.Value == nil {
 									if err := model.DeleteUpload(conn.ctx, conn.server.etcd, conn.userID, siteID, uploadID); err != nil {
-										_ = conn.sendWSError(fmt.Sprintf("Could not delete upload: %v", err))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete upload: %v", err))
+									} else {
+										_ = conn.sendAck(qid)
 									}
 								} else if err := model.LaunchUpload(conn.ctx, conn.server.etcd, conn.userID, siteID, uploadID); err != nil {
-									_ = conn.sendWSError(fmt.Sprintf("Could not launch upload: %v", err))
+									_ = conn.sendWSError(qid, fmt.Sprintf("Could not launch upload: %v", err))
+								} else {
+									_ = conn.sendAck(qid)
 								}
 							}
 							continue
 						case "d":
 							if domain, ok := parts[3].(string); !ok {
-								_ = conn.sendWSError("Could not parse domain")
+								_ = conn.sendWSError(qid, "Could not parse domain")
 							} else {
 								if u.Value == nil {
 									if err := model.UnmapDomain(conn.ctx, conn.server.etcd, conn.userID, siteID, domain); err != nil {
-										_ = conn.sendWSError(fmt.Sprintf("Could not unmap domain: %v", err))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Could not unmap domain: %v", err))
+									} else {
+										_ = conn.sendAck(qid)
 									}
 								} else {
 									var teamID uint64
+									var domainErr error
 									for _, suffix := range shared.FreeForAllSuffixes {
 										if strings.HasSuffix(domain, suffix) {
 											site, _, err := model.GetSite(conn.ctx, conn.server.etcd, siteID)
 											if err != nil {
-												_ = conn.sendWSError(fmt.Sprintf("Could not get site: %v", err))
-												continue
+												_ = conn.sendWSError(qid, fmt.Sprintf("Could not get site: %v", err))
+												domainErr = err
+												break
 											}
 											teamID = site.TeamID
 										}
 									}
+									if domainErr != nil {
+										continue
+									}
 									if teamID == 0 {
 										var err error
 										if teamID, err = conn.server.findTeamID(conn.ctx, domain); err != nil {
-											_ = conn.sendWSError(err.Error())
+											_ = conn.sendWSError(qid, err.Error())
 											continue
 										}
 									}
 									// Check if cert issuance is paused for this domain
 									domRecord, _, _ := model.GetDomain(conn.ctx, conn.server.etcd, domain)
 									if domRecord != nil && domRecord.Cert != nil && domRecord.Cert.Paused {
-										_ = conn.sendWSError(fmt.Sprintf("Certificate issuance is paused for %s after %d failures. To unpause: https://%s/api/unpause/%s", domain, domRecord.Cert.Failures, shared.OurDomain, domain))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Certificate issuance is paused for %s after %d failures. To unpause: https://%s/api/unpause/%s", domain, domRecord.Cert.Failures, shared.OurDomain, domain))
 										continue
 									}
 
 									certKvs, err := conn.server.etcd.Get(conn.ctx, fmt.Sprintf("/c/%s", domain), etcdc.WithKeysOnly(), etcdc.WithSerializable())
 									if err != nil {
-										_ = conn.sendWSError(fmt.Sprintf("Could not get cert: %v", err))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Could not get cert: %v", err))
 										continue
 									}
 									if len(certKvs.Kvs) == 0 {
 										// Check domain is reachable before attempting cert issuance
 										if err := shared.CheckDomainReachable(domain); err != nil {
 											conn.trackCertFailure(domain, err)
-											_ = conn.sendWSError(fmt.Sprintf("Domain not reachable: %v", err))
+											_ = conn.sendWSError(qid, fmt.Sprintf("Domain not reachable: %v", err))
 											continue
 										}
 
@@ -1147,7 +1215,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 										if err != nil {
 											// Track the failure
 											conn.trackCertFailure(domain, err)
-											_ = conn.sendWSError(fmt.Sprintf("Could not obtain cert: %v", err))
+											_ = conn.sendWSError(qid, fmt.Sprintf("Could not obtain cert: %v", err))
 											continue
 										}
 										// Success - clear any failure status
@@ -1159,26 +1227,30 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 										}
 										b, err := encoding.Mode.Marshal(pair)
 										if err != nil {
-											_ = conn.sendWSError(fmt.Sprintf("Could not marshal cert: %v", err))
+											_ = conn.sendWSError(qid, fmt.Sprintf("Could not marshal cert: %v", err))
 											continue
 										}
 										_, err = conn.server.etcd.Put(conn.ctx, "/c/"+domain, string(b))
 										if err != nil {
-											_ = conn.sendWSError(fmt.Sprintf("Could not save cert: %v", err))
+											_ = conn.sendWSError(qid, fmt.Sprintf("Could not save cert: %v", err))
 											continue
 										}
 									}
 									if err := model.MapDomain(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID, domain); err != nil {
-										_ = conn.sendWSError(fmt.Sprintf("Could not map domain: %v", err))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Could not map domain: %v", err))
+									} else {
+										_ = conn.sendAck(qid)
 									}
 								}
 								continue
 							}
 						case "t":
 							if teamID, ok := parts[3].(uint64); !ok {
-								_ = conn.sendWSError("Could not parse team ID")
+								_ = conn.sendWSError(qid, "Could not parse team ID")
 							} else if err := model.TransferSite(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not transfer: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not transfer: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
 							}
 							continue
 						}
@@ -1190,7 +1262,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					// Check if this is a create or update by looking at the value
 					teamOrTicketID, ok := parts[1].(uint64)
 					if !ok {
-						_ = conn.sendWSError("Could not parse ID")
+						_ = conn.sendWSError(qid, "Could not parse ID")
 						continue
 					}
 
@@ -1202,14 +1274,14 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							Message *string             `cbor:"3,keyasint,omitempty"`
 						}
 						if err := cbor.Unmarshal(*u.Value, &createReq); err != nil {
-							_ = conn.sendWSError("Could not parse request")
+							_ = conn.sendWSError(qid, "Could not parse request")
 							continue
 						}
 
 						// Try to get it as a ticket first
 						ticket, _, err := model.GetTicket(conn.ctx, conn.server.etcd, teamOrTicketID)
 						if err != nil {
-							_ = conn.sendWSError(fmt.Sprintf("Could not get ticket: %v", err))
+							_ = conn.sendWSError(qid, fmt.Sprintf("Could not get ticket: %v", err))
 							continue
 						}
 
@@ -1220,29 +1292,32 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								Status *model.TicketStatus `cbor:"2,keyasint,omitempty"`
 							}
 							if err := cbor.Unmarshal(*u.Value, &update); err != nil {
-								_ = conn.sendWSError("Could not parse ticket update")
+								_ = conn.sendWSError(qid, "Could not parse ticket update")
 								continue
 							}
 							// Check access - team member or support team
 							_, isTeamMember := conn.teams[ticket.TeamID]
 							if !isTeamMember && !conn.isSupport {
-								_ = conn.sendWSError("Not authorized")
+								_ = conn.sendWSError(qid, "Not authorized")
 								continue
 							}
 							oldStatus := ticket.Status
 							if err := model.UpdateTicket(conn.ctx, conn.server.etcd, teamOrTicketID, update.Title, update.Status, false); err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not update ticket: %v", err))
-							} else if update.Status != nil && *update.Status != oldStatus {
-								// Notify Discord of status change
-								go func() {
-									msg := shared.TicketStatusNotification(
-										ticket.ID, ticket.Title,
-										ticketStatusName(oldStatus), ticketStatusName(*update.Status),
-									)
-									if err := shared.SendDiscordNotification(msg); err != nil {
-										log.Printf("Failed to send Discord notification: %v", err)
-									}
-								}()
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not update ticket: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
+								if update.Status != nil && *update.Status != oldStatus {
+									// Notify Discord of status change
+									go func() {
+										msg := shared.TicketStatusNotification(
+											ticket.ID, ticket.Title,
+											ticketStatusName(oldStatus), ticketStatusName(*update.Status),
+										)
+										if err := shared.SendDiscordNotification(msg); err != nil {
+											log.Printf("Failed to send Discord notification: %v", err)
+										}
+									}()
+								}
 							}
 						} else {
 							// This is a create request - teamOrTicketID is the team ID
@@ -1250,7 +1325,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							// Verify user is a member of the team
 							_, isTeamMember := conn.teams[teamID]
 							if !isTeamMember {
-								_ = conn.sendWSError("Not a member of this team")
+								_ = conn.sendWSError(qid, "Not a member of this team")
 								continue
 							}
 							title := "New Support Ticket"
@@ -1259,38 +1334,42 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							}
 							ticket, err := model.CreateTicket(conn.ctx, conn.server.etcd, teamID, conn.userID, title)
 							if err != nil {
-								_ = conn.sendWSError(fmt.Sprintf("Could not create ticket: %v", err))
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not create ticket: %v", err))
 							} else {
 								go shared.SendDiscordNotification(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
 								// Add initial message if provided
 								if createReq.Message != nil && *createReq.Message != "" {
 									if contentHash, err := conn.storeTicketMessage(*createReq.Message); err != nil {
-										_ = conn.sendWSError(fmt.Sprintf("Could not store initial message: %v", err))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Could not store initial message: %v", err))
+										continue
 									} else if _, err := model.AddTicketMessage(conn.ctx, conn.server.etcd, ticket.ID, conn.userID, false, contentHash, nil); err != nil {
-										_ = conn.sendWSError(fmt.Sprintf("Could not add initial message: %v", err))
+										_ = conn.sendWSError(qid, fmt.Sprintf("Could not add initial message: %v", err))
+										continue
 									}
 								}
+								_ = conn.sendAck(qid)
 							}
 						}
 					} else {
 						// Delete ticket - only support team can delete
 						if !conn.isSupport {
-							_ = conn.sendWSError("Only support team can delete tickets")
+							_ = conn.sendWSError(qid, "Only support team can delete tickets")
 							continue
 						}
 						ticket, _, err := model.GetTicket(conn.ctx, conn.server.etcd, teamOrTicketID)
 						if err != nil {
-							_ = conn.sendWSError(fmt.Sprintf("Could not get ticket: %v", err))
+							_ = conn.sendWSError(qid, fmt.Sprintf("Could not get ticket: %v", err))
 							continue
 						}
 						if ticket == nil {
-							_ = conn.sendWSError("Ticket not found")
+							_ = conn.sendWSError(qid, "Ticket not found")
 							continue
 						}
 						if err := model.DeleteTicket(conn.ctx, conn.server.etcd, teamOrTicketID); err != nil {
-							_ = conn.sendWSError(fmt.Sprintf("Could not delete ticket: %v", err))
+							_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete ticket: %v", err))
 						} else {
 							go shared.SendDiscordNotification(shared.TicketDeletedNotification(ticket.ID, ticket.Title))
+							_ = conn.sendAck(qid)
 						}
 					}
 					continue
@@ -1299,11 +1378,11 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					// Add message: ["T", ticketID, "m"]
 					ticketID, ok := parts[1].(uint64)
 					if !ok {
-						_ = conn.sendWSError("Could not parse ticket ID")
+						_ = conn.sendWSError(qid, "Could not parse ticket ID")
 						continue
 					}
 					if u.Value == nil {
-						_ = conn.sendWSError("Message content required")
+						_ = conn.sendWSError(qid, "Message content required")
 						continue
 					}
 					// Value is an object with content and optional status
@@ -1312,60 +1391,63 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						Status  *model.TicketStatus `cbor:"2,keyasint,omitempty"`
 					}
 					if err := cbor.Unmarshal(*u.Value, &msg); err != nil {
-						_ = conn.sendWSError("Could not parse message")
+						_ = conn.sendWSError(qid, "Could not parse message")
 						continue
 					}
 					if msg.Content == "" {
-						_ = conn.sendWSError("Empty message")
+						_ = conn.sendWSError(qid, "Empty message")
 						continue
 					}
 
 					// Check access to ticket
 					ticket, _, err := model.GetTicket(conn.ctx, conn.server.etcd, ticketID)
 					if err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not get ticket: %v", err))
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not get ticket: %v", err))
 						continue
 					}
 					if ticket == nil {
-						_ = conn.sendWSError("Ticket not found")
+						_ = conn.sendWSError(qid, "Ticket not found")
 						continue
 					}
 
 					// Check access - team member or support team
 					_, isTeamMember := conn.teams[ticket.TeamID]
 					if !isTeamMember && !conn.isSupport {
-						_ = conn.sendWSError("Not authorized")
+						_ = conn.sendWSError(qid, "Not authorized")
 						continue
 					}
 
 					// Store message content
 					contentHash, err := conn.storeTicketMessage(msg.Content)
 					if err != nil {
-						_ = conn.sendWSError(err.Error())
+						_ = conn.sendWSError(qid, err.Error())
 						continue
 					}
 
 					// Add message ref to etcd atomically
 					oldStatus := ticket.Status
 					if _, err := model.AddTicketMessage(conn.ctx, conn.server.etcd, ticketID, conn.userID, conn.isSupport, contentHash, msg.Status); err != nil {
-						_ = conn.sendWSError(fmt.Sprintf("Could not add message: %v", err))
-					} else if msg.Status != nil && *msg.Status != oldStatus {
-						// Notify Discord of status change
-						go func() {
-							notification := shared.TicketStatusNotification(
-								ticket.ID, ticket.Title,
-								ticketStatusName(oldStatus), ticketStatusName(*msg.Status),
-							)
-							if err := shared.SendDiscordNotification(notification); err != nil {
-								log.Printf("Failed to send Discord notification: %v", err)
-							}
-						}()
+						_ = conn.sendWSError(qid, fmt.Sprintf("Could not add message: %v", err))
+					} else {
+						_ = conn.sendAck(qid)
+						if msg.Status != nil && *msg.Status != oldStatus {
+							// Notify Discord of status change
+							go func() {
+								notification := shared.TicketStatusNotification(
+									ticket.ID, ticket.Title,
+									ticketStatusName(oldStatus), ticketStatusName(*msg.Status),
+								)
+								if err := shared.SendDiscordNotification(notification); err != nil {
+									log.Printf("Failed to send Discord notification: %v", err)
+								}
+							}()
+						}
 					}
 					continue
 				}
 			}
 		}
-		_ = conn.sendWSError(fmt.Sprintf("Unknown mutation key %v", key))
+		_ = conn.sendWSError(qid, fmt.Sprintf("Unknown mutation key %v", key))
 	}
 }
 
