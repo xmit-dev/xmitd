@@ -72,6 +72,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Add("Referrer-Policy", "no-referrer")
 	header.Add("Alt-Svc", "h3=\":443\"; ma=3600")
 	header.Add("Accept-Ranges", "bytes")
+	if serveACMEChallenge(w, r, s.etcd) {
+		return
+	}
 	hostname := strings.SplitN(r.Host, ":", 2)[0]
 	if hostname == shared.OurDomain {
 		if r.URL.Path == "/.well-known/web-publication-protocol" {
@@ -153,31 +156,35 @@ type httpHandler struct {
 	etcd *etcdc.Client
 }
 
-func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	if path == "/.well-known/acme-challenge/xmit" {
+func serveACMEChallenge(w http.ResponseWriter, r *http.Request, etcd *etcdc.Client) bool {
+	if !strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+		return false
+	}
+	token := strings.TrimPrefix(r.URL.Path, "/.well-known/acme-challenge/")
+	if token == "xmit" {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte(shared.OurDomain))
-		return
+		return true
 	}
-	if strings.HasPrefix(path, "/.well-known/acme-challenge/") {
-		token := strings.TrimPrefix(path, "/.well-known/acme-challenge/")
-		resp, err := h.etcd.Get(r.Context(), "/A/"+string(r.Host)+"/"+token)
-		if err != nil {
-			log.Printf("Could not get challenge: %v", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		kvs := resp.Kvs
-		if len(kvs) == 0 {
-			log.Printf("No challenge found")
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write(kvs[0].Value); err != nil {
-			log.Printf("Could not write challenge: %v", err)
-		}
+	host := strings.SplitN(r.Host, ":", 2)[0]
+	resp, err := etcd.Get(r.Context(), "/A/"+host+"/"+token)
+	if err != nil {
+		log.Printf("Could not get challenge: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	if len(resp.Kvs) == 0 {
+		log.Printf("No challenge found")
+		http.NotFound(w, r)
+		return true
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(resp.Kvs[0].Value)
+	return true
+}
+
+func (h httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if serveACMEChallenge(w, r, h.etcd) {
 		return
 	}
 	w.Header().Add("Alt-Svc", "h3=\":443\"; ma=3600")
