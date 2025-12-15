@@ -27,6 +27,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
 	"github.com/xmit-co/xmitd/certs"
+	"github.com/xmit-co/xmitd/model"
 	"github.com/xmit-co/xmitd/shared"
 	"github.com/xmit-co/xmitd/storage"
 	etcdc "go.etcd.io/etcd/client/v3"
@@ -367,9 +368,19 @@ func main() {
 				}
 			}
 			if len(resp.Kvs) == 0 || resp.Kvs[0].Value == nil {
-				ch := e.Watch(info.Context(), "/c/"+certName, etcdc.WithRev(resp.Header.Revision))
+				// Subscribe to redis before checking domain to avoid race condition
+				sub := srv.redis.Subscribe(info.Context(), "/c/"+certName)
+				defer sub.Close()
+				// Check if domain exists before waiting for certificate
+				domain, _, err := model.GetDomain(info.Context(), e, certName)
+				if err != nil {
+					return nil, err
+				}
+				if domain == nil {
+					return nil, fmt.Errorf("domain %s does not exist", certName)
+				}
 				select {
-				case <-ch:
+				case <-sub.Channel():
 					resp, err = e.Get(info.Context(), "/c/"+certName, etcdc.WithSerializable())
 					if err != nil {
 						return nil, err
