@@ -156,7 +156,17 @@ func (s *server) checkCert(domain string) time.Duration {
 		shared.Logger.Fatal("Failed to parse cert", zap.String("domain", domain), zap.Error(err))
 	}
 	s.clearCertFailures(domain)
-	return time.Until(cert.NotAfter) - 168*time.Hour
+
+	// Renew if within 7 days of expiry
+	renewalTime := time.Until(cert.NotAfter) - 168*time.Hour
+	if renewalTime <= 0 {
+		sleep, err := s.getCert(domain)
+		if err != nil {
+			shared.Logger.Warn("Failed to renew cert", zap.String("domain", domain), zap.Error(err))
+		}
+		return sleep
+	}
+	return renewalTime
 }
 
 func (s *server) getCert(domain string) (time.Duration, error) {
