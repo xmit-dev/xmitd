@@ -98,7 +98,7 @@ func fast(w dns.ResponseWriter, r *dns.Msg) {
 					Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 					A:   ip,
 				})
-			} else if name != fast4 && ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
+			} else if name != fast4 && ip.To4() == nil && ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
 				m.Answer = append(m.Answer, &dns.AAAA{
 					Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 					AAAA: ip,
@@ -136,7 +136,7 @@ func fast(w dns.ResponseWriter, r *dns.Msg) {
 					Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 					A:   ip,
 				})
-			} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
+			} else if ip.To4() == nil && ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
 				m.Answer = append(m.Answer, &dns.AAAA{
 					Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 					AAAA: ip,
@@ -215,7 +215,7 @@ func xmit(w dns.ResponseWriter, r *dns.Msg) {
 					Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 					A:   ip,
 				})
-			} else if ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
+			} else if ip.To4() == nil && ip.To16() != nil && (r.Question[0].Qtype == dns.TypeAAAA || r.Question[0].Qtype == dns.TypeANY) {
 				m.Answer = append(m.Answer, &dns.AAAA{
 					Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
 					AAAA: ip,
