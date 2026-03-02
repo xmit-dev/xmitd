@@ -246,7 +246,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionH
 			internalError(w, err)
 			return
 		}
-		go shared.SendDiscordNotification(shared.AccountCreatedNotification(userID))
+		go shared.SendNotification(shared.AccountCreatedNotification(userID))
 		sessionKey := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, sessionKey[:]); err != nil {
 			internalError(w, err)
@@ -1307,14 +1307,13 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							} else {
 								_ = conn.sendAck(qid)
 								if update.Status != nil && *update.Status != oldStatus {
-									// Notify Discord of status change
 									go func() {
 										msg := shared.TicketStatusNotification(
 											ticket.ID, ticket.Title,
 											ticketStatusName(oldStatus), ticketStatusName(*update.Status),
 										)
-										if err := shared.SendDiscordNotification(msg); err != nil {
-											log.Printf("Failed to send Discord notification: %v", err)
+										if err := shared.SendNotification(msg); err != nil {
+											log.Printf("Failed to send notification: %v", err)
 										}
 									}()
 								}
@@ -1336,7 +1335,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							if err != nil {
 								_ = conn.sendWSError(qid, fmt.Sprintf("Could not create ticket: %v", err))
 							} else {
-								go shared.SendDiscordNotification(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
+								go shared.SendNotification(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
 								// Add initial message if provided
 								if createReq.Message != nil && *createReq.Message != "" {
 									if contentHash, err := conn.storeTicketMessage(*createReq.Message); err != nil {
@@ -1368,7 +1367,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						if err := model.DeleteTicket(conn.ctx, conn.server.etcd, teamOrTicketID); err != nil {
 							_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete ticket: %v", err))
 						} else {
-							go shared.SendDiscordNotification(shared.TicketDeletedNotification(ticket.ID, ticket.Title))
+							go shared.SendNotification(shared.TicketDeletedNotification(ticket.ID, ticket.Title))
 							_ = conn.sendAck(qid)
 						}
 					}
@@ -1431,14 +1430,13 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 					} else {
 						_ = conn.sendAck(qid)
 						if msg.Status != nil && *msg.Status != oldStatus {
-							// Notify Discord of status change
 							go func() {
 								notification := shared.TicketStatusNotification(
 									ticket.ID, ticket.Title,
 									ticketStatusName(oldStatus), ticketStatusName(*msg.Status),
 								)
-								if err := shared.SendDiscordNotification(notification); err != nil {
-									log.Printf("Failed to send Discord notification: %v", err)
+								if err := shared.SendNotification(notification); err != nil {
+									log.Printf("Failed to send notification: %v", err)
 								}
 							}()
 						}
@@ -1503,10 +1501,9 @@ func (conn *connection) trackCertFailure(domain string, certErr error) {
 			domRecord.Cert.Paused = true
 			log.Printf("Pausing cert issuance for %s after %d failures", domain, domRecord.Cert.Failures)
 
-			// Send Discord notification
 			msg := shared.CertPausedNotification(domain, domRecord.Cert.Failures, domRecord.Cert.LastErr)
-			if notifyErr := shared.SendDiscordNotification(msg); notifyErr != nil {
-				log.Printf("Failed to send Discord notification: %v", notifyErr)
+			if notifyErr := shared.SendNotification(msg); notifyErr != nil {
+				log.Printf("Failed to send notification: %v", notifyErr)
 			}
 		}
 

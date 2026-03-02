@@ -1,0 +1,14 @@
+[Service]
+ExecStart=/usr/local/bin/xmond
+NoNewPrivileges=true
+Restart=always
+RestartSec=1s
+User=xmond
+Group=xmond
+EnvironmentFile=/etc/secrets.env
+
+[Install]
+WantedBy=multi-user.target
+
+[Unit]
+After=network.target

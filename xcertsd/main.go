@@ -255,8 +255,8 @@ func (s *server) handleCertFailure(domain string, certErr error) (time.Duration,
 				zap.String("domain", domain),
 				zap.Int("failures", domRecord.Cert.Failures))
 			msg := shared.CertPausedNotification(domain, domRecord.Cert.Failures, domRecord.Cert.LastErr)
-			if err := shared.SendDiscordNotification(msg); err != nil {
-				shared.Logger.Error("Failed to send Discord notification", zap.Error(err))
+			if err := shared.SendNotification(msg); err != nil {
+				shared.Logger.Error("Failed to send notification", zap.Error(err))
 			}
 		}
 
