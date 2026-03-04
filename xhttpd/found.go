@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/crypto/nacl/sign"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -56,7 +57,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 	reader := http.MaxBytesReader(w, r.Body, 1152*1024) // 1MB and then some
 	var req foundRequest
 	if err := cbor.NewDecoder(reader).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 	_ = reader.Close()
@@ -72,7 +73,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		}
 		var update foundUpdatePayload
 		if err := cbor.Unmarshal(payload, &update); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
 		if math.Abs(time.Since(update.Timestamp).Seconds()) > 60.0 {
@@ -116,7 +117,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		}
 		var get foundGetPayload
 		if err := cbor.Unmarshal(payload, &get); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
 		if math.Abs(time.Since(get.Timestamp).Seconds()) > 60.0 {
@@ -159,7 +160,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 		}
 		var rekey foundRekeyPayload
 		if err := cbor.Unmarshal(payload, &rekey); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
 		if math.Abs(time.Since(rekey.Timestamp).Seconds()) > 60.0 {
@@ -207,6 +208,11 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pub.Redir != "" {
+		u, err := url.Parse(pub.Redir)
+		if err != nil || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
+			http.Error(w, "Invalid redirect", http.StatusBadRequest)
+			return
+		}
 		http.Redirect(w, r, pub.Redir, http.StatusFound)
 		return
 	}
@@ -217,6 +223,11 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		payload = []byte(pub.HTML)
 	} else {
 		if pub.MIME != "" {
+			mediaType, _, _ := mime.ParseMediaType(pub.MIME)
+			if mediaType == "" || strings.HasPrefix(mediaType, "text/html") || strings.HasPrefix(mediaType, "application/xhtml") {
+				http.Error(w, "Invalid content type", http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", pub.MIME)
 		}
 		payload = pub.Bytes

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -67,11 +68,11 @@ func (s server) serveFastDNS(w http.ResponseWriter, r *http.Request) {
 
 	record, err := s.loadDNSRecord(r.Context(), path)
 	if err != nil && err != storage.ErrMissing {
-		http.Error(w, "Error checking existing record: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	if record.Password != "" && record.Password != password {
+	if record.Password != "" && subtle.ConstantTimeCompare([]byte(record.Password), []byte(password)) != 1 {
 		w.Header().Set("WWW-Authenticate", `Basic realm="FastDNS"`)
 		http.Error(w, "Invalid password", http.StatusUnauthorized)
 		return
@@ -111,12 +112,12 @@ func (s server) serveFastDNS(w http.ResponseWriter, r *http.Request) {
 
 		data, err := encoding.Mode.Marshal(newRecord)
 		if err != nil {
-			http.Error(w, "Error encoding record: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
 
 		if err := s.store.Put(r.Context(), path, data); err != nil {
-			http.Error(w, "Error storing record: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
 
@@ -126,7 +127,7 @@ func (s server) serveFastDNS(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodDelete:
 		if err := s.store.Delete(r.Context(), path); err != nil {
-			http.Error(w, "Error deleting record: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

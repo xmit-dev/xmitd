@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -47,7 +48,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 
 	if domain == nil {
 		if strings.HasPrefix(r.Host, "www.") {
-			http.Redirect(w, r, "https://"+r.Host[4:]+r.URL.Path, http.StatusMovedPermanently)
+			http.Redirect(w, r, "https://"+domainName[4:]+r.URL.Path, http.StatusMovedPermanently)
 			return
 		}
 		http.NotFound(w, r)
@@ -81,7 +82,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if pass != site.Settings.Password {
+		if subtle.ConstantTimeCompare([]byte(pass), []byte(site.Settings.Password)) != 1 {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -95,7 +96,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 				http.SetCookie(w, &http.Cookie{
 					Name:     "bundle",
 					Value:    inURL[1],
-					Domain:   r.Host,
+					Domain:   domainName,
 					Path:     "/",
 					Secure:   true,
 					HttpOnly: true,

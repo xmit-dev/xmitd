@@ -259,8 +259,16 @@ func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge st
 	if len(kvs.Kvs) == 0 {
 		return nil, nil
 	}
-	if _, err = etcd.Delete(ctx, k); err != nil {
+	txnResp, err := etcd.Txn(ctx).If(
+		etcdc.Compare(etcdc.ModRevision(k), "=", kvs.Kvs[0].ModRevision),
+	).Then(
+		etcdc.OpDelete(k),
+	).Commit()
+	if err != nil {
 		return nil, fmt.Errorf("etcd delete failed: %v", err)
+	}
+	if !txnResp.Succeeded {
+		return nil, nil
 	}
 	var c Challenge
 	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &c); err != nil {
