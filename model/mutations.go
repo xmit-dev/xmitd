@@ -365,7 +365,7 @@ func DeleteTeam(ctx context.Context, e *etcdc.Client, userID uint64, teamID uint
 			return fmt.Errorf("user not in team")
 		}
 
-		if team.Sites != nil && len(team.Sites) > 0 {
+		if len(team.Sites) > 0 {
 			return fmt.Errorf("team still has sites")
 		}
 
