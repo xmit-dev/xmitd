@@ -7,5 +7,14 @@ curl --proto '=https' --tlsv1.2 -sSf -L \
 
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
 
+nix profile install nixpkgs#direnv nixpkgs#nix-direnv
+echo 'eval "$(direnv hook bash)"' >> ~/.bashrc
+mkdir -p ~/.config/direnv
+cat > ~/.config/direnv/direnvrc <<'DIRENVRC'
+source $HOME/.nix-profile/share/nix-direnv/direnvrc
+DIRENVRC
+
 cd /root/xmitd
-nix develop --command bash -c "go build ./..."
+direnv allow .
+eval "$(direnv hook bash)"
+eval "$(direnv export bash)"
