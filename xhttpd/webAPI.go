@@ -62,6 +62,7 @@ type connection struct {
 	read        map[string]*[]byte
 	exposed     map[string][]byte
 	subs        map[string]struct{}
+	ready       chan struct{}
 }
 
 func (s server) createConnection(ctx context.Context, ws *websocket.Conn, sessionHash protocol.Hash) *connection {
@@ -76,6 +77,7 @@ func (s server) createConnection(ctx context.Context, ws *websocket.Conn, sessio
 		read:        make(map[string]*[]byte),
 		exposed:     make(map[string][]byte),
 		subs:        make(map[string]struct{}),
+		ready:       make(chan struct{}),
 	}
 }
 
@@ -171,6 +173,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 	conn := s.createConnection(r.Context(), c, sessionHash)
 
 	if sessionHash == (protocol.Hash{}) {
+		close(conn.ready)
 		if err := conn.send(&WSMessage{
 			Loaded: true,
 		}); err != nil {
@@ -215,7 +218,7 @@ func (s server) serveWS(w http.ResponseWriter, r *http.Request, sessionHash prot
 }
 
 func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
-	bs, err := io.ReadAll(r.Body)
+	bs, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -279,7 +282,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionH
 }
 
 func (s server) serveSignin(w http.ResponseWriter, r *http.Request, sessionHash protocol.Hash) {
-	bs, err := io.ReadAll(r.Body)
+	bs, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -333,6 +336,7 @@ func (s server) keepSessionSynced(conn *connection) error {
 	if err := conn.syncState(true); err != nil {
 		return err
 	}
+	close(conn.ready)
 	var ch <-chan time.Time
 	for {
 		select {
@@ -765,6 +769,11 @@ func (conn *connection) syncState(sendLoaded bool) error {
 }
 
 func (conn *connection) handleClientUpdates(updates []Update) {
+	select {
+	case <-conn.ready:
+	case <-conn.ctx.Done():
+		return
+	}
 	for _, u := range updates {
 		qid := u.QueryID
 		var key interface{}
@@ -1739,7 +1748,7 @@ func (s server) serveAnalytics(w http.ResponseWriter, r *http.Request, sessionHa
 	}
 
 	// Parse request
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "failed to read body", http.StatusBadRequest)
 		return
@@ -2057,7 +2066,7 @@ func (s server) serveTicketContent(w http.ResponseWriter, r *http.Request, sessi
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, "failed to read body", http.StatusBadRequest)
 		return

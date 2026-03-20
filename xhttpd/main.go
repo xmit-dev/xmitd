@@ -296,11 +296,19 @@ func main() {
 	}()
 
 	httpServer := &http.Server{
-		Handler: httpHandler{etcd: e},
+		Handler:           httpHandler{etcd: e},
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	httpsServer := &http.Server{
-		Handler: srv,
+		Handler:           srv,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	http3Server := &http3.Server{
@@ -351,6 +359,7 @@ func main() {
 	}
 
 	c := &tls.Config{
+		MinVersion: tls.VersionTLS12,
 		GetCertificate: func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			certName := info.ServerName
 			if certName == "" {

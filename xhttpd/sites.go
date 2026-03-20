@@ -37,7 +37,7 @@ var (
 
 func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path), zap.String("client", r.RemoteAddr), zap.Any("headers", r.Header))
+	shared.Logger.Info("serveSite", zap.String("host", r.Host), zap.String("path", r.URL.Path), zap.String("client", r.RemoteAddr))
 
 	domainName := strings.SplitN(r.Host, ":", 2)[0]
 	domain, _, err := model.GetDomain(ctx, s.etcd, domainName)
@@ -100,6 +100,7 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 					Path:     "/",
 					Secure:   true,
 					HttpOnly: true,
+					SameSite: http.SameSiteLaxMode,
 				})
 				r.URL.RawQuery = inURL[2]
 				http.Redirect(w, r, r.URL.String(), http.StatusFound)
@@ -382,11 +383,12 @@ func sendFormByMail(r *http.Request, to string) error {
 	} else {
 		from = strings.Replace(replyTo, "@", ".", 1) + "@forms.xmit.co"
 	}
-	fromName := r.Form.Get("name")
+	sanitize := strings.NewReplacer("\r", "", "\n", "")
+	fromName := sanitize.Replace(r.Form.Get("name"))
 	if fromName == "" {
 		fromName = r.Host
 	}
-	subject := r.Form.Get("subject")
+	subject := sanitize.Replace(r.Form.Get("subject"))
 	if subject == "" {
 		subject = "Form submission"
 	}
