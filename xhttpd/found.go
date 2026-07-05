@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/xmit-co/xmitd/shared"
 	"github.com/xmit-co/xmitd/storage"
 	"github.com/zeebo/blake3"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/nacl/sign"
+	"html"
 	"math"
 	"mime"
 	"net/http"
@@ -192,11 +194,35 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 
 func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 	shared.Logger.Info("serveFound", zap.String("path", r.URL.Path))
+	// Reserved paths take precedence over claimed entries.
+	switch r.URL.Path {
+	case "/robots.txt":
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = fmt.Fprintf(w, "User-agent: *\nAllow: /\n\nSitemap: https://%s/sitemap.xml\n", shared.FoundDomain)
+		return
+	case "/sitemap.xml":
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = fmt.Fprintf(w,
+			`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://%s/</loc></url></urlset>`,
+			shared.FoundDomain)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	stored, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(r.URL.Path[1:]), "pub"), false)
 	if err != nil {
 		if err == storage.ErrMissing {
-			http.Redirect(w, r, "https://"+shared.BeFoundDomain+r.URL.Path, http.StatusFound)
+			if r.URL.Path == "/" {
+				http.Redirect(w, r, "https://"+shared.BeFoundDomain+"/", http.StatusFound)
+				return
+			}
+			claimURL := "https://" + shared.BeFoundDomain + "/" + url.PathEscape(r.URL.Path[1:])
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprintf(w,
+				"<!DOCTYPE html><html><head><title>Not found</title></head><body><h1>Not found</h1><p>Nothing is published at %s yet. <a href=%q>Claim it</a>.</p></body></html>",
+				html.EscapeString(r.URL.Path), claimURL)
 		} else {
 			internalError(w, err)
 		}
