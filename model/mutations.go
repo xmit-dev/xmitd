@@ -1409,6 +1409,71 @@ func MapFoundDomain(ctx context.Context, e *etcdc.Client, domain, foundPath stri
 	}
 }
 
+// renameFoundDomain repoints a single domain's Found from oldPath to newPath.
+// It is a no-op if the domain is not (or no longer) mapped to oldPath.
+func renameFoundDomain(ctx context.Context, e *etcdc.Client, domain, oldPath, newPath string) error {
+	for {
+		d, dm, err := GetDomain(ctx, e, domain)
+		if err != nil {
+			return fmt.Errorf("get domain failed: %v", err)
+		}
+		if d == nil || d.Found != oldPath {
+			return nil
+		}
+		d.Found = newPath
+		ok, err := UpdateDomain(ctx, e, d, dm)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+}
+
+// RenameFoundPageDomains repoints every custom domain mapped to oldPath so it
+// points at newPath, and moves the page's domain index (/fd/{path}) to match.
+// A no-op if the page has no custom domains.
+func RenameFoundPageDomains(ctx context.Context, e *etcdc.Client, oldPath, newPath string) error {
+	domains, err := GetFoundDomains(ctx, e, oldPath)
+	if err != nil {
+		return err
+	}
+	if len(domains) == 0 {
+		return nil
+	}
+	for _, d := range domains {
+		if err := renameFoundDomain(ctx, e, d, oldPath, newPath); err != nil {
+			return err
+		}
+	}
+	idxb, err := encoding.Mode.Marshal(domains)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	oldKey := FoundPageDomainsKey(oldPath)
+	newKey := FoundPageDomainsKey(newPath)
+	for {
+		resp, err := e.Get(ctx, oldKey)
+		if err != nil {
+			return fmt.Errorf("get page domains failed: %v", err)
+		}
+		if len(resp.Kvs) == 0 {
+			return nil // already moved
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(oldKey), "=", resp.Kvs[0].ModRevision)).
+			Then(etcdc.OpPut(newKey, string(idxb)), etcdc.OpDelete(oldKey)).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
 // UnmapFoundDomain removes domain if it is mapped to the found.as page at
 // foundPath, deleting the Domain record, its certificate, and the page-index
 // entry in a single transaction.

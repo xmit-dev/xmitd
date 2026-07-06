@@ -71,6 +71,22 @@ type foundRekeyPayload struct {
 	NewKey    [32]byte
 }
 
+type foundRenamePayload struct {
+	_         struct{} `cbor:",toarray"`
+	Timestamp time.Time
+	Path      string
+	NewPath   string
+	// The page key is derived from the path, so a rename must re-key to the key
+	// the new path's password derives — otherwise the owner couldn't unlock it.
+	NewKey [32]byte
+}
+
+// foundPageSubkeys are the object-storage keys that make up a page under
+// F/{escaped}/. Subresources (e.g. the og image) live inside the pub blob, so
+// they travel with it; custom-domain mappings live in etcd, not here. Keep this
+// list in sync if a page ever gains a new top-level storage key.
+var foundPageSubkeys = []string{"key", "priv", "pub"}
+
 type foundDomainPayload struct {
 	_         struct{} `cbor:",toarray"`
 	Timestamp time.Time
@@ -428,6 +444,109 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/cbor")
 			_, _ = w.Write(b)
 			return
+		}
+		return
+	case 8:
+		// Rename: move the page from Path to NewPath.
+		payload, ok := sign.Open(nil, req.Signed, &req.PubKey)
+		if !ok {
+			http.Error(w, "Invalid signature", http.StatusBadRequest)
+			return
+		}
+		var ren foundRenamePayload
+		if err := cbor.Unmarshal(payload, &ren); err != nil {
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
+			return
+		}
+		if math.Abs(time.Since(ren.Timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
+			return
+		}
+		if ren.NewPath == "" || ren.NewPath == ren.Path {
+			http.Error(w, "Invalid new path", http.StatusBadRequest)
+			return
+		}
+		if !s.authFoundPage(w, r, ren.Path, req.PubKey) {
+			return
+		}
+		oldPrefix := path.Join("F", url.PathEscape(ren.Path))
+		newPrefix := path.Join("F", url.PathEscape(ren.NewPath))
+		// Refuse to clobber a page that already exists at the new address.
+		if _, err := s.store.Get(r.Context(), path.Join(newPrefix, "key"), false); err == nil {
+			http.Error(w, "Address already taken", http.StatusConflict)
+			return
+		} else if err != storage.ErrMissing {
+			internalError(w, err)
+			return
+		}
+		// Copy the content to the new location, then key it for the new address.
+		for _, sub := range []string{"priv", "pub"} {
+			val, err := s.store.Get(r.Context(), path.Join(oldPrefix, sub), false)
+			if err == storage.ErrMissing {
+				continue
+			}
+			if err != nil {
+				internalError(w, err)
+				return
+			}
+			if err := s.store.Put(r.Context(), path.Join(newPrefix, sub), val); err != nil {
+				internalError(w, err)
+				return
+			}
+		}
+		if err := s.store.Put(r.Context(), path.Join(newPrefix, "key"), ren.NewKey[:]); err != nil {
+			internalError(w, err)
+			return
+		}
+		// Repoint any custom domains (and their index) before removing the old
+		// page, so they never point at a path that no longer exists.
+		if err := model.RenameFoundPageDomains(r.Context(), s.etcd, ren.Path, ren.NewPath); err != nil {
+			internalError(w, err)
+			return
+		}
+		for _, sub := range foundPageSubkeys {
+			if err := s.store.Delete(r.Context(), path.Join(oldPrefix, sub)); err != nil {
+				internalError(w, err)
+				return
+			}
+		}
+		return
+	case 9:
+		// Delete: remove the page and release its custom domains.
+		payload, ok := sign.Open(nil, req.Signed, &req.PubKey)
+		if !ok {
+			http.Error(w, "Invalid signature", http.StatusBadRequest)
+			return
+		}
+		var del foundGetPayload
+		if err := cbor.Unmarshal(payload, &del); err != nil {
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
+			return
+		}
+		if math.Abs(time.Since(del.Timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
+			return
+		}
+		if !s.authFoundPage(w, r, del.Path, req.PubKey) {
+			return
+		}
+		domains, err := model.GetFoundDomains(r.Context(), s.etcd, del.Path)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		for _, d := range domains {
+			if err := model.UnmapFoundDomain(r.Context(), s.etcd, d, del.Path); err != nil {
+				internalError(w, err)
+				return
+			}
+		}
+		prefix := path.Join("F", url.PathEscape(del.Path))
+		for _, sub := range foundPageSubkeys {
+			if err := s.store.Delete(r.Context(), path.Join(prefix, sub)); err != nil {
+				internalError(w, err)
+				return
+			}
 		}
 		return
 	default:
