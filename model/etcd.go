@@ -57,6 +57,8 @@ type Domain struct {
 	Bundle *protocol.Hash `cbor:"4,keyasint,omitempty"`
 	// Certificate issuance status
 	Cert *CertStatus `cbor:"5,keyasint,omitempty"`
+	// Path of the found.as page this domain serves; SiteID is 0 when set
+	Found string `cbor:"6,keyasint,omitempty"`
 }
 
 type SiteSettings struct {

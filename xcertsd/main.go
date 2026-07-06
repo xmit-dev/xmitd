@@ -132,9 +132,14 @@ func (s *server) checkCert(domain string) time.Duration {
 		return time.Minute
 	}
 
+	// found.as custom domains prove intent with a single name (CNAME/TXT to the
+	// page label); there is no companion www., so a www. SAN would fail the whole
+	// ACME order and eventually pause issuance.
+	wantWWW := domRecord == nil || domRecord.Found == ""
+
 	// No cert or empty value (requested but not obtained) - get one
 	if len(kvs.Kvs) == 0 || len(kvs.Kvs[0].Value) == 0 {
-		sleep, err := s.getCert(domain)
+		sleep, err := s.getCert(domain, wantWWW)
 		if err != nil {
 			shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
 		}
@@ -160,7 +165,7 @@ func (s *server) checkCert(domain string) time.Duration {
 	// Renew if within 7 days of expiry
 	renewalTime := time.Until(cert.NotAfter) - 168*time.Hour
 	if renewalTime <= 0 {
-		sleep, err := s.getCert(domain)
+		sleep, err := s.getCert(domain, wantWWW)
 		if err != nil {
 			shared.Logger.Warn("Failed to renew cert", zap.String("domain", domain), zap.Error(err))
 		}
@@ -169,15 +174,15 @@ func (s *server) checkCert(domain string) time.Duration {
 	return renewalTime
 }
 
-func (s *server) getCert(domain string) (time.Duration, error) {
+func (s *server) getCert(domain string, wantWWW bool) (time.Duration, error) {
 	<-s.throttle
 
-	if err := shared.CheckDomainReachable(domain); err != nil {
+	if err := shared.CheckDomainReachable(s.ctx, domain); err != nil {
 		return s.handleCertFailure(domain, err)
 	}
 
 	domains := []string{domain}
-	if !strings.HasPrefix(domain, "www.") {
+	if wantWWW && !strings.HasPrefix(domain, "www.") {
 		domains = append(domains, "www."+domain)
 	}
 

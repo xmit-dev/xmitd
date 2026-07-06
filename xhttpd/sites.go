@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -52,6 +52,12 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.NotFound(w, r)
+		return
+	}
+
+	if domain.Found != "" {
+		// found.as pages promise no tracking, so skip analytics logging.
+		s.serveFoundDomain(w, r, domain.Found)
 		return
 	}
 

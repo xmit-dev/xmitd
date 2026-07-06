@@ -1205,7 +1205,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 									}
 									if len(certKvs.Kvs) == 0 {
 										// Check domain is reachable before attempting cert issuance
-										if err := shared.CheckDomainReachable(domain); err != nil {
+										if err := shared.CheckDomainReachable(conn.ctx, domain); err != nil {
 											conn.trackCertFailure(domain, err)
 											_ = conn.sendWSError(qid, fmt.Sprintf("Domain not reachable: %v", err))
 											continue

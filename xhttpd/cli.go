@@ -81,6 +81,9 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 			return nil, uid, fmt.Errorf("could not look up domain %s: %v", dom, err)
 		}
 		if domain != nil {
+			if domain.Found != "" {
+				return nil, uid, fmt.Errorf("domain %s is in use by a found.as page", dom)
+			}
 			site, _, err := model.GetSite(ctx, s.etcd, domain.SiteID)
 			if err != nil {
 				return nil, uid, fmt.Errorf("could not look up site %d: %v", domain.SiteID, err)

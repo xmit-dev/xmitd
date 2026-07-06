@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -69,6 +70,17 @@ func ChallengeKey(payload string) string {
 func CertificateKey(domain string) string {
 	return fmt.Sprintf("/c/%s", domain)
 }
+
+// FoundPageDomainsKey holds the CBOR list of custom domains mapped to a
+// found.as page. It is the authoritative reverse index, maintained in the same
+// etcd transaction as the Domain records so the two can never drift.
+func FoundPageDomainsKey(foundPath string) string {
+	return fmt.Sprintf("/fd/%s", foundPath)
+}
+
+// MaxFoundDomainsPerPage caps how many custom domains a single found.as page may
+// map, bounding the certificate orders one anonymous page can trigger.
+const MaxFoundDomainsPerPage = 10
 
 func LegosKey(host string) string {
 	return fmt.Sprintf("/R/%s", host)
@@ -1294,6 +1306,160 @@ func MapDomain(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint6
 			Then(etcdc.OpPut(siteKey, string(sb)),
 				etcdc.OpPut(DomainKey(domain), string(db))).
 			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+// GetFoundDomains returns the custom domains mapped to the found.as page at
+// foundPath, or nil if none.
+func GetFoundDomains(ctx context.Context, e *etcdc.Client, foundPath string) ([]string, error) {
+	resp, err := e.Get(ctx, FoundPageDomainsKey(foundPath))
+	if err != nil {
+		return nil, fmt.Errorf("get page domains failed: %v", err)
+	}
+	if len(resp.Kvs) == 0 {
+		return nil, nil
+	}
+	var domains []string
+	if err := cbor.Unmarshal(resp.Kvs[0].Value, &domains); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return domains, nil
+}
+
+// MapFoundDomain points domain at the found.as page published at foundPath,
+// recording it in the page's domain index, and requests a certificate if none
+// exists yet. Idempotent for the same page. The Domain record and the page
+// index are written in a single transaction so they never diverge, and a
+// per-page cap bounds how many certificate orders one page can trigger.
+func MapFoundDomain(ctx context.Context, e *etcdc.Client, domain, foundPath string) error {
+	idxKey := FoundPageDomainsKey(foundPath)
+	for {
+		existing, _, err := GetDomain(ctx, e, domain)
+		if err != nil {
+			return fmt.Errorf("get domain failed: %v", err)
+		}
+		if existing != nil && existing.Found != foundPath {
+			return fmt.Errorf("domain already in use")
+		}
+
+		idxResp, err := e.Get(ctx, idxKey)
+		if err != nil {
+			return fmt.Errorf("get page domains failed: %v", err)
+		}
+		var domains []string
+		var idxRev int64
+		if len(idxResp.Kvs) > 0 {
+			idxRev = idxResp.Kvs[0].ModRevision
+			if err := cbor.Unmarshal(idxResp.Kvs[0].Value, &domains); err != nil {
+				return fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+		}
+
+		conds := []etcdc.Cmp{etcdc.Compare(etcdc.ModRevision(idxKey), "=", idxRev)}
+		var ops []etcdc.Op
+
+		if existing == nil {
+			d := Domain{Name: domain, Found: foundPath}
+			db, err := encoding.Mode.Marshal(d)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(DomainKey(domain)), "=", 0))
+			ops = append(ops, etcdc.OpPut(DomainKey(domain), string(db)))
+		}
+
+		if !slices.Contains(domains, domain) {
+			if len(domains) >= MaxFoundDomainsPerPage {
+				return fmt.Errorf("this page already maps the maximum of %d domains", MaxFoundDomainsPerPage)
+			}
+			domains = append(domains, domain)
+			idxb, err := encoding.Mode.Marshal(domains)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			ops = append(ops, etcdc.OpPut(idxKey, string(idxb)))
+		}
+
+		if len(ops) > 0 {
+			txnr, err := e.Txn(ctx).If(conds...).Then(ops...).Commit()
+			if err != nil {
+				return fmt.Errorf("etcd write failed: %v", err)
+			}
+			if !txnr.Succeeded {
+				continue
+			}
+		}
+
+		// Ensure a certificate has been requested; xcertsd picks up the empty
+		// key. We can't reuse AskForCert here: it Puts unconditionally and would
+		// wipe an already-issued cert on a re-map, so this guards on absence.
+		if _, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(CertificateKey(domain)), "=", 0)).
+			Then(etcdc.OpPut(CertificateKey(domain), "")).
+			Commit(); err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		return nil
+	}
+}
+
+// UnmapFoundDomain removes domain if it is mapped to the found.as page at
+// foundPath, deleting the Domain record, its certificate, and the page-index
+// entry in a single transaction.
+func UnmapFoundDomain(ctx context.Context, e *etcdc.Client, domain, foundPath string) error {
+	idxKey := FoundPageDomainsKey(foundPath)
+	for {
+		d, dm, err := GetDomain(ctx, e, domain)
+		if err != nil {
+			return fmt.Errorf("get domain failed: %v", err)
+		}
+		if d != nil && d.Found != foundPath {
+			return fmt.Errorf("domain not mapped to this page")
+		}
+
+		idxResp, err := e.Get(ctx, idxKey)
+		if err != nil {
+			return fmt.Errorf("get page domains failed: %v", err)
+		}
+		var domains []string
+		var idxRev int64
+		if len(idxResp.Kvs) > 0 {
+			idxRev = idxResp.Kvs[0].ModRevision
+			if err := cbor.Unmarshal(idxResp.Kvs[0].Value, &domains); err != nil {
+				return fmt.Errorf("cbor unmarshal failed: %v", err)
+			}
+		}
+
+		conds := []etcdc.Cmp{etcdc.Compare(etcdc.ModRevision(idxKey), "=", idxRev)}
+		var ops []etcdc.Op
+
+		if d != nil {
+			conds = append(conds, etcdc.Compare(etcdc.ModRevision(DomainKey(domain)), "=", dm))
+			ops = append(ops, etcdc.OpDelete(DomainKey(domain)), etcdc.OpDelete(CertificateKey(domain)))
+		}
+		if i := slices.Index(domains, domain); i >= 0 {
+			domains = slices.Delete(domains, i, i+1)
+			if len(domains) == 0 {
+				ops = append(ops, etcdc.OpDelete(idxKey))
+			} else {
+				idxb, err := encoding.Mode.Marshal(domains)
+				if err != nil {
+					return fmt.Errorf("cbor marshal failed: %v", err)
+				}
+				ops = append(ops, etcdc.OpPut(idxKey, string(idxb)))
+			}
+		}
+
+		if len(ops) == 0 {
+			return nil
+		}
+		txnr, err := e.Txn(ctx).If(conds...).Then(ops...).Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
