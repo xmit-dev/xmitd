@@ -36,8 +36,16 @@ type foundRequest struct {
 }
 
 type foundPub struct {
-	Redir string `cbor:"redir"`
-	HTML  string `cbor:"html"`
+	Redir string              `cbor:"redir"`
+	HTML  string              `cbor:"html"`
+	MIME  string              `cbor:"mime"`
+	Bytes []byte              `cbor:"bytes"`
+	Subs  map[string]foundSub `cbor:"subs,omitempty"`
+}
+
+// foundSub is a subresource published atomically with its page and served at
+// <name>/<sub> (e.g. the social preview image at <name>/og).
+type foundSub struct {
 	MIME  string `cbor:"mime"`
 	Bytes []byte `cbor:"bytes"`
 }
@@ -455,8 +463,16 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	if s.serveFoundPub(w, r, r.URL.Path[1:]) {
+	name := r.URL.Path[1:]
+	if s.serveFoundPub(w, r, name) {
 		return
+	}
+	// Exact page names win over subresources, so pages claimed at slashed
+	// names before subresources existed keep serving.
+	if i := strings.LastIndex(name, "/"); i > 0 && i+1 < len(name) {
+		if s.serveFoundSub(w, r, name[:i], name[i+1:]) {
+			return
+		}
 	}
 	if r.URL.Path == "/" {
 		http.Redirect(w, r, "https://"+shared.BeFoundDomain+"/", http.StatusFound)
@@ -477,7 +493,11 @@ func (s server) serveFoundDomain(w http.ResponseWriter, r *http.Request, name st
 		return
 	}
 	if r.URL.Path != "/" {
-		http.NotFound(w, r)
+		w.Header().Set("Cache-Control", "no-cache")
+		sub := r.URL.Path[1:]
+		if strings.Contains(sub, "/") || !s.serveFoundSub(w, r, name, sub) {
+			http.NotFound(w, r)
+		}
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
@@ -486,21 +506,34 @@ func (s server) serveFoundDomain(w http.ResponseWriter, r *http.Request, name st
 	}
 }
 
-// serveFoundPub writes the content published for the page claimed at name.
-// It writes nothing and returns false if no page is published there.
-func (s server) serveFoundPub(w http.ResponseWriter, r *http.Request, name string) bool {
-	stored, err := s.store.Get(r.Context(), path.Join("F", url.PathEscape(name), "pub"), false)
+// loadFoundPub returns nil without error when no page is claimed at name.
+func (s server) loadFoundPub(ctx context.Context, name string) (*foundPub, error) {
+	stored, err := s.store.Get(ctx, path.Join("F", url.PathEscape(name), "pub"), false)
 	if err != nil {
 		if err == storage.ErrMissing {
-			return false
+			return nil, nil
 		}
-		internalError(w, err)
-		return true
+		return nil, err
 	}
 	var pub foundPub
 	if err := cbor.Unmarshal(stored, &pub); err != nil {
+		return nil, err
+	}
+	return &pub, nil
+}
+
+// serveFoundPub writes the content published for the page claimed at name.
+// It writes nothing and returns false if no page is published there; an empty
+// record (e.g. a retired pre-subresource preview page) counts as unpublished
+// so the request can fall through to subresource resolution.
+func (s server) serveFoundPub(w http.ResponseWriter, r *http.Request, name string) bool {
+	pub, err := s.loadFoundPub(r.Context(), name)
+	if err != nil {
 		internalError(w, err)
 		return true
+	}
+	if pub == nil || (pub.Redir == "" && pub.HTML == "" && len(pub.Bytes) == 0) {
+		return false
 	}
 	if pub.Redir != "" {
 		u, err := url.Parse(pub.Redir)
@@ -511,22 +544,56 @@ func (s server) serveFoundPub(w http.ResponseWriter, r *http.Request, name strin
 		http.Redirect(w, r, pub.Redir, http.StatusFound)
 		return true
 	}
-
-	var payload []byte
 	if pub.HTML != "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		payload = []byte(pub.HTML)
-	} else {
-		if pub.MIME != "" {
-			mediaType, _, _ := mime.ParseMediaType(pub.MIME)
-			if mediaType == "" || strings.HasPrefix(mediaType, "text/html") || strings.HasPrefix(mediaType, "application/xhtml") {
-				http.Error(w, "Invalid content type", http.StatusBadRequest)
-				return true
-			}
-			w.Header().Set("Content-Type", pub.MIME)
-		}
-		payload = pub.Bytes
+		writeFoundPayload(w, r, []byte(pub.HTML))
+		return true
 	}
+	if !setFoundContentType(w, pub.MIME) {
+		return true
+	}
+	writeFoundPayload(w, r, pub.Bytes)
+	return true
+}
+
+// serveFoundSub writes subresource sub of the page claimed at name. It writes
+// nothing and returns false if the page or subresource is missing.
+func (s server) serveFoundSub(w http.ResponseWriter, r *http.Request, name, sub string) bool {
+	pub, err := s.loadFoundPub(r.Context(), name)
+	if err != nil {
+		internalError(w, err)
+		return true
+	}
+	if pub == nil {
+		return false
+	}
+	res, ok := pub.Subs[sub]
+	if !ok {
+		return false
+	}
+	if !setFoundContentType(w, res.MIME) {
+		return true
+	}
+	writeFoundPayload(w, r, res.Bytes)
+	return true
+}
+
+// setFoundContentType rejects HTML types: published bytes must not become
+// scriptable pages on our origins. Reports whether serving may proceed.
+func setFoundContentType(w http.ResponseWriter, m string) bool {
+	if m == "" {
+		return true
+	}
+	mediaType, _, _ := mime.ParseMediaType(m)
+	if mediaType == "" || strings.HasPrefix(mediaType, "text/html") || strings.HasPrefix(mediaType, "application/xhtml") {
+		http.Error(w, "Invalid content type", http.StatusBadRequest)
+		return false
+	}
+	w.Header().Set("Content-Type", m)
+	return true
+}
+
+func writeFoundPayload(w http.ResponseWriter, r *http.Request, payload []byte) {
 	ae := r.Header.Get("Accept-Encoding")
 	brotliRequested := strings.Contains(ae, "br")
 	gzipRequested := strings.Contains(ae, "gzip")
@@ -552,5 +619,4 @@ func (s server) serveFoundPub(w http.ResponseWriter, r *http.Request, name strin
 	}
 
 	http.ServeContent(w, r, "", time.Now(), bytes.NewReader(payload))
-	return true
 }
