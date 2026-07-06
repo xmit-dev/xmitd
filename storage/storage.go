@@ -23,6 +23,12 @@ type Storage interface {
 	Put(ctx context.Context, key string, value []byte) error
 	Delete(ctx context.Context, key string) error
 	KeysOfPrefix(ctx context.Context, prefix string) ([]string, error)
+	KeyInfosOfPrefix(ctx context.Context, prefix string) ([]KeyInfo, error)
+}
+
+type KeyInfo struct {
+	Key     string
+	ModTime time.Time
 }
 
 var ErrMissing = errors.New("no such key")
@@ -127,6 +133,10 @@ func (r Memcache) KeysOfPrefix(ctx context.Context, prefix string) ([]string, er
 	return r.underlying.KeysOfPrefix(ctx, prefix)
 }
 
+func (r Memcache) KeyInfosOfPrefix(ctx context.Context, prefix string) ([]KeyInfo, error) {
+	return r.underlying.KeyInfosOfPrefix(ctx, prefix)
+}
+
 func (w S3) Has(ctx context.Context, key string) bool {
 	_, err := retryWithBackoff(ctx, func() (struct{}, error) {
 		_, err := w.client.HeadObject(ctx, &s3.HeadObjectInput{
@@ -182,7 +192,19 @@ func (w S3) Delete(ctx context.Context, key string) error {
 }
 
 func (w S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
-	res := []string{}
+	infos, err := w.KeyInfosOfPrefix(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]string, 0, len(infos))
+	for _, info := range infos {
+		res = append(res, info.Key)
+	}
+	return res, nil
+}
+
+func (w S3) KeyInfosOfPrefix(ctx context.Context, prefix string) ([]KeyInfo, error) {
+	res := []KeyInfo{}
 	var tok *string
 	for {
 		out, err := retryWithBackoff(ctx, func() (*s3.ListObjectsV2Output, error) {
@@ -196,7 +218,11 @@ func (w S3) KeysOfPrefix(ctx context.Context, prefix string) ([]string, error) {
 			return nil, err
 		}
 		for _, obj := range out.Contents {
-			res = append(res, *obj.Key)
+			info := KeyInfo{Key: *obj.Key}
+			if obj.LastModified != nil {
+				info.ModTime = *obj.LastModified
+			}
+			res = append(res, info)
 		}
 		tok = out.NextContinuationToken
 		if tok == nil {
