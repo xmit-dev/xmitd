@@ -192,7 +192,7 @@ func (s server) authFoundPage(w http.ResponseWriter, r *http.Request, pagePath s
 }
 
 func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
-	reader := http.MaxBytesReader(w, r.Body, 1152*1024) // 1MB and then some
+	reader := http.MaxBytesReader(w, r.Body, 5248*1024) // 5MB and then some
 	var req foundRequest
 	if err := cbor.NewDecoder(reader).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
