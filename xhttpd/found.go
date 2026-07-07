@@ -577,6 +577,8 @@ func serveFoundReserved(w http.ResponseWriter, r *http.Request, host string) boo
 
 func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 	shared.Logger.Info("serveFound", zap.String("path", r.URL.Path))
+	// found.as pages may be embedded anywhere.
+	w.Header().Del("X-Frame-Options")
 	// Reserved paths take precedence over claimed entries.
 	if serveFoundReserved(w, r, shared.FoundDomain) {
 		return
@@ -607,6 +609,8 @@ func (s server) serveFound(w http.ResponseWriter, r *http.Request) {
 
 // serveFoundDomain serves the found.as page claimed at name on a custom domain.
 func (s server) serveFoundDomain(w http.ResponseWriter, r *http.Request, name string) {
+	// found.as pages may be embedded anywhere.
+	w.Header().Del("X-Frame-Options")
 	host := strings.SplitN(r.Host, ":", 2)[0]
 	if serveFoundReserved(w, r, host) {
 		return
