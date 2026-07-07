@@ -611,16 +611,23 @@ func (s server) serveFoundDomain(w http.ResponseWriter, r *http.Request, name st
 	if serveFoundReserved(w, r, host) {
 		return
 	}
-	if r.URL.Path != "/" {
-		w.Header().Set("Cache-Control", "no-cache")
-		sub := r.URL.Path[1:]
-		if strings.Contains(sub, "/") || !s.serveFoundSub(w, r, name, sub) {
+	w.Header().Set("Cache-Control", "no-cache")
+	if r.URL.Path == "/" {
+		if !s.serveFoundPub(w, r, name) {
 			http.NotFound(w, r)
 		}
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
-	if !s.serveFoundPub(w, r, name) {
+	// Subresources are addressed same-origin as /<name>/<sub>, matching the
+	// found.as/<name>/<sub> layout, so the published HTML can reference them with
+	// a single root-relative URL that resolves on both origins with no
+	// third-party request. Accept the bare /<sub> form too for older pages.
+	reqPath := r.URL.Path[1:]
+	sub := reqPath
+	if prefix := name + "/"; strings.HasPrefix(reqPath, prefix) {
+		sub = reqPath[len(prefix):]
+	}
+	if sub == "" || strings.Contains(sub, "/") || !s.serveFoundSub(w, r, name, sub) {
 		http.NotFound(w, r)
 	}
 }
