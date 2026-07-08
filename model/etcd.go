@@ -199,6 +199,9 @@ type IndieAuthCode struct {
 	CodeChallenge string `cbor:"4,keyasint,omitempty"`
 	Method        string `cbor:"5,keyasint,omitempty"`
 	Scope         string `cbor:"6,keyasint,omitempty"`
+	// Path is the found.as page path, kept so the profile scope can load the
+	// published profile without re-resolving Me.
+	Path string `cbor:"7,keyasint,omitempty"`
 }
 
 // IndieAuthToken is a scoped IndieAuth access token, stored at /IAT/{hash of the

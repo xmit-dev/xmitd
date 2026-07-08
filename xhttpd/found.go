@@ -36,11 +36,21 @@ type foundRequest struct {
 }
 
 type foundPub struct {
-	Redir string              `cbor:"redir"`
-	HTML  string              `cbor:"html"`
-	MIME  string              `cbor:"mime"`
-	Bytes []byte              `cbor:"bytes"`
-	Subs  map[string]foundSub `cbor:"subs,omitempty"`
+	Redir   string              `cbor:"redir"`
+	HTML    string              `cbor:"html"`
+	MIME    string              `cbor:"mime"`
+	Bytes   []byte              `cbor:"bytes"`
+	Subs    map[string]foundSub `cbor:"subs,omitempty"`
+	Profile *foundProfile       `cbor:"profile,omitempty"`
+}
+
+// foundProfile is the page owner's profile, published with the page and
+// returned by the IndieAuth profile/email scopes. The profile URL is not stored
+// here; it's the identity that signed in.
+type foundProfile struct {
+	Name  string `cbor:"name,omitempty"`
+	Photo string `cbor:"photo,omitempty"`
+	Email string `cbor:"email,omitempty"`
 }
 
 // foundSub is a subresource published atomically with its page and served at
@@ -611,6 +621,7 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 			CodeChallenge: ia.CodeChallenge,
 			Method:        ia.CodeChallengeMethod,
 			Scope:         ia.Scope,
+			Path:          foundPath,
 		}); err != nil {
 			internalError(w, err)
 			return

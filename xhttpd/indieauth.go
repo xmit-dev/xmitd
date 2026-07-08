@@ -232,6 +232,7 @@ func (s server) serveIndieAuthMetadata(w http.ResponseWriter, _ *http.Request) {
 		"code_challenge_methods_supported":               []string{"S256"},
 		"response_types_supported":                       []string{"code"},
 		"grant_types_supported":                          []string{"authorization_code"},
+		"scopes_supported":                               []string{"profile", "email"},
 		"response_modes_supported":                       []string{"query"},
 		"authorization_response_iss_parameter_supported": true,
 	}
@@ -298,16 +299,62 @@ func (s server) consumeIndieAuthCode(w http.ResponseWriter, r *http.Request) *mo
 	return rec
 }
 
+// indieAuthProfile builds the profile object for the profile/email scopes from
+// the page's published profile. Returns nil when neither scope was granted or
+// there's nothing to share. Best-effort: a failed pub load just omits details.
+func (s server) indieAuthProfile(ctx context.Context, rec *model.IndieAuthCode) map[string]any {
+	var wantProfile, wantEmail bool
+	for _, sc := range strings.Fields(rec.Scope) {
+		switch sc {
+		case "profile":
+			wantProfile = true
+		case "email":
+			wantEmail = true
+		}
+	}
+	if !wantProfile && !wantEmail {
+		return nil
+	}
+	var pub *foundPub
+	if rec.Path != "" {
+		pub, _ = s.loadFoundPub(ctx, rec.Path)
+	}
+	prof := map[string]any{}
+	if wantProfile {
+		prof["url"] = rec.Me
+		if pub != nil && pub.Profile != nil {
+			if pub.Profile.Name != "" {
+				prof["name"] = pub.Profile.Name
+			}
+			if pub.Profile.Photo != "" {
+				prof["photo"] = pub.Profile.Photo
+			}
+		}
+	}
+	if wantEmail && pub != nil && pub.Profile != nil && pub.Profile.Email != "" {
+		prof["email"] = pub.Profile.Email
+	}
+	if len(prof) == 0 {
+		return nil
+	}
+	return prof
+}
+
 // serveIndieAuthVerify is the authorization endpoint's code-exchange (POST): it
-// redeems a code and returns the authenticated profile URL.
+// redeems a code and returns the authenticated profile URL (plus profile info
+// when the profile/email scopes were granted).
 func (s server) serveIndieAuthVerify(w http.ResponseWriter, r *http.Request) {
 	rec := s.consumeIndieAuthCode(w, r)
 	if rec == nil {
 		return
 	}
+	resp := map[string]any{"me": rec.Me}
+	if prof := s.indieAuthProfile(r.Context(), rec); prof != nil {
+		resp["profile"] = prof
+	}
 	indieAuthCORS(w)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"me": rec.Me})
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // serveIndieAuthToken is the token endpoint (POST): it redeems a code that
@@ -336,14 +383,18 @@ func (s server) serveIndieAuthToken(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	indieAuthCORS(w)
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	resp := map[string]any{
 		"access_token": token,
 		"token_type":   "Bearer",
 		"scope":        rec.Scope,
 		"me":           rec.Me,
-	})
+	}
+	if prof := s.indieAuthProfile(r.Context(), rec); prof != nil {
+		resp["profile"] = prof
+	}
+	indieAuthCORS(w)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // serveIndieAuthTokenInfo verifies a Bearer access token (GET with an
