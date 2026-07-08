@@ -189,6 +189,27 @@ type Challenge struct {
 	Payload string `cbor:"1,keyasint,omitempty"`
 }
 
+// IndieAuthCode is a single-use IndieAuth authorization code, stored at
+// /IA/{code} with a short lease. It is minted after a found.as page owner
+// approves a sign-in and consumed once by the client's code exchange.
+type IndieAuthCode struct {
+	Me            string `cbor:"1,keyasint,omitempty"`
+	ClientID      string `cbor:"2,keyasint,omitempty"`
+	RedirectURI   string `cbor:"3,keyasint,omitempty"`
+	CodeChallenge string `cbor:"4,keyasint,omitempty"`
+	Method        string `cbor:"5,keyasint,omitempty"`
+	Scope         string `cbor:"6,keyasint,omitempty"`
+}
+
+// IndieAuthToken is a scoped IndieAuth access token, stored at /IAT/{hash of the
+// token} so the raw token never touches storage. Issued by the token endpoint
+// and looked up by resource servers verifying a Bearer token.
+type IndieAuthToken struct {
+	Me       string `cbor:"1,keyasint,omitempty"`
+	ClientID string `cbor:"2,keyasint,omitempty"`
+	Scope    string `cbor:"3,keyasint,omitempty"`
+}
+
 // KeyRequest is stored at /r/{UUID}
 type KeyRequest struct {
 	ID         string        `cbor:"1,keyasint,omitempty"`
@@ -277,6 +298,85 @@ func GetAndDeleteChallenge(ctx context.Context, etcd *etcdc.Client, challenge st
 		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
 	}
 	return &c, nil
+}
+
+// PutIndieAuthCode stores an IndieAuth authorization code with a short lease.
+func PutIndieAuthCode(ctx context.Context, etcd *etcdc.Client, code string, c *IndieAuthCode) error {
+	b, err := encoding.Mode.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	r, err := etcd.Lease.Grant(ctx, 600)
+	if err != nil {
+		return fmt.Errorf("etcd lease failed: %v", err)
+	}
+	if _, err = etcd.Put(ctx, IndieAuthCodeKey(code), string(b), etcdc.WithLease(r.ID)); err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+// GetAndDeleteIndieAuthCode atomically fetches and removes a code, so it can be
+// redeemed at most once. Returns nil (no error) if the code is absent or expired.
+func GetAndDeleteIndieAuthCode(ctx context.Context, etcd *etcdc.Client, code string) (*IndieAuthCode, error) {
+	k := IndieAuthCodeKey(code)
+	kvs, err := etcd.Get(ctx, k, etcdc.WithSerializable())
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	txnResp, err := etcd.Txn(ctx).If(
+		etcdc.Compare(etcdc.ModRevision(k), "=", kvs.Kvs[0].ModRevision),
+	).Then(
+		etcdc.OpDelete(k),
+	).Commit()
+	if err != nil {
+		return nil, fmt.Errorf("etcd delete failed: %v", err)
+	}
+	if !txnResp.Succeeded {
+		return nil, nil
+	}
+	var c IndieAuthCode
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &c); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &c, nil
+}
+
+// PutIndieAuthToken stores an access token (keyed by hash) with a lease of
+// ttlSeconds, after which the token expires.
+func PutIndieAuthToken(ctx context.Context, etcd *etcdc.Client, hash string, t *IndieAuthToken, ttlSeconds int64) error {
+	b, err := encoding.Mode.Marshal(t)
+	if err != nil {
+		return fmt.Errorf("cbor marshal failed: %v", err)
+	}
+	r, err := etcd.Lease.Grant(ctx, ttlSeconds)
+	if err != nil {
+		return fmt.Errorf("etcd lease failed: %v", err)
+	}
+	if _, err = etcd.Put(ctx, IndieAuthTokenKey(hash), string(b), etcdc.WithLease(r.ID)); err != nil {
+		return fmt.Errorf("etcd write failed: %v", err)
+	}
+	return nil
+}
+
+// GetIndieAuthToken returns the token record for a token hash, or nil if the
+// token is unknown or expired.
+func GetIndieAuthToken(ctx context.Context, etcd *etcdc.Client, hash string) (*IndieAuthToken, error) {
+	kvs, err := etcd.Get(ctx, IndieAuthTokenKey(hash), etcdc.WithSerializable())
+	if err != nil {
+		return nil, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, nil
+	}
+	var t IndieAuthToken
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &t); err != nil {
+		return nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &t, nil
 }
 
 func GetAuthenticatedEnrollment(ctx context.Context, etcd *etcdc.Client, id string) (*AuthenticatedEnrollment, error) {

@@ -123,9 +123,32 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveZeroPW(w, r)
 		return
 	}
-	if hostname == shared.BeFoundDomain && r.Method == "POST" && r.URL.Path == "/api" {
-		s.serveBeFound(w, r)
-		return
+	if hostname == shared.BeFoundDomain {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/api":
+			s.serveBeFound(w, r)
+			return
+		case r.Method == "GET" && r.URL.Path == "/.well-known/oauth-authorization-server":
+			s.serveIndieAuthMetadata(w, r)
+			return
+		case r.Method == "GET" && r.URL.Path == "/indieauth/resolve":
+			s.serveIndieAuthResolve(w, r)
+			return
+		case r.Method == "POST" && r.URL.Path == "/indieauth":
+			s.serveIndieAuthVerify(w, r)
+			return
+		case r.Method == "POST" && r.URL.Path == "/indieauth/token":
+			s.serveIndieAuthToken(w, r)
+			return
+		case r.Method == "GET" && r.URL.Path == "/indieauth/token":
+			s.serveIndieAuthTokenInfo(w, r)
+			return
+		case r.Method == "OPTIONS" && (r.URL.Path == "/indieauth" || r.URL.Path == "/indieauth/token" || r.URL.Path == "/.well-known/oauth-authorization-server"):
+			serveIndieAuthPreflight(w)
+			return
+		}
+		// Any other be.found.as request (incl. GET /indieauth, which the SPA
+		// renders as the consent screen) falls through to the site handler.
 	}
 	if hostname == shared.FoundDomain {
 		s.serveFound(w, r)

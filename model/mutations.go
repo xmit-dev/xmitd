@@ -98,6 +98,17 @@ func KeyRequestKey(id string) string {
 	return fmt.Sprintf("/r/%s", id)
 }
 
+// IndieAuthCodeKey holds a single-use IndieAuth authorization code.
+func IndieAuthCodeKey(code string) string {
+	return fmt.Sprintf("/IA/%s", code)
+}
+
+// IndieAuthTokenKey holds an IndieAuth access token, keyed by a hash of the
+// token so the token itself is never stored.
+func IndieAuthTokenKey(hash string) string {
+	return fmt.Sprintf("/IAT/%s", hash)
+}
+
 func TicketKey(ticketID uint64) string {
 	return fmt.Sprintf("/T/%d", ticketID)
 }

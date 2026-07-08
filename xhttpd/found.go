@@ -94,6 +94,20 @@ type foundDomainPayload struct {
 	Domain    string
 }
 
+// foundIndieAuthPayload is signed by the page key to authorize an IndieAuth
+// sign-in. The fields mirror the client's authorization request; the server
+// re-resolves Me to a page path and checks the signer owns it.
+type foundIndieAuthPayload struct {
+	_                   struct{} `cbor:",toarray"`
+	Timestamp           time.Time
+	Me                  string
+	ClientID            string
+	RedirectURI         string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	Scope               string
+}
+
 type foundDomainStatus struct {
 	// Label is the page-specific token the domain's DNS must name.
 	Label      string `cbor:"label"`
@@ -550,6 +564,64 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		return
+	case 10:
+		// Mint an IndieAuth authorization code once the page owner approves a
+		// sign-in. The signature proves ownership of the page backing Me.
+		payload, ok := sign.Open(nil, req.Signed, &req.PubKey)
+		if !ok {
+			http.Error(w, "Invalid signature", http.StatusBadRequest)
+			return
+		}
+		var ia foundIndieAuthPayload
+		if err := cbor.Unmarshal(payload, &ia); err != nil {
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
+			return
+		}
+		if math.Abs(time.Since(ia.Timestamp).Seconds()) > 60.0 {
+			http.Error(w, "Time mismatch", http.StatusBadRequest)
+			return
+		}
+		foundPath, canonicalMe, err := s.resolveMe(r.Context(), ia.Me)
+		if err != nil {
+			if err == errNoFoundPage {
+				http.Error(w, "Unknown identity", http.StatusBadRequest)
+			} else {
+				internalError(w, err)
+			}
+			return
+		}
+		// authFoundPage re-loads F/{path}/key and confirms it equals the signer.
+		if !s.authFoundPage(w, r, foundPath, req.PubKey) {
+			return
+		}
+		if err := validateClientRedirect(r.Context(), ia.ClientID, ia.RedirectURI); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		code, err := generateIndieAuthCode()
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if err := model.PutIndieAuthCode(r.Context(), s.etcd, code, &model.IndieAuthCode{
+			Me:            canonicalMe,
+			ClientID:      ia.ClientID,
+			RedirectURI:   ia.RedirectURI,
+			CodeChallenge: ia.CodeChallenge,
+			Method:        ia.CodeChallengeMethod,
+			Scope:         ia.Scope,
+		}); err != nil {
+			internalError(w, err)
+			return
+		}
+		b, err := cbor.Marshal(map[string]string{"code": code, "me": canonicalMe})
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/cbor")
+		_, _ = w.Write(b)
 		return
 	default:
 		http.Error(w, "Invalid code", http.StatusBadRequest)
