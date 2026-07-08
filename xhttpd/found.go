@@ -226,6 +226,8 @@ func (s server) serveBeFound(w http.ResponseWriter, r *http.Request) {
 					internalError(w, err)
 					return
 				}
+				// First claim of this page: announce it.
+				go shared.SendNotification(shared.FoundClaimedNotification(update.Path))
 			} else {
 				internalError(w, err)
 				return

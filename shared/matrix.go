@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"time"
@@ -87,6 +89,12 @@ func AccountCreatedNotification(userID uint64) string {
 
 func SiteDeployedNotification(domain string, siteID uint64) string {
 	return fmt.Sprintf("🚀 <b>New site deployed</b><br>Domain: <code>%s</code><br>Site #%d", domain, siteID)
+}
+
+func FoundClaimedNotification(page string) string {
+	link := fmt.Sprintf("https://%s/%s", FoundDomain, url.PathEscape(page))
+	return fmt.Sprintf("🔎 <b>New found.as page</b><br><a href=%q>%s</a>",
+		link, html.EscapeString(link))
 }
 
 func TicketStatusNotification(ticketID uint64, title string, oldStatus, newStatus string) string {
