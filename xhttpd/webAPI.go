@@ -249,7 +249,7 @@ func (s server) serveEnrollment(w http.ResponseWriter, r *http.Request, sessionH
 			internalError(w, err)
 			return
 		}
-		go shared.SendNotification(shared.AccountCreatedNotification(userID))
+		go shared.Announce(shared.AccountCreatedNotification(userID))
 		sessionKey := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, sessionKey[:]); err != nil {
 			internalError(w, err)
@@ -1344,7 +1344,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 							if err != nil {
 								_ = conn.sendWSError(qid, fmt.Sprintf("Could not create ticket: %v", err))
 							} else {
-								go shared.SendNotification(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
+								go shared.Announce(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
 								// Add initial message if provided
 								if createReq.Message != nil && *createReq.Message != "" {
 									if contentHash, err := conn.storeTicketMessage(*createReq.Message); err != nil {
@@ -1376,7 +1376,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						if err := model.DeleteTicket(conn.ctx, conn.server.etcd, teamOrTicketID); err != nil {
 							_ = conn.sendWSError(qid, fmt.Sprintf("Could not delete ticket: %v", err))
 						} else {
-							go shared.SendNotification(shared.TicketDeletedNotification(ticket.ID, ticket.Title))
+							go shared.Announce(shared.TicketDeletedNotification(ticket.ID, ticket.Title))
 							_ = conn.sendAck(qid)
 						}
 					}

@@ -74,6 +74,16 @@ func SendNotification(message string) error {
 	return nil
 }
 
+// Announce sends a Matrix notification, logging on failure. Use it for
+// fire-and-forget sites (`go Announce(...)`): calling SendNotification directly
+// in a goroutine drops the returned error, silently hiding a missing Matrix
+// config or a failing send.
+func Announce(message string) {
+	if err := SendNotification(message); err != nil {
+		Logger.Sugar().Warnf("notification failed: %v", err)
+	}
+}
+
 func CertPausedNotification(domain string, failureCount int, lastError string) string {
 	return fmt.Sprintf(
 		"🚨 <b>Certificate issuance paused for <code>%s</code></b><br>"+
