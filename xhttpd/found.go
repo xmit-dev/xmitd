@@ -761,6 +761,11 @@ func (s server) serveFoundPub(w http.ResponseWriter, r *http.Request, name strin
 	}
 	if pub.HTML != "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// IndieAuth discovery (https://indieauth.spec.indieweb.org/#discovery-0):
+		// advertised as HTTP Link headers so the HTML stays free of it.
+		base := "https://" + shared.BeFoundDomain
+		w.Header().Add("Link", "<"+base+"/.well-known/oauth-authorization-server>; rel=\"indieauth-metadata\"")
+		w.Header().Add("Link", "<"+base+"/indieauth>; rel=\"authorization_endpoint\"")
 		writeFoundPayload(w, r, []byte(pub.HTML))
 		return true
 	}
