@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,12 +38,17 @@ type foundRequest struct {
 }
 
 type foundPub struct {
-	Redir   string              `cbor:"redir"`
-	HTML    string              `cbor:"html"`
-	MIME    string              `cbor:"mime"`
-	Bytes   []byte              `cbor:"bytes"`
-	Subs    map[string]foundSub `cbor:"subs,omitempty"`
-	Profile *foundProfile       `cbor:"profile,omitempty"`
+	Redir string `cbor:"redir"`
+	HTML  string `cbor:"html"`
+	// Lang is the language of HTML, the default variant; LangHTML holds full
+	// alternative renderings keyed by lowercase language tag (e.g. "fr"),
+	// negotiated at serve time from ?lang= and Accept-Language.
+	Lang     string              `cbor:"lang,omitempty"`
+	LangHTML map[string]string   `cbor:"langHtml,omitempty"`
+	MIME     string              `cbor:"mime"`
+	Bytes    []byte              `cbor:"bytes"`
+	Subs     map[string]foundSub `cbor:"subs,omitempty"`
+	Profile  *foundProfile       `cbor:"profile,omitempty"`
 }
 
 // foundProfile is the page owner's profile, published with the page and
@@ -766,7 +773,14 @@ func (s server) serveFoundPub(w http.ResponseWriter, r *http.Request, name strin
 		base := "https://" + shared.BeFoundDomain
 		w.Header().Add("Link", "<"+base+"/.well-known/oauth-authorization-server>; rel=\"indieauth-metadata\"")
 		w.Header().Add("Link", "<"+base+"/indieauth>; rel=\"authorization_endpoint\"")
-		writeFoundPayload(w, r, []byte(pub.HTML))
+		lang, html := pickFoundLang(pub, r)
+		if lang != "" {
+			w.Header().Set("Content-Language", lang)
+		}
+		if len(pub.LangHTML) > 0 {
+			w.Header().Add("Vary", "Accept-Language")
+		}
+		writeFoundPayload(w, r, []byte(html))
 		return true
 	}
 	if !setFoundContentType(w, pub.MIME) {
@@ -796,6 +810,82 @@ func (s server) serveFoundSub(w http.ResponseWriter, r *http.Request, name, sub 
 	}
 	writeFoundPayload(w, r, res.Bytes)
 	return true
+}
+
+// langPref is one entry of an Accept-Language header.
+type langPref struct {
+	tag string
+	q   float64
+}
+
+// parseAcceptLanguage returns the header's language ranges ordered by
+// preference (stable for equal q, so the header's own order breaks ties).
+func parseAcceptLanguage(header string) []langPref {
+	var prefs []langPref
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		tag := strings.ToLower(strings.TrimSpace(fields[0]))
+		if tag == "" {
+			continue
+		}
+		p := langPref{tag: tag, q: 1}
+		for _, f := range fields[1:] {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(f), "q="); ok {
+				if q, err := strconv.ParseFloat(v, 64); err == nil {
+					p.q = q
+				}
+			}
+		}
+		prefs = append(prefs, p)
+	}
+	sort.SliceStable(prefs, func(i, j int) bool { return prefs[i].q > prefs[j].q })
+	return prefs
+}
+
+// pickFoundLang chooses which language variant of a page to serve: an explicit
+// bare-key override (e.g. ?fr) wins, then Accept-Language, then the default
+// HTML. It returns the chosen language tag ("" when the default's language is
+// undeclared) and the HTML to serve.
+func pickFoundLang(pub *foundPub, r *http.Request) (string, string) {
+	defLang := strings.ToLower(pub.Lang)
+	if len(pub.LangHTML) == 0 {
+		return defLang, pub.HTML
+	}
+	q := r.URL.Query()
+	if defLang != "" && q.Has(defLang) {
+		return defLang, pub.HTML
+	}
+	// Sorted for a deterministic pick if several language keys are present.
+	tags := make([]string, 0, len(pub.LangHTML))
+	for tag := range pub.LangHTML {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		if q.Has(tag) {
+			return tag, pub.LangHTML[tag]
+		}
+	}
+	for _, p := range parseAcceptLanguage(r.Header.Get("Accept-Language")) {
+		if p.q <= 0 {
+			continue
+		}
+		if p.tag == "*" || p.tag == defLang {
+			break
+		}
+		if h, ok := pub.LangHTML[p.tag]; ok {
+			return p.tag, h
+		}
+		// Primary-subtag fallback: fr-CA matches fr.
+		base, _, _ := strings.Cut(p.tag, "-")
+		if base == defLang {
+			break
+		}
+		if h, ok := pub.LangHTML[base]; ok {
+			return base, h
+		}
+	}
+	return defLang, pub.HTML
 }
 
 // setFoundContentType rejects HTML types: published bytes must not become
