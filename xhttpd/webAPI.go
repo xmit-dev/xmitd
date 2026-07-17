@@ -118,6 +118,10 @@ func (s server) serveWebAPI(w http.ResponseWriter, r *http.Request) {
 		s.serveSignin(w, r, sessionHash)
 	case "/api/web/authn/signout":
 		s.serveSignout(w, r, sessionHash)
+	case "/api/web/indieauth/resolve":
+		s.serveXmitIndieAuthResolve(w, r, sessionHash)
+	case "/api/web/indieauth/mint":
+		s.serveXmitIndieAuthMint(w, r, sessionHash)
 	case "/api/web/socket":
 		s.serveWS(w, r, sessionHash)
 	case "/api/web/status":

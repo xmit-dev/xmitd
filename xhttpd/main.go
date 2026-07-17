@@ -87,6 +87,25 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/.well-known/oauth-authorization-server":
+			s.serveXmitIndieAuthMetadata(w, r)
+			return
+		case r.Method == "POST" && r.URL.Path == "/indieauth":
+			s.serveXmitIndieAuthVerify(w, r)
+			return
+		case r.Method == "POST" && r.URL.Path == "/indieauth/token":
+			s.serveXmitIndieAuthToken(w, r)
+			return
+		case r.Method == "GET" && r.URL.Path == "/indieauth/token":
+			s.serveIndieAuthTokenInfo(w, r)
+			return
+		case r.Method == "OPTIONS" && (r.URL.Path == "/indieauth" || r.URL.Path == "/indieauth/token" || r.URL.Path == "/.well-known/oauth-authorization-server"):
+			serveIndieAuthPreflight(w)
+			return
+		}
+		// GET /indieauth falls through to the site handler, which serves the
+		// xmit.co SPA; it renders the IndieAuth consent screen.
 		if strings.HasPrefix(r.URL.Path, "/api/web/") {
 			s.serveWebAPI(w, r)
 			return

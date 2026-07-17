@@ -129,62 +129,16 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var bundles []model.ActiveBundle
-	if domain.Bundle != nil {
-		bundles = []model.ActiveBundle{{
-			Bundle:     *domain.Bundle,
-			LaunchedAt: time.Now(),
-		}}
-	} else {
-		bundles, err = model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
+	nodes, err := s.loadBundleNodes(ctx, domain)
+	if err != nil {
+		internalError(w, err)
+		return
 	}
 
-	var nodes []bundleNode
-	for _, bundle := range bundles {
-		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(bundle.Bundle[:]))
-		bundleBytes, err := s.store.Get(ctx, p, true)
-		if err != nil {
-			internalError(w, err)
-			return
-		}
-		node := new(protocol.Node)
-		if err := cbor.Unmarshal(bundleBytes, node); err != nil {
-			internalError(w, err)
-			return
-		}
-		nodes = append(nodes, bundleNode{
-			node:    node,
-			modtime: bundle.LaunchedAt,
-		})
-	}
-
-	cfg := config.XmitConfig{}
-	if len(nodes) > 0 {
-		if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.json"}, false); cfgHash != nil {
-			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
-			if err != nil {
-				internalError(w, err)
-				return
-			}
-			if err := json5.Unmarshal(cfgBytes, &cfg); err != nil {
-				internalError(w, err)
-				return
-			}
-		} else if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
-			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
-			if err != nil {
-				internalError(w, err)
-				return
-			}
-			if err := toml.Unmarshal(cfgBytes, &cfg); err != nil {
-				internalError(w, err)
-				return
-			}
-		}
+	cfg, indieAuthCfg, err := s.loadSiteConfig(ctx, domain.SiteID, nodes)
+	if err != nil {
+		internalError(w, err)
+		return
 	}
 
 	for _, header := range cfg.Headers {
@@ -273,6 +227,14 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		modtime = time.Now()
 	}
 
+	if domain.Bundle == nil && (indieAuthCfg == nil || !indieAuthCfg.Disable) && strings.HasSuffix(name, ".html") {
+		// IndieAuth discovery (https://indieauth.spec.indieweb.org/#discovery-0):
+		// advertised as HTTP Link headers so the HTML stays free of it.
+		base := "https://" + shared.OurDomain
+		w.Header().Add("Link", "<"+base+"/.well-known/oauth-authorization-server>; rel=\"indieauth-metadata\"")
+		w.Header().Add("Link", "<"+base+"/indieauth>; rel=\"authorization_endpoint\"")
+	}
+
 	acceptEncoding := strings.Split(r.Header.Get("Accept-Encoding"), ", ")
 	brotliRequested := slices.Contains(acceptEncoding, "br")
 	gzipRequested := slices.Contains(acceptEncoding, "gzip")
@@ -334,6 +296,78 @@ func (s server) serveSite(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 	}
 	http.ServeContent(w, r, name, modtime, bytes.NewReader(b))
+}
+
+// loadBundleNodes loads the descriptor nodes of a site's active bundles (or of
+// the specific bundle for preview domains).
+func (s server) loadBundleNodes(ctx context.Context, domain *model.Domain) ([]bundleNode, error) {
+	var bundles []model.ActiveBundle
+	var err error
+	if domain.Bundle != nil {
+		bundles = []model.ActiveBundle{{
+			Bundle:     *domain.Bundle,
+			LaunchedAt: time.Now(),
+		}}
+	} else {
+		bundles, err = model.GetActiveBundles(ctx, s.etcd, domain.SiteID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var nodes []bundleNode
+	for _, bundle := range bundles {
+		p := fmt.Sprintf("%d/b/%s", domain.SiteID, base64.RawURLEncoding.EncodeToString(bundle.Bundle[:]))
+		bundleBytes, err := s.store.Get(ctx, p, true)
+		if err != nil {
+			return nil, err
+		}
+		node := new(protocol.Node)
+		if err := cbor.Unmarshal(bundleBytes, node); err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, bundleNode{
+			node:    node,
+			modtime: bundle.LaunchedAt,
+		})
+	}
+	return nodes, nil
+}
+
+// loadSiteConfig parses the site's xmit.json or xmit.toml (from the first
+// bundle) into the shared config type and, separately, the [indieauth] section
+// that type doesn't know about (kept out of the xmit module so far).
+func (s server) loadSiteConfig(ctx context.Context, siteID uint64, nodes []bundleNode) (config.XmitConfig, *indieAuthConfig, error) {
+	cfg := config.XmitConfig{}
+	var iaSection struct {
+		IndieAuth *indieAuthConfig `toml:"indieauth" json:"indieauth" json5:"indieauth"`
+	}
+	if len(nodes) > 0 {
+		if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.json"}, false); cfgHash != nil {
+			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", siteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
+			if err != nil {
+				return cfg, nil, err
+			}
+			if err := json5.Unmarshal(cfgBytes, &cfg); err != nil {
+				return cfg, nil, err
+			}
+			if err := json5.Unmarshal(cfgBytes, &iaSection); err != nil {
+				return cfg, nil, err
+			}
+		} else if cfgHash, _, _ := findAssetInNodes(nodes[:1], []string{"xmit.toml"}, false); cfgHash != nil {
+			cfgBytes, err := s.store.Get(ctx, fmt.Sprintf("%d/p/%s", siteID, base64.RawURLEncoding.EncodeToString(cfgHash[:])), true)
+			if err != nil {
+				return cfg, nil, err
+			}
+			if err := toml.Unmarshal(cfgBytes, &cfg); err != nil {
+				return cfg, nil, err
+			}
+			if err := toml.Unmarshal(cfgBytes, &iaSection); err != nil {
+				return cfg, nil, err
+			}
+		}
+	}
+	return cfg, iaSection.IndieAuth, nil
 }
 
 type bundleNode struct {

@@ -190,8 +190,9 @@ type Challenge struct {
 }
 
 // IndieAuthCode is a single-use IndieAuth authorization code, stored at
-// /IA/{code} with a short lease. It is minted after a found.as page owner
-// approves a sign-in and consumed once by the client's code exchange.
+// /IA/{code} with a short lease. It is minted after a found.as page owner or an
+// xmit site owner approves a sign-in and consumed once by the client's code
+// exchange.
 type IndieAuthCode struct {
 	Me            string `cbor:"1,keyasint,omitempty"`
 	ClientID      string `cbor:"2,keyasint,omitempty"`

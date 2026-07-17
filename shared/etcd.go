@@ -20,9 +20,17 @@ func init() {
 		EtcdEndpoints = strings.Split(s, ",")
 	}
 
+	EtcdConfig = etcdc.Config{
+		Endpoints:   EtcdEndpoints,
+		DialTimeout: 5 * time.Second,
+		Logger:      Logger,
+	}
+
 	certPEM, err := os.ReadFile("/etc/ssl/etcd/cert.pem")
 	if err != nil {
-		panic(err)
+		// No client certificates (dev machines, tests): connect without TLS.
+		// Production machines always carry them.
+		return
 	}
 	keyPEM, err := os.ReadFile("/etc/ssl/etcd/key.pem")
 	if err != nil {
@@ -40,14 +48,8 @@ func init() {
 	if ok := ca.AppendCertsFromPEM(caPEM); !ok {
 		panic("failed to append certs")
 	}
-
-	EtcdConfig = etcdc.Config{
-		Endpoints: EtcdEndpoints,
-		TLS: &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			RootCAs:      ca,
-		},
-		DialTimeout: 5 * time.Second,
-		Logger:      Logger,
+	EtcdConfig.TLS = &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      ca,
 	}
 }
