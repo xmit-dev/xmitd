@@ -203,15 +203,28 @@ type IndieAuthCode struct {
 	// Path is the found.as page path, kept so the profile scope can load the
 	// published profile without re-resolving Me.
 	Path string `cbor:"7,keyasint,omitempty"`
+	// SiteID is the xmit site backing Me for codes minted by the xmit.co
+	// issuer, so tokens issued from them can be indexed under their site.
+	SiteID uint64 `cbor:"8,keyasint,omitempty"`
 }
 
 // IndieAuthToken is a scoped IndieAuth access token, stored at /IAT/{hash of the
 // token} so the raw token never touches storage. Issued by the token endpoint
 // and looked up by resource servers verifying a Bearer token.
 type IndieAuthToken struct {
-	Me       string `cbor:"1,keyasint,omitempty"`
-	ClientID string `cbor:"2,keyasint,omitempty"`
-	Scope    string `cbor:"3,keyasint,omitempty"`
+	Me        string    `cbor:"1,keyasint,omitempty"`
+	ClientID  string    `cbor:"2,keyasint,omitempty"`
+	Scope     string    `cbor:"3,keyasint,omitempty"`
+	CreatedAt time.Time `cbor:"4,keyasint,omitempty"`
+	ExpiresAt time.Time `cbor:"5,keyasint,omitempty"`
+}
+
+// SiteIndieAuthTokens indexes the live IndieAuth access tokens issued for an
+// xmit site, stored at /IAS/{siteID} and keyed by token hash. Tokens at
+// /IAT/{hash} expire through their lease; index entries are pruned lazily by
+// ExpiresAt, so readers must filter expired entries.
+type SiteIndieAuthTokens struct {
+	Tokens map[string]IndieAuthToken `cbor:"1,keyasint,omitempty"`
 }
 
 // KeyRequest is stored at /r/{UUID}
@@ -364,6 +377,66 @@ func PutIndieAuthToken(ctx context.Context, etcd *etcdc.Client, hash string, t *
 		return fmt.Errorf("etcd write failed: %v", err)
 	}
 	return nil
+}
+
+// GetSiteIndieAuthTokens returns a site's IndieAuth token index and its mod
+// revision (0 when absent). Entries may have expired; filter by ExpiresAt.
+func GetSiteIndieAuthTokens(ctx context.Context, etcd *etcdc.Client, siteID uint64) (*SiteIndieAuthTokens, int64, error) {
+	kvs, err := etcd.Get(ctx, SiteIndieAuthTokensKey(siteID), etcdc.WithSerializable())
+	if err != nil {
+		return nil, 0, fmt.Errorf("etcd read failed: %v", err)
+	}
+	if len(kvs.Kvs) == 0 {
+		return nil, 0, nil
+	}
+	var t SiteIndieAuthTokens
+	if err := cbor.Unmarshal(kvs.Kvs[0].Value, &t); err != nil {
+		return nil, 0, fmt.Errorf("cbor unmarshal failed: %v", err)
+	}
+	return &t, kvs.Kvs[0].ModRevision, nil
+}
+
+// IndexSiteIndieAuthToken records an issued token in its site's index, pruning
+// entries that have expired in the meantime.
+func IndexSiteIndieAuthToken(ctx context.Context, etcd *etcdc.Client, siteID uint64, hash string, t *IndieAuthToken) error {
+	key := SiteIndieAuthTokensKey(siteID)
+	for {
+		idx, modRev, err := GetSiteIndieAuthTokens(ctx, etcd, siteID)
+		if err != nil {
+			return err
+		}
+		if idx == nil {
+			idx = &SiteIndieAuthTokens{}
+		}
+		pruneExpiredIndieAuthTokens(idx)
+		if idx.Tokens == nil {
+			idx.Tokens = make(map[string]IndieAuthToken)
+		}
+		idx.Tokens[hash] = *t
+		b, err := encoding.Mode.Marshal(idx)
+		if err != nil {
+			return fmt.Errorf("cbor marshal failed: %v", err)
+		}
+		txnr, err := etcd.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", modRev)).
+			Then(etcdc.OpPut(key, string(b))).
+			Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+func pruneExpiredIndieAuthTokens(idx *SiteIndieAuthTokens) {
+	now := time.Now()
+	for hash, t := range idx.Tokens {
+		if t.ExpiresAt.Before(now) {
+			delete(idx.Tokens, hash)
+		}
+	}
 }
 
 // GetIndieAuthToken returns the token record for a token hash, or nil if the

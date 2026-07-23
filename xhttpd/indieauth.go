@@ -384,11 +384,23 @@ func (s server) issueIndieAuthToken(w http.ResponseWriter, r *http.Request, prof
 		internalError(w, err)
 		return
 	}
-	if err := model.PutIndieAuthToken(r.Context(), s.etcd, tokenHash(token), &model.IndieAuthToken{
-		Me:       rec.Me,
-		ClientID: rec.ClientID,
-		Scope:    rec.Scope,
-	}, indieAuthTokenTTL); err != nil {
+	now := time.Now()
+	record := &model.IndieAuthToken{
+		Me:        rec.Me,
+		ClientID:  rec.ClientID,
+		Scope:     rec.Scope,
+		CreatedAt: now,
+		ExpiresAt: now.Add(indieAuthTokenTTL * time.Second),
+	}
+	// Index before storing: xmit site owners list and revoke tokens through
+	// their site's index, so a token must never exist without an index entry.
+	if rec.SiteID != 0 {
+		if err := model.IndexSiteIndieAuthToken(r.Context(), s.etcd, rec.SiteID, tokenHash(token), record); err != nil {
+			internalError(w, err)
+			return
+		}
+	}
+	if err := model.PutIndieAuthToken(r.Context(), s.etcd, tokenHash(token), record, indieAuthTokenTTL); err != nil {
 		internalError(w, err)
 		return
 	}
@@ -698,6 +710,7 @@ func (s server) serveXmitIndieAuthMint(w http.ResponseWriter, r *http.Request, s
 		CodeChallenge: mint.CodeChallenge,
 		Method:        mint.CodeChallengeMethod,
 		Scope:         mint.Scope,
+		SiteID:        site.ID,
 	}); err != nil {
 		internalError(w, err)
 		return

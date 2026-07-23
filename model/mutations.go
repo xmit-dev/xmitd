@@ -109,6 +109,12 @@ func IndieAuthTokenKey(hash string) string {
 	return fmt.Sprintf("/IAT/%s", hash)
 }
 
+// SiteIndieAuthTokensKey indexes the IndieAuth access tokens issued for an
+// xmit site, keyed by token hash.
+func SiteIndieAuthTokensKey(siteID uint64) string {
+	return fmt.Sprintf("/IAS/%d", siteID)
+}
+
 func TicketKey(ticketID uint64) string {
 	return fmt.Sprintf("/T/%d", ticketID)
 }
@@ -1216,7 +1222,74 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 		for l := range site.Launches {
 			thens = append(thens, etcdc.OpDelete(LaunchKey(siteID, l)))
 		}
+		tokens, tim, err := GetSiteIndieAuthTokens(ctx, e, siteID)
+		if err != nil {
+			return err
+		}
+		ifs = append(ifs, etcdc.Compare(etcdc.ModRevision(SiteIndieAuthTokensKey(siteID)), "=", tim))
+		if tokens != nil {
+			thens = append(thens, etcdc.OpDelete(SiteIndieAuthTokensKey(siteID)))
+			for hash := range tokens.Tokens {
+				thens = append(thens, etcdc.OpDelete(IndieAuthTokenKey(hash)))
+			}
+		}
 		txnr, err := e.Txn(ctx).If(ifs...).Then(thens...).Commit()
+		if err != nil {
+			return fmt.Errorf("etcd write failed: %v", err)
+		}
+		if txnr.Succeeded {
+			return nil
+		}
+	}
+}
+
+// RevokeSiteIndieAuthToken deletes an IndieAuth access token issued for a
+// site, on behalf of a member of the site's team. hash is the token hash the
+// site's index lists the token under.
+func RevokeSiteIndieAuthToken(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint64, hash string) error {
+	user, _, err := GetUser(ctx, e, userID)
+	if err != nil {
+		return fmt.Errorf("get user failed: %v", err)
+	}
+	site, _, err := GetSite(ctx, e, siteID)
+	if err != nil {
+		return fmt.Errorf("get site failed: %v", err)
+	}
+	if site == nil {
+		return fmt.Errorf("site not found")
+	}
+	if _, ok := user.Teams[site.TeamID]; !ok {
+		return fmt.Errorf("user not in team")
+	}
+
+	key := SiteIndieAuthTokensKey(siteID)
+	for {
+		idx, modRev, err := GetSiteIndieAuthTokens(ctx, e, siteID)
+		if err != nil {
+			return err
+		}
+		if idx == nil {
+			return fmt.Errorf("token not found")
+		}
+		if _, ok := idx.Tokens[hash]; !ok {
+			return fmt.Errorf("token not found")
+		}
+		delete(idx.Tokens, hash)
+		pruneExpiredIndieAuthTokens(idx)
+		var indexOp etcdc.Op
+		if len(idx.Tokens) == 0 {
+			indexOp = etcdc.OpDelete(key)
+		} else {
+			b, err := encoding.Mode.Marshal(idx)
+			if err != nil {
+				return fmt.Errorf("cbor marshal failed: %v", err)
+			}
+			indexOp = etcdc.OpPut(key, string(b))
+		}
+		txnr, err := e.Txn(ctx).
+			If(etcdc.Compare(etcdc.ModRevision(key), "=", modRev)).
+			Then(indexOp, etcdc.OpDelete(IndieAuthTokenKey(hash))).
+			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
 		}

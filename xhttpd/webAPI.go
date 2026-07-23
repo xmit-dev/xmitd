@@ -611,6 +611,34 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			return nil, nil, fmt.Errorf("cbor marshal of domain value failed: %v", err)
 		}
 		return []Update{{Key: k, Value: &b}}, nil, nil
+	} else if strings.HasPrefix(key, "/IAS/") {
+		siteID, err := strconv.ParseUint(strings.TrimPrefix(key, "/IAS/"), 10, 64)
+		if err != nil {
+			return nil, nil, fmt.Errorf("could not parse site ID: %v", err)
+		}
+		var idx model.SiteIndieAuthTokens
+		if err := cbor.Unmarshal(*read, &idx); err != nil {
+			return nil, nil, fmt.Errorf("cbor unmarshal failed: %v", err)
+		}
+		// Entries are pruned lazily; hide tokens that already expired.
+		now := time.Now()
+		for hash, t := range idx.Tokens {
+			if t.ExpiresAt.Before(now) {
+				delete(idx.Tokens, hash)
+			}
+		}
+		if len(idx.Tokens) == 0 {
+			return nil, nil, nil
+		}
+		k, err := encoding.Mode.Marshal([]interface{}{"s", siteID, "ia"})
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of IndieAuth tokens key failed: %v", err)
+		}
+		b, err := encoding.Mode.Marshal(idx.Tokens)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cbor marshal of IndieAuth tokens value failed: %v", err)
+		}
+		return []Update{{Key: k, Value: &b}}, nil, nil
 	} else if strings.HasPrefix(key, "/s/") {
 		slashes := strings.Count(key, "/")
 		if slashes == 2 {
@@ -632,6 +660,7 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			for domain := range s.Domains {
 				toTraverse = append(toTraverse, fmt.Sprintf("/d/%s", domain))
 			}
+			toTraverse = append(toTraverse, model.SiteIndieAuthTokensKey(s.ID))
 			return []Update{{Key: k, Value: read}}, toTraverse, nil
 		} else {
 			parts := strings.Split(key, "/")
@@ -1262,6 +1291,17 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								_ = conn.sendWSError(qid, "Could not parse team ID")
 							} else if err := model.TransferSite(conn.ctx, conn.server.etcd, conn.userID, siteID, teamID); err != nil {
 								_ = conn.sendWSError(qid, fmt.Sprintf("Could not transfer: %v", err))
+							} else {
+								_ = conn.sendAck(qid)
+							}
+							continue
+						case "ia":
+							if hash, ok := parts[3].(string); !ok {
+								_ = conn.sendWSError(qid, "Could not parse token hash")
+							} else if u.Value != nil {
+								_ = conn.sendWSError(qid, "IndieAuth tokens can only be revoked")
+							} else if err := model.RevokeSiteIndieAuthToken(conn.ctx, conn.server.etcd, conn.userID, siteID, hash); err != nil {
+								_ = conn.sendWSError(qid, fmt.Sprintf("Could not revoke token: %v", err))
 							} else {
 								_ = conn.sendAck(qid)
 							}
