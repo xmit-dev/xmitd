@@ -35,7 +35,7 @@ func resolve() (v4s, v6s []string, err error) {
 
 	nameserver := os.Getenv("XMOND_NS")
 	if nameserver == "" {
-		nameserver = "ns0.xmit.dev."
+		nameserver = shared.AuthoritativeNameservers[0]
 	}
 
 	nsAddrs, err := net.LookupHost(nameserver)

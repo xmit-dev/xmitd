@@ -70,6 +70,9 @@ func Launch(etcd *etcdc.Client) (*lego.Client, error) {
 	}
 
 	cfg := lego.NewConfig(user)
+	if endpoint := os.Getenv("XMIT_ACME_URL"); endpoint != "" {
+		cfg.CADirURL = endpoint
+	}
 	cfg.Certificate.KeyType = certcrypto.EC384
 
 	client, err := lego.NewClient(cfg)

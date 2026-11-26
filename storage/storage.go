@@ -234,6 +234,13 @@ func (w S3) KeyInfosOfPrefix(ctx context.Context, prefix string) ([]KeyInfo, err
 
 func New(cache *memcache.Client) (Storage, error) {
 	endpoint := "https://fsn1.your-objectstorage.com"
+	if value := os.Getenv("XMIT_STORAGE_ENDPOINT"); value != "" {
+		endpoint = value
+	}
+	bucket := "xmit"
+	if value := os.Getenv("XMIT_STORAGE_BUCKET"); value != "" {
+		bucket = value
+	}
 	creds := credentials.NewStaticCredentialsProvider(os.Getenv("STORAGE_ACCESS_KEY"), os.Getenv("STORAGE_SECRET_KEY"), "")
 	client := s3.New(s3.Options{
 		BaseEndpoint: &endpoint,
@@ -243,7 +250,7 @@ func New(cache *memcache.Client) (Storage, error) {
 	}, func(o *s3.Options) {})
 	raw := S3{
 		client: client,
-		bucket: "xmit",
+		bucket: bucket,
 	}
 	if cache == nil {
 		return raw, nil

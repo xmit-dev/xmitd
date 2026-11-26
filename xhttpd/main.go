@@ -35,8 +35,10 @@ import (
 )
 
 var (
-	httpPort  = flag.Int("http-port", 80, "Port for HTTP to bind to")
-	httpsPort = flag.Int("https-port", 443, "Port for HTTPS to bind to")
+	listenAddress  = flag.String("listen-address", "", "IP address for HTTP, HTTPS, and QUIC listeners")
+	registerServer = flag.Bool("register-server", true, "Register public IPs in the DNS serving pool")
+	httpPort       = flag.Int("http-port", 80, "Port for HTTP to bind to")
+	httpsPort      = flag.Int("https-port", 443, "Port for HTTPS to bind to")
 )
 
 type httpRequestLog struct {
@@ -315,17 +317,17 @@ func main() {
 		flushHTTPLogs(ctx, ch, srv.httpLogs)
 	}()
 
-	httpListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpPort))
+	httpListener, err := net.Listen("tcp", net.JoinHostPort(*listenAddress, strconv.Itoa(*httpPort)))
 	if err != nil {
 		log.Fatalf("Could not listen for HTTP: %v", err)
 	}
 
-	httpsListener, err := net.Listen("tcp", ":"+strconv.Itoa(*httpsPort))
+	httpsListener, err := net.Listen("tcp", net.JoinHostPort(*listenAddress, strconv.Itoa(*httpsPort)))
 	if err != nil {
 		log.Fatalf("Could not listen for HTTPS: %v", err)
 	}
 
-	udpListener, err := net.ListenPacket("udp", ":"+strconv.Itoa(*httpsPort))
+	udpListener, err := net.ListenPacket("udp", net.JoinHostPort(*listenAddress, strconv.Itoa(*httpsPort)))
 	if err != nil {
 		log.Fatalf("Could not listen for QUIC: %v", err)
 	}
@@ -391,13 +393,26 @@ func main() {
 		sig <- syscall.SIGTERM
 	}()
 
-	ipv4, err := myIP(4)
-	if err != nil {
-		log.Printf("Could not determine IPv4: %v", err)
-	}
-	ipv6, err := myIP(6)
-	if err != nil {
-		log.Printf("Could not determine IPv6: %v", err)
+	var ipv4, ipv6 string
+	if *registerServer {
+		listenerIP := net.ParseIP(*listenAddress)
+		switch {
+		case listenerIP != nil && !listenerIP.IsUnspecified():
+			if listenerIP.To4() != nil {
+				ipv4 = listenerIP.String()
+			} else {
+				ipv6 = listenerIP.String()
+			}
+		default:
+			ipv4, err = myIP(4)
+			if err != nil {
+				log.Printf("Could not determine IPv4: %v", err)
+			}
+			ipv6, err = myIP(6)
+			if err != nil {
+				log.Printf("Could not determine IPv6: %v", err)
+			}
+		}
 	}
 
 	c := &tls.Config{

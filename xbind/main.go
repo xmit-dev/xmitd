@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,16 +39,12 @@ var (
 )
 
 func ns(m *dns.Msg) {
-	m.Answer = append(m.Answer, &dns.NS{
-		Hdr: dns.RR_Header{Name: m.Question[0].Name, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-		Ns:  "ns0.xmit.dev.",
-	}, &dns.NS{
-		Hdr: dns.RR_Header{Name: m.Question[0].Name, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-		Ns:  "ns1.xmit.dev.",
-	}, &dns.NS{
-		Hdr: dns.RR_Header{Name: m.Question[0].Name, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-		Ns:  "ns2.xmit.dev.",
-	})
+	for _, server := range shared.AuthoritativeNameservers {
+		m.Answer = append(m.Answer, &dns.NS{
+			Hdr: dns.RR_Header{Name: m.Question[0].Name, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: shared.DnsTtl},
+			Ns:  server,
+		})
+	}
 }
 
 func extractName(r *dns.Msg) string {
@@ -68,7 +66,7 @@ func fast(w dns.ResponseWriter, r *dns.Msg) {
 	if r.Question[0].Qtype == dns.TypeSOA {
 		m.Answer = append(m.Answer, &dns.SOA{
 			Hdr:     dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-			Ns:      "x0.xmit.dev.",
+			Ns:      shared.AuthoritativeNameservers[0],
 			Mbox:    "hostmaster.xmit.dev.",
 			Serial:  uint32(time.Now().Unix()),
 			Refresh: 600,
@@ -175,7 +173,7 @@ func xmit(w dns.ResponseWriter, r *dns.Msg) {
 	case dns.TypeSOA:
 		m.Answer = append(m.Answer, &dns.SOA{
 			Hdr:     dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: shared.DnsTtl},
-			Ns:      "x0.xmit.dev.",
+			Ns:      shared.AuthoritativeNameservers[0],
 			Mbox:    "hostmaster.xmit.dev.",
 			Serial:  uint32(time.Now().Unix()),
 			Refresh: 600,
@@ -232,6 +230,11 @@ func xmit(w dns.ResponseWriter, r *dns.Msg) {
 }
 
 func main() {
+	listenAddress := flag.String("listen-address", "", "IP address for TCP and UDP DNS listeners")
+	port := flag.Int("port", 53, "Port for TCP and UDP DNS listeners")
+	flag.Parse()
+	address := net.JoinHostPort(*listenAddress, strconv.Itoa(*port))
+
 	sig := make(chan os.Signal, 1)
 
 	s, err := storage.New(nil)
@@ -273,12 +276,12 @@ func main() {
 	dns.HandleFunc("libk.org.", fast)
 	dns.HandleFunc(".", xmit)
 	go func() {
-		if err := (&dns.Server{Addr: ":53", Net: "udp", ReusePort: true}).ListenAndServe(); err != nil {
+		if err := (&dns.Server{Addr: address, Net: "udp", ReusePort: true}).ListenAndServe(); err != nil {
 			log.Fatalf("Failed to listen on UDP (%s)", err)
 		}
 	}()
 	go func() {
-		if err := (&dns.Server{Addr: ":53", Net: "tcp", ReusePort: true}).ListenAndServe(); err != nil {
+		if err := (&dns.Server{Addr: address, Net: "tcp", ReusePort: true}).ListenAndServe(); err != nil {
 			log.Fatalf("Failed to listen on TCP (%s)", err)
 		}
 	}()

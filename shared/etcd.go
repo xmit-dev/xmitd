@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,13 +27,20 @@ func init() {
 		Logger:      Logger,
 	}
 
-	certPEM, err := os.ReadFile("/etc/ssl/etcd/cert.pem")
+	tlsDir, requireTLS := os.LookupEnv("XMIT_ETCD_TLS_DIR")
+	if !requireTLS {
+		tlsDir = "/etc/ssl/etcd"
+	}
+	certPEM, err := os.ReadFile(filepath.Join(tlsDir, "cert.pem"))
 	if err != nil {
+		if requireTLS {
+			panic(err)
+		}
 		// No client certificates (dev machines, tests): connect without TLS.
 		// Production machines always carry them.
 		return
 	}
-	keyPEM, err := os.ReadFile("/etc/ssl/etcd/key.pem")
+	keyPEM, err := os.ReadFile(filepath.Join(tlsDir, "key.pem"))
 	if err != nil {
 		panic(err)
 	}
@@ -41,7 +49,7 @@ func init() {
 		panic(err)
 	}
 	ca := x509.NewCertPool()
-	caPEM, err := os.ReadFile("/etc/ssl/etcd/ca.pem")
+	caPEM, err := os.ReadFile(filepath.Join(tlsDir, "ca.pem"))
 	if err != nil {
 		panic(err)
 	}

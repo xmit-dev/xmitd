@@ -24,6 +24,12 @@ var (
 	FastDNSDomain      = "libk.org"
 )
 
+var AuthoritativeNameservers = [...]string{
+	"i0.xmit.dev.",
+	"i1.xmit.dev.",
+	"i2.xmit.dev.",
+}
+
 func init() {
 	if s, ok := os.LookupEnv("XMIT_TEAM"); ok {
 		OurTeam = s
