@@ -33,7 +33,7 @@ flowchart TB
     end
 
     subgraph "Data Layer"
-        etcd[(etcd Cluster<br/>x0i, x1i, x2i)]
+        etcd[(etcd Cluster<br/>i0, i1, i2 over WireGuard)]
         Redis[(Redis<br/>Pub/Sub)]
         S3[(S3 Storage<br/>Bundles & Assets)]
         Memcache[(Memcache<br/>Cache L1)]

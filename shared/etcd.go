@@ -12,8 +12,12 @@ import (
 )
 
 var (
-	EtcdEndpoints = []string{"x0i.xmit.dev:2379", "x1i.xmit.dev:2379", "x2i.xmit.dev:2379"}
-	EtcdConfig    etcdc.Config
+	EtcdEndpoints = []string{
+		"https://10.77.0.1:12379",
+		"https://10.77.0.2:12379",
+		"https://10.77.0.3:12379",
+	}
+	EtcdConfig etcdc.Config
 )
 
 func init() {
