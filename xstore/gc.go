@@ -133,21 +133,6 @@ func objectScope(key string) (scope, kind, hash string, ok bool) {
 	return scope, kind, hash, err == nil && n == len(h)
 }
 
-func markParts(n *protocol.Node, live map[string]struct{}) error {
-	if n == nil {
-		return fmt.Errorf("null bundle node")
-	}
-	if n.Hash != nil {
-		live[base64.RawURLEncoding.EncodeToString(n.Hash[:])] = struct{}{}
-	}
-	for _, child := range n.Children {
-		if err := markParts(child, live); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // Each worker owns the mark set for one site. This bounds S3 concurrency
 // without locking for every file in a bundle.
 type siteMark struct {
@@ -157,6 +142,8 @@ type siteMark struct {
 	err     error
 }
 
+var errInvalidBundle = errors.New("invalid bundle")
+
 func (m *siteMark) mark(ctx context.Context, store storage.Storage) error {
 	m.parts = make(map[string]struct{})
 	for _, key := range m.bundles {
@@ -165,14 +152,14 @@ func (m *siteMark) mark(ctx context.Context, store storage.Storage) error {
 			return fmt.Errorf("reading bundle %s: %w", key, err)
 		}
 		if bundleKey(m.scope, blake3.Sum256(body)) != key {
-			return fmt.Errorf("content hash mismatch for bundle %s", key)
+			return fmt.Errorf("%w %s: content hash mismatch", errInvalidBundle, key)
 		}
-		var root *protocol.Node
-		if err := cbor.Unmarshal(body, &root); err != nil {
-			return fmt.Errorf("decoding bundle %s: %w", key, err)
+		parts, err := storage.BundleParts(body)
+		if err != nil {
+			return fmt.Errorf("%w %s: %w", errInvalidBundle, key, err)
 		}
-		if err := markParts(root, m.parts); err != nil {
-			return fmt.Errorf("traversing bundle %s: %w", key, err)
+		for hash := range parts {
+			m.parts[base64.RawURLEncoding.EncodeToString(hash[:])] = struct{}{}
 		}
 	}
 	return nil
@@ -227,7 +214,9 @@ func garbage(ctx context.Context, store storage.Storage, r roots, cutoff time.Ti
 	close(jobs)
 	workers.Wait()
 	for _, site := range sites {
-		if site.err != nil {
+		if errors.Is(site.err, storage.ErrMissing) || errors.Is(site.err, errInvalidBundle) {
+			log.Printf("Skipping all objects for site %s: %v", site.scope, site.err)
+		} else if site.err != nil {
 			return nil, site.err
 		}
 	}
@@ -241,6 +230,10 @@ func garbage(ctx context.Context, store storage.Storage, r roots, cutoff time.Ti
 		if !ok || r.active[scope] {
 			continue
 		}
+		site := sites[scope]
+		if site != nil && site.err != nil {
+			continue
+		}
 		var live bool
 		switch kind {
 		case "m":
@@ -248,7 +241,7 @@ func garbage(ctx context.Context, store storage.Storage, r roots, cutoff time.Ti
 		case "b":
 			_, live = bundles[info.Key]
 		default:
-			if site := sites[scope]; site != nil {
+			if site != nil {
 				_, live = site.parts[hash]
 			}
 		}
@@ -349,27 +342,33 @@ func collect(ctx context.Context, e *etcdc.Client, store storage.Storage, cutoff
 			}
 			continue
 		}
-		ok, err := storage.SweepIfIdle(ctx, e, scope, rev, func(ctx context.Context) error {
-			// Remove manifests before parts, so even an interrupted sweep
-			// cannot offer a collected manifest for reuse.
-			for _, manifests := range []bool{true, false} {
-				for _, key := range keys {
-					if strings.HasPrefix(key, scope+"/b/") != manifests {
-						continue
-					}
-					if err := store.Delete(ctx, key); err != nil {
-						return fmt.Errorf("deleting %s: %w", key, err)
-					}
-					deleted++
-				}
+		var manifests, blobs []string
+		for _, key := range keys {
+			if strings.HasPrefix(key, scope+"/b/") {
+				manifests = append(manifests, key)
+			} else {
+				blobs = append(blobs, key)
 			}
-			return nil
-		})
-		if err != nil {
-			return err
 		}
-		if !ok {
-			log.Printf("Skipping %s due to concurrent activity", scope)
+		// Finish manifests first so a partial sweep cannot offer a collected
+		// manifest for reuse. Let publishers claim the namespace between batches.
+		before := deleted
+	sweep:
+		for _, group := range [][]string{manifests, blobs} {
+			for batch := range slices.Chunk(group, 1000) {
+				ok, err := storage.SweepIfIdle(ctx, e, scope, rev, func(ctx context.Context) error { return storage.DeleteKeys(ctx, store, batch) })
+				if err != nil {
+					return fmt.Errorf("sweeping %s: %w", scope, err)
+				}
+				if !ok {
+					log.Printf("Skipping %s due to concurrent activity", scope)
+					break sweep
+				}
+				deleted += len(batch)
+			}
+		}
+		if deleted > before {
+			log.Printf("Deleted %d objects from %s", deleted-before, scope)
 		}
 	}
 	log.Printf("%d candidates, %d deleted, %d active namespaces excluded", found, deleted, len(r.active))

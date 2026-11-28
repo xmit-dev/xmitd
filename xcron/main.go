@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"sort"
 	"strconv"
@@ -14,215 +15,177 @@ import (
 	etcdc "go.etcd.io/etcd/client/v3"
 )
 
-const KEPT_LAUNCHES = 20
+const keptLaunches = 20
+
+type siteHistory struct {
+	site     *model.Site
+	revision int64
+	launches []model.Launch
+	uploads  map[uint64]bool
+}
 
 func main() {
-	ctx := context.Background()
-
-	etcd, err := etcdc.New(shared.EtcdConfig)
+	e, err := etcdc.New(shared.EtcdConfig)
 	if err != nil {
-		log.Fatalf("Failed to dial etcd (%s)", err)
+		log.Fatal(err)
 	}
-	defer func() {
-		_ = etcd.Close()
-	}()
-
-	// Track data structures for processing
-	siteLaunches := make(map[uint64][]model.Launch)
-	siteData := make(map[uint64]*model.Site)
-	siteRevisions := make(map[uint64]int64)
-	// Track deletions per site
-	type siteDeletions struct {
-		launchIDs []uint64
-		uploadIDs []uint64
+	defer e.Close()
+	if err := clean(context.Background(), e); err != nil {
+		log.Fatal(err)
 	}
-	deletionsPerSite := make(map[uint64]*siteDeletions)
+}
 
-	// First pass: Collect all site data and launch data
-	res, err := etcd.Get(ctx, "/s/", etcdc.WithPrefix())
+func clean(ctx context.Context, e *etcdc.Client) error {
+	rows, err := e.Get(ctx, "/s/", etcdc.WithPrefix())
 	if err != nil {
-		log.Fatalf("Failed to get data from etcd: %v", err)
+		return err
 	}
-
-	// Temporary map to collect launch data
-	launchData := make(map[uint64]map[uint64]model.Launch) // siteID -> launchID -> Launch
-
-	for _, kv := range res.Kvs {
-		k := string(kv.Key)
-		v := kv.Value
-		parts := strings.Split(k, "/")
-		if len(parts) < 3 {
-			continue
-		}
-		siteId, err := strconv.ParseUint(parts[2], 10, 64)
+	sites := make(map[uint64]*siteHistory)
+	for _, kv := range rows.Kvs {
+		parts := strings.Split(string(kv.Key), "/")
+		id, err := strconv.ParseUint(parts[2], 10, 64)
 		if err != nil {
-			log.Printf("Failed to parse site ID from %s: %v", k, err)
 			continue
 		}
+		h := sites[id]
+		if h == nil {
+			h = &siteHistory{uploads: make(map[uint64]bool)}
+			sites[id] = h
+		}
+		switch {
+		case len(parts) == 3:
+			if err := cbor.Unmarshal(kv.Value, &h.site); err != nil {
+				return fmt.Errorf("reading %s: %w", kv.Key, err)
+			}
+			h.revision = kv.ModRevision
+		case len(parts) == 5 && parts[3] == "u":
+			uploadID, err := strconv.ParseUint(parts[4], 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid upload key %s: %w", kv.Key, err)
+			}
+			h.uploads[uploadID] = true
+		case len(parts) == 5 && parts[3] == "l":
+			var l model.Launch
+			if err := cbor.Unmarshal(kv.Value, &l); err != nil {
+				return fmt.Errorf("reading %s: %w", kv.Key, err)
+			}
+			h.launches = append(h.launches, l)
+		}
+	}
+	for id, h := range sites {
+		if h.site == nil {
+			key := model.SiteKey(id)
+			if _, err := e.Txn(ctx).If(etcdc.Compare(etcdc.Version(key), "=", 0)).Then(etcdc.OpDelete(key+"/", etcdc.WithPrefix())).Commit(); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := prune(ctx, e, id, h); err != nil {
+			return err
+		}
+	}
+	return cleanPreviews(ctx, e, sites)
+}
 
-		switch len(parts) {
-		case 3:
-			// This is a site record /s/{siteID}
-			var s model.Site
-			if err := cbor.Unmarshal(v, &s); err != nil {
-				log.Printf("Failed to unmarshal site %d: %v", siteId, err)
+// The upload, its preview and certificate expire together only after the last
+// retained launch releases it. Keep transactions below etcd's default 128 ops.
+func prune(ctx context.Context, e *etcdc.Client, id uint64, h *siteHistory) error {
+	launches := h.launches
+	if len(launches) <= keptLaunches {
+		return nil
+	}
+	sort.Slice(launches, func(i, j int) bool { return launches[i].ID > launches[j].ID })
+	uses := make(map[uint64]int)
+	for _, l := range launches {
+		uses[l.UploadID]++
+	}
+	for len(launches) > keptLaunches {
+		cut := max(keptLaunches, len(launches)-24)
+		var ops []etcdc.Op
+		for _, l := range launches[cut:] {
+			delete(h.site.Launches, l.ID)
+			ops = append(ops, etcdc.OpDelete(model.LaunchKey(id, l.ID)))
+			uses[l.UploadID]--
+			if l.UploadID != 0 && uses[l.UploadID] == 0 {
+				delete(h.site.Uploads, l.UploadID)
+				delete(h.uploads, l.UploadID)
+				retire, err := model.RetireUploadOps(ctx, e, id, l.UploadID)
+				if err != nil {
+					return err
+				}
+				ops = append(ops, retire...)
+			}
+		}
+		b, err := encoding.Mode.Marshal(h.site)
+		if err != nil {
+			return err
+		}
+		key := model.SiteKey(id)
+		ops = append(ops, etcdc.OpPut(key, string(b)))
+		tx, err := e.Txn(ctx).If(etcdc.Compare(etcdc.ModRevision(key), "=", h.revision)).Then(ops...).Commit()
+		if err != nil {
+			return fmt.Errorf("pruning site %d: %w", id, err)
+		}
+		if !tx.Succeeded {
+			log.Printf("Site %d changed; deferring remaining pruning", id)
+			return nil
+		}
+		h.revision = tx.Header.Revision
+		launches = launches[:cut]
+	}
+	return nil
+}
+
+// Only generated preview records are owned by the upload lifecycle. Check
+// ownership again in the deletion transaction in case a domain was remapped.
+func previewUpload(key string, d model.Domain) (uint64, bool) {
+	if d.Bundle == nil || d.Found != "" {
+		return 0, false
+	}
+	name := strings.TrimPrefix(key, "/d/")
+	first, _, _ := strings.Cut(name, ".")
+	id, err := strconv.ParseUint(first, 10, 64)
+	return id, err == nil && name == model.PreviewDomain(d.SiteID, id)
+}
+
+func cleanPreviews(ctx context.Context, e *etcdc.Client, sites map[uint64]*siteHistory) error {
+	start, end := "/d/", etcdc.GetPrefixRangeEnd("/d/")
+	removed := 0
+	for {
+		rows, err := e.Get(ctx, start, etcdc.WithRange(end), etcdc.WithLimit(512))
+		if err != nil {
+			return err
+		}
+		for _, kv := range rows.Kvs {
+			var d model.Domain
+			if err := cbor.Unmarshal(kv.Value, &d); err != nil {
+				return fmt.Errorf("reading %s: %w", kv.Key, err)
+			}
+			key := string(kv.Key)
+			u, ok := previewUpload(key, d)
+			if !ok {
 				continue
 			}
-			log.Printf("Site %d has %d uploads, %d launches", siteId, len(s.Uploads), len(s.Launches))
-			siteData[siteId] = &s
-			siteRevisions[siteId] = kv.ModRevision
-		case 5:
-			// This is either an upload or launch record /s/{siteID}/{u|l}/{id}
-			switch parts[3] {
-			case "u":
-				log.Printf("Found upload %s for site %d", k, siteId)
-			case "l":
-				// Parse launch ID
-				launch_id, err := strconv.ParseUint(parts[4], 10, 64)
-				if err != nil {
-					log.Printf("Failed to parse launch ID from %s: %v", k, err)
+			parent := model.SiteKey(d.SiteID)
+			if h := sites[d.SiteID]; h != nil && h.site != nil {
+				if h.uploads[u] {
 					continue
 				}
-
-				// Unmarshal launch data
-				var l model.Launch
-				if err := cbor.Unmarshal(v, &l); err != nil {
-					log.Printf("Failed to unmarshal launch %d for site %d: %v", launch_id, siteId, err)
-					continue
-				}
-
-				// Store launch data
-				if launchData[siteId] == nil {
-					launchData[siteId] = make(map[uint64]model.Launch)
-				}
-				launchData[siteId][launch_id] = l
-				log.Printf("Found launch %d for site %d", launch_id, siteId)
-			default:
-				log.Printf("Weird key %s", k)
+				parent = model.UploadKey(d.SiteID, u)
+			}
+			ok, err = model.DeleteOrphanPreview(ctx, e, strings.TrimPrefix(key, "/d/"), kv.ModRevision, parent)
+			if err != nil {
+				return err
+			}
+			if ok {
+				removed++
 			}
 		}
+		if !rows.More {
+			break
+		}
+		start = string(rows.Kvs[len(rows.Kvs)-1].Key) + "\x00"
 	}
-
-	// Populate siteLaunches from collected launch data
-	for siteID, launches := range launchData {
-		launchList := make([]model.Launch, 0, len(launches))
-		for _, launch := range launches {
-			launchList = append(launchList, launch)
-		}
-		siteLaunches[siteID] = launchList
-	}
-
-	// Second pass: Process each site's launches
-	for siteID, launches := range siteLaunches {
-		log.Printf("Processing site %d with %d launches", siteID, len(launches))
-
-		// Sort launches by ID (assuming newer launches have higher IDs)
-		sort.Slice(launches, func(i, j int) bool {
-			return launches[i].ID > launches[j].ID // Descending order
-		})
-
-		// Keep only the last KEPT_LAUNCHES launches
-		if len(launches) > KEPT_LAUNCHES {
-			log.Printf("Site %d has %d launches, will delete %d oldest ones", siteID, len(launches), len(launches)-KEPT_LAUNCHES)
-
-			// Track uploads used by kept launches
-			uploadsInUse := make(map[uint64]bool)
-			for i := 0; i < KEPT_LAUNCHES && i < len(launches); i++ {
-				if launches[i].UploadID != 0 {
-					uploadsInUse[launches[i].UploadID] = true
-				}
-			}
-
-			// Initialize deletions for this site
-			deletions := &siteDeletions{
-				launchIDs: []uint64{},
-				uploadIDs: []uint64{},
-			}
-
-			// Collect launches and uploads to delete
-			for i := KEPT_LAUNCHES; i < len(launches); i++ {
-				deletions.launchIDs = append(deletions.launchIDs, launches[i].ID)
-
-				// Only delete upload if it's not used by kept launches
-				if launches[i].UploadID != 0 && !uploadsInUse[launches[i].UploadID] {
-					deletions.uploadIDs = append(deletions.uploadIDs, launches[i].UploadID)
-				}
-			}
-
-			deletionsPerSite[siteID] = deletions
-		}
-	}
-
-	// Third pass: Execute atomic deletions per site
-	totalLaunchesDeleted := 0
-	totalUploadsDeleted := 0
-
-	for siteID, deletions := range deletionsPerSite {
-		site := siteData[siteID]
-		if site == nil {
-			log.Printf("Warning: Site %d data not found, skipping", siteID)
-			continue
-		}
-
-		// Create a copy of the site data
-		updatedSite := *site
-
-		// Remove deleted launches from site
-		for _, launchID := range deletions.launchIDs {
-			delete(updatedSite.Launches, launchID)
-		}
-
-		// Remove deleted uploads from site
-		for _, uploadID := range deletions.uploadIDs {
-			delete(updatedSite.Uploads, uploadID)
-		}
-
-		// Marshal updated site
-		siteBytes, err := encoding.Mode.Marshal(&updatedSite)
-		if err != nil {
-			log.Printf("Failed to marshal site %d: %v", siteID, err)
-			continue
-		}
-
-		// Build transaction operations
-		ops := []etcdc.Op{
-			etcdc.OpPut("/s/"+strconv.FormatUint(siteID, 10), string(siteBytes)),
-		}
-
-		// Add delete operations for launches
-		for _, launchID := range deletions.launchIDs {
-			ops = append(ops, etcdc.OpDelete("/s/"+strconv.FormatUint(siteID, 10)+"/l/"+strconv.FormatUint(launchID, 10)))
-		}
-
-		// Add delete operations for uploads
-		for _, uploadID := range deletions.uploadIDs {
-			ops = append(ops, etcdc.OpDelete("/s/"+strconv.FormatUint(siteID, 10)+"/u/"+strconv.FormatUint(uploadID, 10)))
-		}
-
-		// Execute transaction with revision check
-		log.Printf("Executing transaction for site %d: deleting %d launches and %d uploads",
-			siteID, len(deletions.launchIDs), len(deletions.uploadIDs))
-
-		siteKey := "/s/" + strconv.FormatUint(siteID, 10)
-		siteRevision := siteRevisions[siteID]
-
-		txn := etcd.Txn(ctx).
-			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", siteRevision)).
-			Then(ops...)
-		resp, err := txn.Commit()
-		if err != nil {
-			log.Printf("Failed to execute transaction for site %d: %v", siteID, err)
-			continue
-		}
-
-		if resp.Succeeded {
-			totalLaunchesDeleted += len(deletions.launchIDs)
-			totalUploadsDeleted += len(deletions.uploadIDs)
-			log.Printf("Successfully cleaned site %d", siteID)
-		} else {
-			log.Printf("Transaction failed for site %d (revision mismatch - site was modified)", siteID)
-		}
-	}
-
-	log.Printf("Total: deleted %d launches and %d uploads", totalLaunchesDeleted, totalUploadsDeleted)
+	log.Printf("Removed %d orphaned preview domains and their certificate entries", removed)
+	return nil
 }

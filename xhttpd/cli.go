@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -357,37 +358,17 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 		bh := protocol.Hash(blake3.Sum256(b))
 		p := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bh[:]))
 
-		// Upload bundle and find missing parts in parallel
-		var wg sync.WaitGroup
-		var uploadErr, missingErr error
-		var missing []protocol.Hash
-
-		wg.Add(2)
-
-		go func() {
-			defer wg.Done()
-			if err := s.store.Put(ctx, p, b); err != nil {
-				uploadErr = err
-			}
-		}()
-
-		go func() {
-			defer wg.Done()
-			var err error
-			missing, err = s.findMissingFromBundle(ctx, b, site.ID)
-			if err != nil {
-				missingErr = err
-			}
-		}()
-
-		wg.Wait()
-
-		if uploadErr != nil {
-			sendCLIError(w, r, uploadErr)
+		parts, err := storage.BundleParts(b)
+		if err != nil {
+			sendCLIError(w, r, err)
 			return
 		}
-		if missingErr != nil {
-			sendCLIError(w, r, missingErr)
+		missing, err := s.findMissingParts(ctx, parts, site.ID)
+		if err == nil {
+			err = s.store.Put(ctx, p, b)
+		}
+		if err != nil {
+			sendCLIError(w, r, err)
 			return
 		}
 
@@ -706,67 +687,42 @@ func (s server) serveAwaitKey(w http.ResponseWriter, r *http.Request, requestID 
 }
 
 func (s server) findMissingFromPath(ctx context.Context, path string, siteID uint64) ([]protocol.Hash, error) {
-	b, err := s.store.Get(ctx, path, true)
+	b, err := s.store.Get(ctx, path, false)
 	if err != nil {
 		return nil, err
 	}
-	return s.findMissingFromBundle(ctx, b, siteID)
+	hash := blake3.Sum256(b)
+	if path != fmt.Sprintf("%d/b/%s", siteID, base64.RawURLEncoding.EncodeToString(hash[:])) {
+		return nil, fmt.Errorf("bundle hash mismatch at %s", path)
+	}
+	parts, err := storage.BundleParts(b)
+	if err != nil {
+		return nil, err
+	}
+	return s.findMissingParts(ctx, parts, siteID)
 }
 
-func (s server) findMissingFromBundle(ctx context.Context, bundle []byte, siteID uint64) ([]protocol.Hash, error) {
-	// Unmarshal bundle and fetch known parts in parallel
-	var n protocol.Node
-	var partKeys []string
-	var unmarshalErr, keysErr error
-	var wg sync.WaitGroup
-
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		unmarshalErr = cbor.Unmarshal(bundle, &n)
-	}()
-
-	partPrefix := fmt.Sprintf("%d/p/", siteID)
-	go func() {
-		defer wg.Done()
-		partKeys, keysErr = s.store.KeysOfPrefix(ctx, partPrefix)
-	}()
-
-	wg.Wait()
-
-	if unmarshalErr != nil {
-		return nil, unmarshalErr
-	}
-	if keysErr != nil {
-		return nil, keysErr
-	}
-
-	known := make(map[protocol.Hash]struct{}, len(partKeys))
-	for _, k := range partKeys {
-		h64 := strings.TrimPrefix(k, partPrefix)
-		h, err := base64.RawURLEncoding.DecodeString(h64)
+func (s server) findMissingParts(ctx context.Context, required map[protocol.Hash]struct{}, siteID uint64) ([]protocol.Hash, error) {
+	prefix := fmt.Sprintf("%d/p/", siteID)
+	if len(required) <= 4 {
+		for hash := range required {
+			if s.store.Has(ctx, prefix+base64.RawURLEncoding.EncodeToString(hash[:])) {
+				delete(required, hash)
+			}
+		}
+	} else {
+		keys, err := s.store.KeysOfPrefix(ctx, prefix)
 		if err != nil {
-			return nil, fmt.Errorf("could not decode hash %s: %v", h64, err)
+			return nil, err
 		}
-		known[protocol.Hash(h)] = struct{}{}
-	}
-	var missing []protocol.Hash
-	missingTraversal(&n, &missing, known)
-	return missing, nil
-}
-
-func missingTraversal(p *protocol.Node, missing *[]protocol.Hash, known map[protocol.Hash]struct{}) {
-	if p.Hash != nil {
-		if _, ok := known[*p.Hash]; !ok {
-			*missing = append(*missing, *p.Hash)
+		for _, key := range keys {
+			b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, prefix))
+			if err == nil && len(b) == len(protocol.Hash{}) {
+				delete(required, protocol.Hash(b))
+			}
 		}
 	}
-	if p.Children != nil {
-		for _, c := range p.Children {
-			missingTraversal(c, missing, known)
-		}
-	}
+	return slices.Collect(maps.Keys(required)), nil
 }
 
 func (s server) streamMissingParts(ctx context.Context, decoder *cbor.Decoder) (*model.Site, error) {
@@ -971,10 +927,7 @@ func (s server) createUpload(ctx context.Context, siteID uint64, u *model.Upload
 	if err != nil {
 		return fmt.Errorf("cbor marshal failed: %v", err)
 	}
-	domainName := fmt.Sprintf("%d.%d.%s", u.ID, siteID, shared.OurDomain)
-	if _, err := model.AskForCert(ctx, s.etcd, domainName); err != nil {
-		return fmt.Errorf("ask for cert failed: %v", err)
-	}
+	domainName := model.PreviewDomain(siteID, u.ID)
 	domain := model.Domain{
 		Name:   domainName,
 		SiteID: siteID,
@@ -1005,7 +958,9 @@ func (s server) createUpload(ctx context.Context, siteID uint64, u *model.Upload
 			If(etcdc.Compare(etcdc.ModRevision(siteKey), "=", sm)).
 			Then(etcdc.OpPut(siteKey, string(sb)),
 				etcdc.OpPut(fmt.Sprintf("/s/%d/u/%d", siteID, u.ID), string(b)),
-				etcdc.OpPut(fmt.Sprintf("/d/%s", domain.Name), string(db))).
+				etcdc.OpPut(model.DomainKey(domain.Name), string(db)),
+				etcdc.OpTxn([]etcdc.Cmp{etcdc.Compare(etcdc.Version(model.CertificateKey(domainName)), "=", 0)},
+					[]etcdc.Op{etcdc.OpPut(model.CertificateKey(domainName), "")}, nil)).
 			Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
@@ -1032,8 +987,12 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 
 	// Verify bundle exists in storage before proceeding
 	bundlePath := fmt.Sprintf("%d/b/%s", site.ID, base64.RawURLEncoding.EncodeToString(bundle[:]))
-	if !s.store.Has(ctx, bundlePath) {
-		return "", fmt.Errorf("bundle %s not found in storage at path %s", base64.RawURLEncoding.EncodeToString(bundle[:]), bundlePath)
+	missing, err := s.findMissingFromPath(ctx, bundlePath, site.ID)
+	if err != nil {
+		return "", fmt.Errorf("verify %s: %w", bundlePath, err)
+	}
+	if len(missing) > 0 {
+		return "", fmt.Errorf("upload is missing %d parts; retry the upload", len(missing))
 	}
 
 	var uploadID uint64
@@ -1061,7 +1020,7 @@ func (s server) finalize(ctx context.Context, uid uint64, site *model.Site, bund
 		uploaded = true
 	}
 
-	uploadDomain := fmt.Sprintf("%d.%d.%s", uploadID, site.ID, shared.OurDomain)
+	uploadDomain := model.PreviewDomain(site.ID, uploadID)
 
 	if site.Settings.PublishInstantly {
 		lastLaunch, err := model.GetLastLaunch(ctx, s.etcd, site.ID)

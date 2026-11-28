@@ -123,7 +123,7 @@ func TestGarbage(t *testing.T) {
 	}
 }
 
-func TestIncompleteMarkReturnsNoPlan(t *testing.T) {
+func TestIncompleteMarkProtectsAffectedObjects(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		body               []byte
@@ -141,8 +141,10 @@ func TestIncompleteMarkReturnsNoPlan(t *testing.T) {
 			r.sites["1"] = true
 			key := bundleKey("1", blake3.Sum256(tc.body))
 			r.bundles[key] = struct{}{}
+			hash := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+			msg := "m/" + hash
 			s := inventory{bodies: map[string][]byte{}, listErr: tc.listErr,
-				infos: []storage.KeyInfo{{Key: "m/" + base64.RawURLEncoding.EncodeToString(make([]byte, 32)), ModTime: time.Unix(1, 0)}},
+				infos: []storage.KeyInfo{{Key: msg, ModTime: time.Unix(1, 0)}, {Key: "1/p/" + hash, ModTime: time.Unix(1, 0)}},
 			}
 			if !tc.missing {
 				s.bodies[key] = tc.body
@@ -150,7 +152,14 @@ func TestIncompleteMarkReturnsNoPlan(t *testing.T) {
 			if tc.wrongHash {
 				s.bodies[key] = []byte{0xa1}
 			}
-			if got, err := garbage(t.Context(), s, r, time.Now()); err == nil || got != nil {
+			got, err := garbage(t.Context(), s, r, time.Now())
+			if tc.listErr != nil {
+				if err == nil || got != nil {
+					t.Fatalf("incomplete listing produced %v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || !slices.Equal(got["m"], []string{msg}) {
 				t.Fatalf("got plan %v, error %v", got, err)
 			}
 		})

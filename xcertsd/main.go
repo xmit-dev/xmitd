@@ -136,10 +136,16 @@ func (s *server) checkCert(domain string) time.Duration {
 	// page label); there is no companion www., so a www. SAN would fail the whole
 	// ACME order and eventually pause issuance.
 	wantWWW := domRecord == nil || domRecord.Found == ""
+	var certRevision int64
+	if len(kvs.Kvs) > 0 {
+		certRevision = kvs.Kvs[0].ModRevision
+	} else if domRecord == nil {
+		return -1
+	}
 
 	// No cert or empty value (requested but not obtained) - get one
 	if len(kvs.Kvs) == 0 || len(kvs.Kvs[0].Value) == 0 {
-		sleep, err := s.getCert(domain, wantWWW)
+		sleep, err := s.getCert(domain, wantWWW, certRevision, domRecord != nil)
 		if err != nil {
 			shared.Logger.Warn("Failed to acquire cert", zap.String("domain", domain), zap.Error(err))
 		}
@@ -165,7 +171,7 @@ func (s *server) checkCert(domain string) time.Duration {
 	// Renew if within 7 days of expiry
 	renewalTime := time.Until(cert.NotAfter) - 168*time.Hour
 	if renewalTime <= 0 {
-		sleep, err := s.getCert(domain, wantWWW)
+		sleep, err := s.getCert(domain, wantWWW, certRevision, domRecord != nil)
 		if err != nil {
 			shared.Logger.Warn("Failed to renew cert", zap.String("domain", domain), zap.Error(err))
 		}
@@ -174,7 +180,7 @@ func (s *server) checkCert(domain string) time.Duration {
 	return renewalTime
 }
 
-func (s *server) getCert(domain string, wantWWW bool) (time.Duration, error) {
+func (s *server) getCert(domain string, wantWWW bool, certRevision int64, hasDomain bool) (time.Duration, error) {
 	<-s.throttle
 
 	if err := shared.CheckDomainReachable(s.ctx, domain); err != nil {
@@ -201,8 +207,18 @@ func (s *server) getCert(domain string, wantWWW bool) (time.Duration, error) {
 	if err != nil {
 		shared.Logger.Fatal("Failed to marshal cert", zap.String("domain", domain), zap.Error(err))
 	}
-	if _, err := s.etcd.Put(s.ctx, "/c/"+domain, string(data)); err != nil {
+	// Issuance can finish after an upload and its preview have been removed.
+	key := model.CertificateKey(domain)
+	conditions := []etcdc.Cmp{etcdc.Compare(etcdc.ModRevision(key), "=", certRevision)}
+	if hasDomain {
+		conditions = append(conditions, etcdc.Compare(etcdc.Version(model.DomainKey(domain)), ">", 0))
+	}
+	tx, err := s.etcd.Txn(s.ctx).If(conditions...).Then(etcdc.OpPut(key, string(data))).Commit()
+	if err != nil {
 		return time.Minute, err
+	}
+	if !tx.Succeeded {
+		return time.Minute, nil
 	}
 
 	block, _ := pem.Decode(pair.Cert)

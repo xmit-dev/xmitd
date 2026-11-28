@@ -59,6 +59,37 @@ func UploadKey(siteID, uploadID uint64) string {
 	return fmt.Sprintf("/s/%d/u/%d", siteID, uploadID)
 }
 
+func PreviewDomain(siteID, uploadID uint64) string {
+	return fmt.Sprintf("%d.%d.%s", uploadID, siteID, shared.OurDomain)
+}
+
+func deletePreviewOps(domain string) []etcdc.Op {
+	return []etcdc.Op{etcdc.OpDelete(DomainKey(domain)), etcdc.OpDelete(CertificateKey(domain))}
+}
+
+// RetireUploadOps removes the upload and its generated preview in the caller's
+// site transaction. A reassigned domain belongs to its current owner.
+func RetireUploadOps(ctx context.Context, e *etcdc.Client, siteID, uploadID uint64) ([]etcdc.Op, error) {
+	name := PreviewDomain(siteID, uploadID)
+	d, rev, err := GetDomain(ctx, e, name)
+	if err != nil {
+		return nil, err
+	}
+	ops := []etcdc.Op{etcdc.OpDelete(UploadKey(siteID, uploadID))}
+	if d != nil && d.SiteID == siteID && d.Bundle != nil && d.Found == "" {
+		ops = append(ops, etcdc.OpTxn([]etcdc.Cmp{etcdc.Compare(etcdc.ModRevision(DomainKey(name)), "=", rev)}, deletePreviewOps(name), nil))
+	}
+	return ops, nil
+}
+
+func DeleteOrphanPreview(ctx context.Context, e *etcdc.Client, domain string, revision int64, parent string) (bool, error) {
+	tx, err := e.Txn(ctx).If(etcdc.Compare(etcdc.Version(parent), "=", 0), etcdc.Compare(etcdc.ModRevision(DomainKey(domain)), "=", revision)).Then(deletePreviewOps(domain)...).Commit()
+	if err != nil {
+		return false, err
+	}
+	return tx.Succeeded, nil
+}
+
 func LaunchKey(siteID, launchID uint64) string {
 	return fmt.Sprintf("/s/%d/l/%d", siteID, launchID)
 }
@@ -1213,15 +1244,9 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 				etcdc.OpDelete(DomainKey(domain)),
 				etcdc.OpDelete(CertificateKey(domain)))
 		}
-		for u := range site.Uploads {
-			thens = append(thens,
-				etcdc.OpDelete(UploadKey(siteID, u)),
-				etcdc.OpDelete(DomainKey(fmt.Sprintf("%d.%d.%s", u, siteID, shared.OurDomain))),
-				etcdc.OpDelete(CertificateKey(fmt.Sprintf("%d.%d.%s", u, siteID, shared.OurDomain))))
-		}
-		for l := range site.Launches {
-			thens = append(thens, etcdc.OpDelete(LaunchKey(siteID, l)))
-		}
+		// Delete unindexed children as well. Generated preview domains return
+		// 404 as soon as the site disappears; xcron removes their records.
+		thens = append(thens, etcdc.OpDelete(SiteKey(siteID)+"/", etcdc.WithPrefix()))
 		tokens, tim, err := GetSiteIndieAuthTokens(ctx, e, siteID)
 		if err != nil {
 			return err
@@ -1238,6 +1263,20 @@ func DeleteSite(ctx context.Context, e *etcdc.Client, userID uint64, siteID uint
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
 		if txnr.Succeeded {
+			// Finish the indexed previews now. xcron also reconciles historical
+			// previews and can finish if the request is interrupted.
+			for u := range site.Uploads {
+				name := PreviewDomain(siteID, u)
+				d, rev, err := GetDomain(ctx, e, name)
+				if err != nil {
+					return err
+				}
+				if d != nil && d.SiteID == siteID && d.Bundle != nil && d.Found == "" {
+					if _, err := DeleteOrphanPreview(ctx, e, name, rev, SiteKey(siteID)); err != nil {
+						return err
+					}
+				}
+			}
 			return nil
 		}
 	}
@@ -1643,13 +1682,12 @@ func DeleteUpload(ctx context.Context, e *etcdc.Client, userID uint64, siteID ui
 			return fmt.Errorf("cbor marshal failed: %v", err)
 		}
 		key := SiteKey(siteID)
-		txnr, err := e.Txn(ctx).
-			If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).
-			Then(etcdc.OpPut(key, string(sb)),
-				etcdc.OpDelete(fmt.Sprintf("/s/%d/u/%d", siteID, uploadID)),
-				etcdc.OpDelete(fmt.Sprintf("/d/%d.%d.%s", uploadID, siteID, shared.OurDomain)),
-				etcdc.OpDelete(fmt.Sprintf("/c/%d.%d.%s", uploadID, siteID, shared.OurDomain))).
-			Commit()
+		ops, err := RetireUploadOps(ctx, e, siteID, uploadID)
+		if err != nil {
+			return err
+		}
+		ops = append(ops, etcdc.OpPut(key, string(sb)))
+		txnr, err := e.Txn(ctx).If(etcdc.Compare(etcdc.ModRevision(key), "=", sm)).Then(ops...).Commit()
 		if err != nil {
 			return fmt.Errorf("etcd write failed: %v", err)
 		}
