@@ -25,6 +25,7 @@ import (
 	"github.com/xmit-co/xmitd/etcd"
 	"github.com/xmit-co/xmitd/model"
 	"github.com/xmit-co/xmitd/shared"
+	"github.com/xmit-co/xmitd/storage"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 )
@@ -426,21 +427,28 @@ func ticketStatusName(status model.TicketStatus) string {
 	}
 }
 
-// storeTicketMessage wraps message content in CBOR, stores it in S3, and returns the content hash
-func (conn *connection) storeTicketMessage(content string) (protocol.Hash, error) {
+// addTicketMessage pins the content from the S3 write through the etcd commit.
+func (conn *connection) addTicketMessage(ticketID uint64, isAdmin bool, content string, status *model.TicketStatus) error {
+	ctx, cancel := context.WithCancel(conn.ctx)
+	defer cancel()
+	ctx, err := storage.ProtectUpload(ctx, conn.server.etcd, storage.MessageScope)
+	if err != nil {
+		return err
+	}
 	messageObj := struct {
 		Content string `cbor:"1,keyasint"`
 	}{Content: content}
 	contentBytes, err := encoding.Mode.Marshal(messageObj)
 	if err != nil {
-		return protocol.Hash{}, fmt.Errorf("could not marshal message: %w", err)
+		return fmt.Errorf("could not marshal message: %w", err)
 	}
 	contentHash := protocol.Hash(blake3.Sum256(contentBytes))
 	contentKey := fmt.Sprintf("m/%s", base64.RawURLEncoding.EncodeToString(contentHash[:]))
-	if err := conn.server.store.Put(conn.ctx, contentKey, contentBytes); err != nil {
-		return protocol.Hash{}, fmt.Errorf("could not store message: %w", err)
+	if err := conn.server.store.Put(ctx, contentKey, contentBytes); err != nil {
+		return fmt.Errorf("could not store message: %w", err)
 	}
-	return contentHash, nil
+	_, err = model.AddTicketMessage(ctx, conn.server.etcd, ticketID, conn.userID, isAdmin, contentHash, status)
+	return err
 }
 
 func (t *traversal) Extract(key string) ([]Update, []string, error) {
@@ -1391,10 +1399,7 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 								go shared.Announce(shared.TicketCreatedNotification(ticket.ID, ticket.Title, ticket.TeamID))
 								// Add initial message if provided
 								if createReq.Message != nil && *createReq.Message != "" {
-									if contentHash, err := conn.storeTicketMessage(*createReq.Message); err != nil {
-										_ = conn.sendWSError(qid, fmt.Sprintf("Could not store initial message: %v", err))
-										continue
-									} else if _, err := model.AddTicketMessage(conn.ctx, conn.server.etcd, ticket.ID, conn.userID, false, contentHash, nil); err != nil {
+									if err := conn.addTicketMessage(ticket.ID, false, *createReq.Message, nil); err != nil {
 										_ = conn.sendWSError(qid, fmt.Sprintf("Could not add initial message: %v", err))
 										continue
 									}
@@ -1469,16 +1474,8 @@ func (conn *connection) handleClientUpdates(updates []Update) {
 						continue
 					}
 
-					// Store message content
-					contentHash, err := conn.storeTicketMessage(msg.Content)
-					if err != nil {
-						_ = conn.sendWSError(qid, err.Error())
-						continue
-					}
-
-					// Add message ref to etcd atomically
 					oldStatus := ticket.Status
-					if _, err := model.AddTicketMessage(conn.ctx, conn.server.etcd, ticketID, conn.userID, conn.isSupport, contentHash, msg.Status); err != nil {
+					if err := conn.addTicketMessage(ticketID, conn.isSupport, msg.Content, msg.Status); err != nil {
 						_ = conn.sendWSError(qid, fmt.Sprintf("Could not add message: %v", err))
 					} else {
 						_ = conn.sendAck(qid)

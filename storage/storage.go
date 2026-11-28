@@ -75,17 +75,8 @@ type Memcache struct {
 }
 
 func (r Memcache) Has(ctx context.Context, key string) bool {
-	if _, err := r.cache.Get("@" + key); err == nil {
-		return true
-	}
-	has := r.underlying.Has(ctx, key)
-	if has {
-		_ = r.cache.Set(&memcache.Item{
-			Key:   "@" + key,
-			Value: []byte{},
-		})
-	}
-	return has
+	// A collector on another host can delete an object between requests.
+	return r.underlying.Has(ctx, key)
 }
 
 func (r Memcache) Get(ctx context.Context, key string, cacheable bool) ([]byte, error) {
@@ -100,10 +91,6 @@ func (r Memcache) Get(ctx context.Context, key string, cacheable bool) ([]byte, 
 		return nil, err
 	}
 	_ = r.cache.Set(&memcache.Item{
-		Key:   "@" + key,
-		Value: []byte{},
-	})
-	_ = r.cache.Set(&memcache.Item{
 		Key:   "r" + key,
 		Value: value,
 	})
@@ -113,10 +100,6 @@ func (r Memcache) Get(ctx context.Context, key string, cacheable bool) ([]byte, 
 func (r Memcache) Put(ctx context.Context, key string, value []byte) error {
 	err := r.underlying.Put(ctx, key, value)
 	if err == nil {
-		_ = r.cache.Set(&memcache.Item{
-			Key:   "@" + key,
-			Value: []byte{},
-		})
 		_ = r.cache.Set(&memcache.Item{
 			Key:   "r" + key,
 			Value: value,
@@ -218,16 +201,26 @@ func (w S3) KeyInfosOfPrefix(ctx context.Context, prefix string) ([]KeyInfo, err
 			return nil, err
 		}
 		for _, obj := range out.Contents {
+			if obj.Key == nil {
+				return nil, errors.New("S3 listing returned an object without a key")
+			}
 			info := KeyInfo{Key: *obj.Key}
 			if obj.LastModified != nil {
 				info.ModTime = *obj.LastModified
 			}
 			res = append(res, info)
 		}
-		tok = out.NextContinuationToken
-		if tok == nil {
+		next := out.NextContinuationToken
+		if next == nil {
+			if out.IsTruncated != nil && *out.IsTruncated {
+				return nil, errors.New("truncated S3 listing without a continuation token")
+			}
 			break
 		}
+		if *next == "" || (tok != nil && *next == *tok) {
+			return nil, errors.New("S3 listing returned an invalid continuation token")
+		}
+		tok = next
 	}
 	return res, nil
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/xmit-co/xmitd/etcd"
 	"github.com/xmit-co/xmitd/model"
 	"github.com/xmit-co/xmitd/shared"
+	"github.com/xmit-co/xmitd/storage"
 	"github.com/zeebo/blake3"
 	etcdc "go.etcd.io/etcd/client/v3"
 	"golang.org/x/net/idna"
@@ -214,6 +215,16 @@ func (s server) getOrCreateSite(ctx context.Context, key, rawDom, teamStr string
 	}
 }
 
+// uploadSite keeps reused bundles and parts alive across the CLI's upload stages.
+func (s server) uploadSite(ctx context.Context, key, domain, team string) (context.Context, *model.Site, uint64, error) {
+	site, uid, err := s.getOrCreateSite(ctx, key, domain, team)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	ctx, err = storage.ProtectUpload(ctx, s.etcd, strconv.FormatUint(site.ID, 10))
+	return ctx, site, uid, err
+}
+
 func respondCBORCompressed(w http.ResponseWriter, contentType string, compressor io.WriteCloser, v interface{}) error {
 	w.Header().Add("Content-Type", contentType)
 	w.Header().Add("Cache-Control", "no-cache")
@@ -305,7 +316,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, r, err)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
+		ctx, site, _, err := s.uploadSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, r, err)
 			return
@@ -337,7 +348,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, r, err)
 			return
 		}
-		site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
+		ctx, site, _, err := s.uploadSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, r, err)
 			return
@@ -403,7 +414,7 @@ func (s server) serveClientAPI(w http.ResponseWriter, r *http.Request) {
 			sendCLIError(w, r, err)
 			return
 		}
-		site, uid, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
+		ctx, site, uid, err := s.uploadSite(ctx, req.Key, req.Domain, req.Team)
 		if err != nil {
 			sendCLIError(w, r, err)
 			return
@@ -764,7 +775,7 @@ func (s server) streamMissingParts(ctx context.Context, decoder *cbor.Decoder) (
 		return nil, fmt.Errorf("decode request: %w", err)
 	}
 
-	site, _, err := s.getOrCreateSite(ctx, req.Key, req.Domain, req.Team)
+	ctx, site, _, err := s.uploadSite(ctx, req.Key, req.Domain, req.Team)
 	if err != nil {
 		return nil, err
 	}

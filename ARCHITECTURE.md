@@ -280,6 +280,25 @@ Node {
 | `{siteID}/z/{hash}` | Gzip compressed       | CBOR (PersistedCompression) |
 | `{siteID}/B/{hash}` | Brotli compressed     | CBOR (PersistedCompression) |
 
+### Object garbage collection
+
+Run `xstore gc` to list unreferenced objects. Run `xstore gc -apply` to
+delete them. Both commands read the configured etcd cluster and S3 bucket.
+The minimum object age defaults to 24 hours and can be set with `-min-age`,
+for example `xstore gc -min-age 168h`.
+
+The collector retains every upload bundle, every bundle pinned by a domain,
+and the raw, gzip, and Brotli parts referenced by those bundles. It also
+retains recent bundles and their parts to allow time to finish an upload.
+Ticket message bodies under `m/` stay live while any ticket references them.
+All other object namespaces are outside the sweep.
+
+Deploy the updated xhttpd and xstore writers before the first applied run.
+They pin their namespace in etcd for the request and an hour afterward.
+Collection skips active namespaces and any namespace modified since its
+metadata snapshot. A writer that reaches a namespace during deletion receives
+a retry error. Coordinate direct S3 writes to managed keys separately.
+
 ### Compression Storage
 
 ```
