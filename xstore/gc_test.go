@@ -72,6 +72,7 @@ func TestGarbage(t *testing.T) {
 		}
 	}
 	uploaded, preview, staged := protocol.Hash{1}, protocol.Hash{2}, protocol.Hash{3}
+	record("/s/0", model.Site{})
 	record("/s/0/u/7", model.Upload{Bundle: bundle("upload", old, uploaded)})
 	pinned := bundle("preview", old, preview)
 	record("/d/1.0.example", model.Domain{Bundle: &pinned})
@@ -89,6 +90,8 @@ func TestGarbage(t *testing.T) {
 	msg := "m/" + base64.RawURLEncoding.EncodeToString(preview[:])
 	add(msg, old)
 	// The same part hash under a deleted site has independent ownership.
+	record("/d/deleted.example", model.Domain{SiteID: 10, Bundle: &uploaded})
+	record("/s/10/u/1", model.Upload{Bundle: uploaded})
 	for _, kind := range []string{"p", "z", "B"} {
 		add("10/"+kind+"/"+id, old)
 	}
@@ -135,6 +138,7 @@ func TestIncompleteMarkReturnsNoPlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRoots()
+			r.sites["1"] = true
 			key := bundleKey("1", blake3.Sum256(tc.body))
 			r.bundles[key] = struct{}{}
 			s := inventory{bodies: map[string][]byte{}, listErr: tc.listErr,

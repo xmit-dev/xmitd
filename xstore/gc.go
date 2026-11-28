@@ -25,13 +25,17 @@ import (
 )
 
 type roots struct {
+	sites    map[string]bool
 	bundles  map[string]struct{}
 	messages map[string]struct{}
 	active   map[string]bool
 }
 
 func newRoots() roots {
-	return roots{make(map[string]struct{}), make(map[string]struct{}), make(map[string]bool)}
+	return roots{
+		sites: make(map[string]bool), bundles: make(map[string]struct{}),
+		messages: make(map[string]struct{}), active: make(map[string]bool),
+	}
 }
 
 func bundleKey(site string, hash protocol.Hash) string {
@@ -46,6 +50,8 @@ func (r roots) addRecord(key string, value []byte) error {
 	}
 	parts := strings.Split(key, "/")
 	switch {
+	case len(parts) == 3 && parts[1] == "s":
+		r.sites[parts[2]] = true
 	case len(parts) == 5 && parts[1] == "s" && parts[3] == "u":
 		var u model.Upload
 		if err := cbor.Unmarshal(value, &u); err != nil {
@@ -177,16 +183,25 @@ func garbage(ctx context.Context, store storage.Storage, r roots, cutoff time.Ti
 	if err != nil {
 		return nil, err
 	}
+	// Serving a preview and downloading an upload both require its site
+	// record. Historical metadata can outlive a deleted site.
+	bundles := make(map[string]struct{}, len(r.bundles))
+	for key := range r.bundles {
+		scope, _, _ := strings.Cut(key, "/")
+		if r.sites[scope] {
+			bundles[key] = struct{}{}
+		}
+	}
 	// A staged manifest can reuse parts much older than the manifest itself.
 	for _, info := range infos {
 		if info.ModTime.IsZero() || !info.ModTime.Before(cutoff) {
 			if _, kind, _, ok := objectScope(info.Key); ok && kind == "b" {
-				r.bundles[info.Key] = struct{}{}
+				bundles[info.Key] = struct{}{}
 			}
 		}
 	}
 	sites := make(map[string]*siteMark)
-	for key := range r.bundles {
+	for key := range bundles {
 		scope, _, _ := strings.Cut(key, "/")
 		if r.active[scope] {
 			continue
@@ -196,7 +211,7 @@ func garbage(ctx context.Context, store storage.Storage, r roots, cutoff time.Ti
 		}
 		sites[scope].bundles = append(sites[scope].bundles, key)
 	}
-	log.Printf("Scanned %d bucket objects; checking %d bundle roots across %d idle sites", len(infos), len(r.bundles), len(sites))
+	log.Printf("Scanned %d bucket objects; checking %d bundle roots across %d idle sites", len(infos), len(bundles), len(sites))
 	jobs := make(chan *siteMark)
 	var workers sync.WaitGroup
 	for range min(8, len(sites)) {
@@ -231,7 +246,7 @@ func garbage(ctx context.Context, store storage.Storage, r roots, cutoff time.Ti
 		case "m":
 			_, live = r.messages[info.Key]
 		case "b":
-			_, live = r.bundles[info.Key]
+			_, live = bundles[info.Key]
 		default:
 			if site := sites[scope]; site != nil {
 				_, live = site.parts[hash]

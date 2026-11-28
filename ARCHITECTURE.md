@@ -287,8 +287,9 @@ delete them. Both commands read the configured etcd cluster and S3 bucket.
 The minimum object age defaults to 24 hours and can be set with `-min-age`,
 for example `xstore gc -min-age 168h`.
 
-The collector retains every upload bundle, every bundle pinned by a domain,
-and the raw, gzip, and Brotli parts referenced by those bundles. It also
+For an existing site, the collector retains every upload bundle, every bundle
+pinned by a domain, and their raw, gzip, and Brotli parts. Removing the site
+makes its old objects eligible even if upload or preview records survive. GC also
 retains recent bundles and their parts to allow time to finish an upload.
 Ticket message bodies under `m/` stay live while any ticket references them.
 All other object namespaces are outside the sweep.
