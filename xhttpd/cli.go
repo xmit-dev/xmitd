@@ -780,11 +780,9 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 	var uploadErr error
 	var errOnce sync.Once
 
-	// Set up pipes for streaming compression
-	gzipPR, gzipPW := io.Pipe()
-	brotliPR, brotliPW := io.Pipe()
-
-	wg.Add(4)
+	// The part is already buffered. Independent readers let a failed
+	// compressor return without leaving another goroutine blocked on a pipe.
+	wg.Add(3)
 
 	// Gzip compressor + upload goroutine
 	go func() {
@@ -794,11 +792,14 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 
 		var gzipBuf bytes.Buffer
 		gzipW := gzip.NewWriter(&gzipBuf)
-		if _, err := io.Copy(gzipW, gzipPR); err != nil {
+		if _, err := gzipW.Write(b); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip compress: %w", err) })
 			return
 		}
-		gzipW.Close()
+		if err := gzipW.Close(); err != nil {
+			errOnce.Do(func() { uploadErr = fmt.Errorf("gzip compress: %w", err) })
+			return
+		}
 
 		result := &shared.PersistedCompression{}
 		if gzipBuf.Len() < len(b) {
@@ -823,8 +824,8 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 		defer shared.ReleaseCompression()
 
 		var brotliBuf bytes.Buffer
-		cmd := exec.Command("brotli", "-q", "6", "--stdout")
-		cmd.Stdin = brotliPR
+		cmd := exec.CommandContext(ctx, "brotli", "-q", "6", "--stdout")
+		cmd.Stdin = bytes.NewReader(b)
 		cmd.Stdout = &brotliBuf
 		if err := cmd.Run(); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli compress: %w", err) })
@@ -844,16 +845,6 @@ func (s server) processPart(ctx context.Context, siteID uint64, b []byte) error 
 		}
 		if err := s.store.Put(ctx, fmt.Sprintf("%d/B/%s", siteID, h64), data); err != nil {
 			errOnce.Do(func() { uploadErr = fmt.Errorf("brotli upload: %w", err) })
-		}
-	}()
-
-	// Stream input to both compressors
-	go func() {
-		defer wg.Done()
-		defer gzipPW.Close()
-		defer brotliPW.Close()
-		if _, err := io.Copy(io.MultiWriter(gzipPW, brotliPW), bytes.NewReader(b)); err != nil {
-			errOnce.Do(func() { uploadErr = fmt.Errorf("stream to compressors: %w", err) })
 		}
 	}()
 
