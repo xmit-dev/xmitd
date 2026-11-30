@@ -541,6 +541,15 @@ func (t *traversal) Extract(key string) ([]Update, []string, error) {
 			// Support team members get all tickets
 			if isSupport {
 				toTraverse = append(toTraverse, "/T/open")
+				// Team indexes retain closed tickets. The open index also wakes
+				// this traversal when a new team's first ticket is created.
+				indexes, err := t.conn.server.etcd.Get(t.ctx, "/T/t/", etcdc.WithPrefix(), etcdc.WithKeysOnly())
+				if err != nil {
+					return nil, nil, fmt.Errorf("could not list ticket indexes: %w", err)
+				}
+				for _, index := range indexes.Kvs {
+					toTraverse = append(toTraverse, string(index.Key))
+				}
 			}
 		} else {
 			u.Phone = ""
