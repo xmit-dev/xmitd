@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
@@ -226,6 +229,10 @@ func (w S3) KeyInfosOfPrefix(ctx context.Context, prefix string) ([]KeyInfo, err
 }
 
 func New(cache *memcache.Client) (Storage, error) {
+	if os.Getenv("XMIT_STORAGE_GARAGE_ONLY") == "1" {
+		return garageStorage()
+	}
+
 	endpoint := "https://fsn1.your-objectstorage.com"
 	if value := os.Getenv("XMIT_STORAGE_ENDPOINT"); value != "" {
 		endpoint = value
@@ -252,4 +259,27 @@ func New(cache *memcache.Client) (Storage, error) {
 		cache:      cache,
 		underlying: &raw,
 	}, nil
+}
+
+func garageStorage() (Storage, error) {
+	endpoint := os.Getenv("XMIT_STORAGE_GARAGE_ENDPOINT")
+	bucket := os.Getenv("XMIT_STORAGE_GARAGE_BUCKET")
+	accessKey := os.Getenv("STORAGE_GARAGE_ACCESS_KEY")
+	secretKey := os.Getenv("STORAGE_GARAGE_SECRET_KEY")
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("XMIT_STORAGE_GARAGE_ENDPOINT must be an HTTP or HTTPS endpoint")
+	}
+	if bucket == "" || accessKey == "" || secretKey == "" {
+		return nil, fmt.Errorf("Garage requires a bucket and both credentials")
+	}
+	client := s3.New(s3.Options{
+		BaseEndpoint:               &endpoint,
+		UsePathStyle:               true,
+		Credentials:                credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
+		Region:                     "us-east-1",
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+	})
+	return S3{client: client, bucket: bucket}, nil
 }
