@@ -15,7 +15,6 @@ mod key_requests;
 mod maintenance;
 mod membership;
 mod monitor;
-pub(crate) mod object_rollback;
 pub(super) mod operator;
 mod preview;
 #[cfg(feature = "preview-fixture")]
@@ -252,8 +251,8 @@ async fn route_host(
 pub async fn serve() -> Result<()> {
     let catalog = Catalog::from_env()?;
     ensure!(
-        catalog.status().await?.is_some_and(|state| state.sealed),
-        "Import and seal the Flower catalog before serving"
+        catalog.ready().await?,
+        "Initialize the typed Flower catalog before serving"
     );
     let origin = env::var("XMIT_NATIVE_ORIGIN").unwrap_or_else(|_| "https://xmit.co".into());
     let url = reqwest::Url::parse(&origin)?;

@@ -28,6 +28,10 @@ processes:
         command: curl --fail --silent http://127.0.0.1:18400/health/ready
 
   clickhouse:
+    availability:
+      restart: on_failure
+      backoff_seconds: 2
+      max_restarts: 5
     command: bash dev/preview clickhouse
     depends_on:
       prepare:

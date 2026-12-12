@@ -24,7 +24,7 @@ export FASTDNS_DOMAIN=dns.xmit.localhost
 export FOUND_DOMAIN=found.xmit.localhost
 export BE_FOUND_DOMAIN=be.found.xmit.localhost
 export ZEROPW_DOMAIN=0pw.xmit.localhost
-unset XMIT_ETCD_HTTP XMIT_ETCD_TLS_DIR XMIT_PREVIEW_ACME_TARGET XMIT_RECURSOR
+unset XMIT_PREVIEW_ACME_TARGET XMIT_RECURSOR
 
 case "${1:-}" in
 prepare)
@@ -54,7 +54,7 @@ build-rust)
     CARGO_TARGET_DIR="$build_state/flower-target" cargo build --locked \
         --manifest-path "$flower_source/Cargo.toml" -p cargo-flower
     "$flower" flower build --locked --manifest-path Cargo.toml \
-        -p xmit-catalog --out-dir "$build_state/guest"
+        -p xmit-catalog --features catalog-upgrade --out-dir "$build_state/guest"
     ;;
 build-frontend)
     cd "${XMIT_CO_DIR:-$root/../xmit.co}"
@@ -74,6 +74,8 @@ seed)
     export XMIT_PREVIEW_SESSION="$(cat "$state/session")"
     "$flower" flower deploy --db "$XMIT_CATALOG_DB" --module catalog \
         --wasm "$build_state/guest/xmit-catalog.wasm" --manifest "$build_state/guest/xmit-catalog.manifest.json"
+    "$xmitd" migrate-schema apply
+    "$xmitd" migrate-schema retire
     "$xmitd" preview-fixture seed
     ;;
 xmitd|dns)

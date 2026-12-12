@@ -12,7 +12,7 @@ Watch the `web` process for readiness.
 
 | URL | What it opens |
 | --- | --- |
-| [Demo workspace](http://xmit.localhost:18080/demo) | Signs you into the seeded local account. Open **Demo team**, then **demo.xmit.localhost** to browse, edit, upload, preview, and launch files. |
+| [Demo workspace](http://xmit.localhost:18080/demo) | Signs you into the seeded local account. Under **Demo team**, open **Files** beside **demo.xmit.localhost** to browse, edit, upload, preview, and launch files. |
 | [Published demo site](http://demo.xmit.localhost:18080/) | Shows the current live launch and has a test form. |
 | [First upload preview](http://42-1.preview.xmit.localhost:18080/) | Opens site 42's initial upload. Sign into the demo workspace first. |
 | [found.as editor](http://be.found.xmit.localhost:18080/) | Publishes signed pages to the local found.as service. |
@@ -23,7 +23,9 @@ cookies, and preview URLs. Try **Sign out** and **Sign up** at
 [Admin](http://xmit.localhost:18080/admin) to exercise WebAuthn with a separate
 account. Restart the stack to restore the demo session after signing out of it.
 
-Open **Settings** on a team to manage invitations, members, API keys, and
+Choose **New site** under a team to select a domain, write your first `index.html`, save an upload, preview it and launch. The local stack offers `.xmit.localhost` as its free suffix so a new site opens on loopback.
+
+Open the team name to manage invitations, members, API keys, and
 publishing defaults. Open a site to change its settings, manage domain
 mappings, or open **Files** to edit, upload, preview, and launch content.
 
@@ -59,7 +61,7 @@ With the preview running, execute the checks from the xmitd checkout in its deve
 ```sh
 node dev/tests/found.cjs
 node dev/tests/services.cjs
-node dev/tests/rollback.cjs
+node dev/tests/fastdns.cjs
 ```
 
-The rollback check starts a disposable gateway on port 18599 and uses a separate Flower database and temporary object directory. If the running stack uses a custom `XMIT_PREVIEW_DATA_DIR`, pass that same directory to the checks.
+The FastDNS import check starts a disposable gateway on port 18599 and uses a separate Flower database and temporary object directory. If the running stack uses a custom `XMIT_PREVIEW_DATA_DIR`, pass that same directory to the checks.

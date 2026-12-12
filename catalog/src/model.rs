@@ -24,35 +24,190 @@ macro_rules! entity {
         }
     };
 }
-entity!(Settings {1=>publish_instantly:bool, 2=>password:String});
-entity!(Credential {1=>name:String, 2=>created_at:u64, 3=>created_by:u64, 4=>session_hash:Binary});
-entity!(User {1=>id:u64, 2=>name:String, 3=>team_ids:Set<u64>, 4=>api_keys:Entries<Binary,Credential>, 5=>passkeys:Entries<String,Credential>, 6=>phone:String, 7=>email:String});
-entity!(Team {1=>id:u64, 2=>name:String, 3=>site_ids:Set<u64>, 4=>member_ids:Set<u64>, 5=>api_keys:Entries<Binary,Credential>, 6=>defaults:Settings, 7=>invite_ids:Set<String>});
-entity!(Site {1=>id:u64, 2=>team_id:u64, 3=>name:String, 4=>settings:Settings, 5=>domains:Set<String>, 6=>upload_ids:Set<u64>, 7=>launch_ids:Set<u64>});
-entity!(Upload {1=>id:u64, 2=>bundle_hash:Binary, 3=>created_at:u64, 4=>created_by:u64, 5=>site_id:u64});
-entity!(Launch {1=>id:u64, 2=>upload_id:u64, 3=>created_at:u64, 4=>created_by:u64, 5=>site_id:u64, 6=>secret:String});
-entity!(CertificateStatus {1=>failures:u64, 2=>last_failure_at:u64, 3=>error:String, 4=>paused:bool});
-entity!(Domain {1=>hostname:String, 3=>site_id:u64, 4=>preview_bundle:Binary, 5=>certificate:CertificateStatus, 6=>found_page:String});
-entity!(Session {1=>user_id:u64, 2=>created_api_keys:Entries<Binary,String>, 3=>created_at:u64, 4=>support:bool});
-entity!(ApiKey {1=>owner_type:u64, 2=>owner_id:u64});
-entity!(Attestation {1=>credential_id:String, 2=>attestation:Binary});
-entity!(Passkey {1=>user_id:u64, 2=>credential:Attestation, 3=>sign_count:u64});
-entity!(Invite {1=>id:String, 2=>team_id:u64, 3=>created_at:u64, 4=>created_by:u64});
-entity!(AnalyticsView {1=>name:String, 2=>range:String, 3=>granularity:String, 4=>group_by:Vec<String>, 5=>filters:String, 6=>limit:u64, 7=>stacked:bool, 8=>sort_by_count:bool, 9=>site_ids:Vec<u64>});
-entity!(Preferences {1=>analytics_views:Entries<String,AnalyticsView>});
-entity!(Ticket {1=>id:u64, 2=>team_id:u64, 3=>title:String, 4=>created_at:u64, 5=>updated_at:u64, 6=>status:u64, 7=>message_count:u64, 8=>created_by:u64});
-entity!(Message {1=>id:u64, 2=>ticket_id:u64, 3=>user_id:u64, 4=>from_staff:bool, 5=>content_hash:Binary, 6=>created_at:u64});
-entity!(TicketList {1=>ticket_ids:Set<u64>});
-entity!(LegacyKeyRequest {1=>id:String, 2=>created_at:u64, 3=>key:String, 4=>name:String, 5=>secret_hash:Binary});
-entity!(KeyRequest {1=>expires_at:u64, 2=>name:String, 3=>secret_hash:Binary, 4=>approved:bool});
-entity!(Recovery {1=>expires_at:u64, 2=>user_id:u64});
-entity!(StorageFence {1=>pinned_until:u64, 2=>sweep_token:String});
-entity!(AcmeChallenge {1=>expires_at:u64, 2=>value:String});
-entity!(FoundPage {1=>owner_key:Binary, 2=>private_hash:Binary, 3=>public_hash:Binary});
-entity!(AuthorizationCode {1=>subject:String, 2=>client_id:String, 3=>redirect_uri:String, 4=>challenge:String, 5=>method:String, 6=>scope:String, 7=>page:String, 8=>site_id:u64, 9=>expires_at:u64, 10=>owner_key:Binary});
-entity!(Token {1=>subject:String, 2=>client_id:String, 3=>scope:String, 4=>created_at:u64, 5=>expires_at:u64, 6=>site_id:u64, 7=>page:String, 8=>owner_key:Binary});
-entity!(TokenIndex {1=>tokens:Entries<String,Token>});
-entity!(DnsRecord {1=>addresses:Vec<String>, 2=>password:String});
+entity!(Settings {
+    1 => publish_instantly: bool,
+    2 => password: String,
+});
+entity!(Credential {
+    1 => name: String,
+    2 => created_at: u64,
+    3 => created_by: u64,
+    4 => session_hash: Binary,
+});
+entity!(User {
+    1 => id: u64,
+    2 => name: String,
+    3 => team_ids: Set<u64>,
+    4 => api_keys: Entries<Binary, Credential>,
+    5 => passkeys: Entries<String, Credential>,
+    6 => phone: String,
+    7 => email: String,
+});
+entity!(Team {
+    1 => id: u64,
+    2 => name: String,
+    3 => site_ids: Set<u64>,
+    4 => member_ids: Set<u64>,
+    5 => api_keys: Entries<Binary, Credential>,
+    6 => defaults: Settings,
+    7 => invite_ids: Set<String>,
+});
+entity!(Site {
+    1 => id: u64,
+    2 => team_id: u64,
+    3 => name: String,
+    4 => settings: Settings,
+    5 => domains: Set<String>,
+    6 => upload_ids: Set<u64>,
+    7 => launch_ids: Set<u64>,
+});
+entity!(Upload {
+    1 => id: u64,
+    2 => bundle_hash: Binary,
+    3 => created_at: u64,
+    4 => created_by: u64,
+    5 => site_id: u64,
+});
+entity!(Launch {
+    1 => id: u64,
+    2 => upload_id: u64,
+    3 => created_at: u64,
+    4 => created_by: u64,
+    5 => site_id: u64,
+    6 => secret: String,
+});
+entity!(CertificateStatus {
+    1 => failures: u64,
+    2 => last_failure_at: u64,
+    3 => error: String,
+    4 => paused: bool,
+});
+entity!(Domain {
+    1 => hostname: String,
+    3 => site_id: u64,
+    4 => preview_bundle: Binary,
+    5 => certificate: CertificateStatus,
+    6 => found_page: String,
+});
+entity!(Session {
+    1 => user_id: u64,
+    2 => created_api_keys: Entries<Binary, String>,
+    3 => created_at: u64,
+    4 => support: bool,
+});
+entity!(ApiKey {
+    1 => owner_type: u64,
+    2 => owner_id: u64,
+});
+entity!(Attestation {
+    1 => credential_id: String,
+    2 => attestation: Binary,
+});
+entity!(Passkey {
+    1 => user_id: u64,
+    2 => credential: Attestation,
+    3 => sign_count: u64,
+});
+entity!(Invite {
+    1 => id: String,
+    2 => team_id: u64,
+    3 => created_at: u64,
+    4 => created_by: u64,
+});
+entity!(AnalyticsView {
+    1 => name: String,
+    2 => range: String,
+    3 => granularity: String,
+    4 => group_by: Vec<String>,
+    5 => filters: String,
+    6 => limit: u64,
+    7 => stacked: bool,
+    8 => sort_by_count: bool,
+    9 => site_ids: Vec<u64>,
+});
+entity!(Preferences {
+    1 => analytics_views: Entries<String, AnalyticsView>,
+});
+entity!(Ticket {
+    1 => id: u64,
+    2 => team_id: u64,
+    3 => title: String,
+    4 => created_at: u64,
+    5 => updated_at: u64,
+    6 => status: u64,
+    7 => message_count: u64,
+    8 => created_by: u64,
+});
+entity!(Message {
+    1 => id: u64,
+    2 => ticket_id: u64,
+    3 => user_id: u64,
+    4 => from_staff: bool,
+    5 => content_hash: Binary,
+    6 => created_at: u64,
+});
+entity!(TicketList {
+    1 => ticket_ids: Set<u64>,
+});
+entity!(LegacyKeyRequest {
+    1 => id: String,
+    2 => created_at: u64,
+    3 => key: String,
+    4 => name: String,
+    5 => secret_hash: Binary,
+});
+entity!(KeyRequest {
+    1 => expires_at: u64,
+    2 => name: String,
+    3 => secret_hash: Binary,
+    4 => approved: bool,
+});
+entity!(Recovery {
+    1 => expires_at: u64,
+    2 => user_id: u64,
+});
+entity!(StorageFence {
+    1 => pinned_until: u64,
+    2 => sweep_token: String,
+});
+entity!(AcmeChallenge {
+    1 => expires_at: u64,
+    2 => value: String,
+});
+entity!(FoundPage {
+    1 => owner_key: Binary,
+    2 => private_hash: Binary,
+    3 => public_hash: Binary,
+});
+entity!(AuthorizationCode {
+    1 => subject: String,
+    2 => client_id: String,
+    3 => redirect_uri: String,
+    4 => challenge: String,
+    5 => method: String,
+    6 => scope: String,
+    7 => page: String,
+    8 => site_id: u64,
+    9 => expires_at: u64,
+    10 => owner_key: Binary,
+});
+entity!(Token {
+    1 => subject: String,
+    2 => client_id: String,
+    3 => scope: String,
+    4 => created_at: u64,
+    5 => expires_at: u64,
+    6 => site_id: u64,
+    7 => page: String,
+    8 => owner_key: Binary,
+});
+entity!(TokenIndex {
+    1 => tokens: Entries<String, Token>,
+});
+entity!(DnsRecord {
+    1 => addresses: Vec<String>,
+    2 => password: String,
+});
 #[derive(FlowerType)]
 pub struct FastDns {
     pub record: Option<DnsRecord>,
@@ -74,9 +229,25 @@ impl Wire for FastDns {
             .unwrap_or(Ok(Cbor::Null))
     }
 }
-entity!(FoundCode {1=>subject:String,2=>client_id:String,3=>redirect_uri:String,4=>challenge:String,5=>method:String,6=>scope:String,7=>page:String,8=>owner_key:Binary,9=>expires_at:u64});
-entity!(DeletedSite {1=>domains:Vec<String>});
-entity!(DeletedTeam {1=>members:Vec<u64>,2=>api_keys:Vec<String>,3=>invitations:Vec<String>});
+entity!(FoundCode {
+    1 => subject: String,
+    2 => client_id: String,
+    3 => redirect_uri: String,
+    4 => challenge: String,
+    5 => method: String,
+    6 => scope: String,
+    7 => page: String,
+    8 => owner_key: Binary,
+    9 => expires_at: u64,
+});
+entity!(DeletedSite {
+    1 => domains: Vec<String>,
+});
+entity!(DeletedTeam {
+    1 => members: Vec<u64>,
+    2 => api_keys: Vec<String>,
+    3 => invitations: Vec<String>,
+});
 
 pub trait Payload: FlowerType + Sized {
     fn read(bytes: &[u8], layout: &mut Layout) -> Result<Self>;
@@ -233,4 +404,34 @@ pub fn to_fields<T: Payload>(bytes: &[u8], l: &mut Layout) -> Result<Value> {
 }
 pub fn from_fields<T: Payload>(value: Value, l: &mut Layout) -> Result<Vec<u8>> {
     T::decode(value)?.write(l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retains_field_order_and_explicit_nulls_in_nested_records() {
+        let historical = Cbor::Map(vec![
+            (
+                4.into(),
+                Cbor::Map(vec![(2.into(), Cbor::Null), (1.into(), true.into())]),
+            ),
+            (3.into(), "example.xmit.dev".into()),
+            (2.into(), 0.into()),
+        ]);
+        let bytes = wire::encode(&historical).unwrap();
+        let mut layout = Layout::default();
+        let fields = to_fields::<Site>(&bytes, &mut layout).unwrap();
+        let mut restored = Layout::default();
+        restored.orders = layout.orders;
+        assert_eq!(from_fields::<Site>(fields, &mut restored).unwrap(), bytes);
+        assert!(restored.orders.is_empty());
+    }
+
+    #[test]
+    fn rejects_unknown_fields_before_a_partial_import() {
+        let data = wire::encode(&Cbor::Map(vec![(99.into(), true.into())])).unwrap();
+        assert!(to_fields::<Site>(&data, &mut Layout::default()).is_err());
+    }
 }

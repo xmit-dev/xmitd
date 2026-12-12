@@ -19,7 +19,7 @@ Five existing custom hostnames had no public A record at cutover. The renewal ti
 
 ## Release and operation
 
-Build the service with `nix build` or `cargo build --locked --release -p xmitd`. Run `xmitd` for HTTP, `xmitd dns` for authoritative DNS and `xmitd certificates-serve` for Caddy’s loopback certificate lookup. The admin frontend builds with `bun run build` and publishes with the normal xmit CLI. The production release is site 0, upload 388, launch 389. The [local preview](dev/README.md) runs both frontends, Flower, xmitd, DNS, Caddy, ClickHouse and Mailpit.
+Build the service with `nix build` or `cargo build --locked --release -p xmitd`. Run `xmitd` for HTTP, `xmitd dns` for authoritative DNS and `xmitd certificates-serve` for Caddy’s loopback certificate lookup. The admin frontend builds with `bun run build` and publishes with the normal xmit CLI. The production admin is published on site 0. The [local preview](dev/README.md) runs both frontends, Flower, xmitd, DNS, Caddy, ClickHouse and Mailpit.
 
 The fleet definitions live in the adjacent sys repository under `modules/xmitd-native.nix`, `modules/xmitd-flower.nix` and `modules/xmitd.Caddyfile`. Releases on the edges use `/opt/xmitd-native` and `/opt/xmitd-flower-fleet`. Replace binaries atomically and restart one edge at a time. The Flower HTTP API listens on loopback port 18420. Raft uses mesh port 18421. Keep credentials, snapshot files and exported journals on trusted hosts outside the Nix store.
 
@@ -29,28 +29,25 @@ The fleet definitions live in the adjacent sys repository under `modules/xmitd-n
 | `XMIT_NATIVE_ORIGIN`, `XMIT_NATIVE_ADDR`, `XMIT_NATIVE_WRITE` | External origin, HTTP listener and writer switch. |
 | `XMIT_WEBAUTHN_SECRET`, `XMIT_CERTIFICATE_TOKEN` | Shared gateway secret and private ingress certificate lookup token. |
 | `XMIT_STORAGE_GARAGE_ONLY=1`, Garage environment file | Existing S3-compatible bucket and credentials. Use `XMIT_STORAGE_DIRECTORY` for a local fixture. |
-| `XMIT_DNS_ADDR`, `XMIT_DNS_SERVERS`, `XMIT_DNS_CHECK_EDGES=1`, `XMIT_DNS_USE_FLOWER=1`, `XMIT_RECURSOR` | Authoritative listener, health-checked pool, catalog records and ownership resolver. |
+| `XMIT_DNS_ADDR`, `XMIT_DNS_SERVERS`, `XMIT_DNS_CHECK_EDGES=1`, `XMIT_RECURSOR` | Authoritative listener, health-checked pool, catalog records and ownership resolver. |
 | `XMIT_CLICKHOUSE_HTTP`, `CLICKHOUSE_USERNAME`, `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_DATABASE` | Analytics reads and ingestion. |
 | `SUPPORT_TEAM`, `XMIT_SMTP_ADDR` | Staff team ID and form mail relay. |
 
 Use `xmitd recovery-link USER_ID` for a short-lived recovery URL. Manage team invites, credentials, API keys, domains and certificate pauses in the scoped admin. Use `xmitd certificate-import DOMAIN FULLCHAIN.pem PRIVATEKEY.pem` to validate and install an operator-supplied certificate. Use `xmitd objects has|get|delete KEY` or `xmitd objects put KEY FILE` for direct object administration. Treat recovery URLs and raw object output as sensitive.
 
-## Repeatable migration
+## Typed catalog upgrade
 
-1. Build the catalog guest with the pinned Flower CLI. Deploy the Wasm and its matching manifest to a fresh database. The catalog manifest must expose `start_cutover`, `cutover_status` and `replay_entry`.
-2. Import a revision-pinned etcd snapshot into a rehearsal catalog with `xmitd import-etcd`. Use `xmitd verify-import` to compare persistent values and revisions. Set `XMIT_ETCD_HTTP` and `XMIT_ETCD_TLS_DIR` for the source. If the source HTTP gateway cannot use the cluster's mTLS trust chain, restore the snapshot to an isolated loopback etcd and import from there.
-3. Run gateways in read-only mode. Compare responses, TLS and DNS, test tenant and issuer isolation, exercise publishing against disposable objects, and drill Flower quorum failure and backup restore.
-4. Freeze legacy writers and storage collection. Keep serving read-only traffic. Save the original cluster ID and final snapshot, import into a fresh database, and verify. Start the Flower journal with the ID of the original etcd cluster. A restored clone has a different cluster ID.
-5. Set every replica to the final catalog, disable legacy writers across the fleet and enable the new writers. Check write, read and delete on different edges. Back up Flower and stop application etcd.
+Production converted 30,573 rows online, then read every typed row back before retiring its original. Live writes continued through the upgrade. An isolated restore of the final typed backup reproduced all 30,574 rows present at verification, including their values and revision metadata. All 24 FastDNS objects from the Garage `d/` prefix matched the imported values byte for byte. The legacy objects are retained as recovery copies. Both FastDNS serving paths now use Flower exclusively.
 
-## Rollback window
+For another installation on the original generic Flower schema, use the conversion release tagged `flower-typed-upgrade-20261213` first. Its guest can continue serving the old gateway while it backfills. The default release contains only the [typed collections](catalog/SCHEMA.md).
 
-The final legacy snapshot is retained at `/var/lib/xmitd-flower-fleet/xmit_live_1797115987/legacy.db` on i0 and i2. Its checksum was verified after copying. The original application etcd data and TLS credentials remain on the hosts. The Go runtime and journal replay utility are archived at Git tag `go-etcd-cutover-20261212`. The compiled replay binary is on i2 at `/opt/xmitd-preview-final/xrollback`. The transitional file bridge is tagged `go-rust-bridge-20261212`.
+1. Take an encrypted Flower backup. Build the conversion guest with `cargo flower build --locked -p xmit-catalog` and deploy it to a separate candidate database. With the source selected by `XMIT_CATALOG_DB`, run `xmitd migrate-schema check CANDIDATE_DB`. This verifies every original byte without changing the source.
+2. Deploy that conversion guest on the source. Run `xmitd migrate-fastdns`, `xmitd migrate-fastdns --apply`, and repeat the report. Live records and tombstones take precedence over old objects. Run `xmitd migrate-schema apply` followed by `xmitd migrate-schema retire`. The cursor is durable and concurrent writes and deletes update the corresponding rows atomically.
+3. Roll out gateways that check `schema_status`. Build and deploy the current default catalog guest. It removes the old collections from the manifest. Verify cross-edge writes and take a fresh backup.
+4. On a new installation, deploy the default guest and run `xmitd migrate-schema apply` once to initialize it. Process Compose also handles existing local preview data and seeds a working account.
 
-The active rollback journal records each accepted catalog mutation atomically with its before and after values. Physical garbage collection runs in report mode during this window. A rollback after accepting Rust writes requires replaying those writes.
+## Recovery
 
-1. Withdraw public writes and stop mutation jobs. Freeze the journal with `xmitd cutover freeze`. Keep the current catalog and an encrypted backup.
-2. Check `xmitd cutover objects`, run `xmitd cutover objects --apply` and repeat the report. This materializes found.as and FastDNS overrides into the legacy object layout. Read-back verification covers changed objects.
-3. Export with `xmitd cutover export /secure/xmit-cutover.jsonl`. The file contains private values. Start the original application etcd cluster with Go writers still stopped. Configure the replay binary with `XMIT_ETCD` and `XMIT_ETCD_TLS_DIR`.
-4. Run `xrollback /secure/xmit-cutover.jsonl`, then `xrollback -apply /secure/xmit-cutover.jsonl`, then repeat the report. The tool checks cluster identity and base values and checkpoints each atomic batch. Resume Go services only after verifying the replay.
-5. To close a successful rollback window, retain a verified backup, run `xmitd cutover complete`, review `xmitd gc` and enable `xmitd gc --apply` for physical collection. Pruning and certificate renewal use separate timers. Irreversible deletion of the archived snapshot is a separate retention decision.
+Restore the encrypted Flower backup to an isolated data directory using `cargo flower backup restore --dir DIRECTORY` with the fleet backup credentials. Start a separate Flower node on loopback and check its schema, row counts and published content before directing gateways to it. Use a backup covering the required write position. Current writes live exclusively in Flower.
+
+The final application etcd snapshot at revision 548305664 is retained on i0 and i2 at `/var/lib/xmitd-flower-fleet/xmit_live_1797115987/legacy.db`. The pre-conversion Flower backup and the archived conversion release retain the earlier recovery path. The old Go runtime and its journal replay tool are tagged `go-etcd-cutover-20261212`. The migration and journal commands from that release apply to its archived database schema. Physical object collection remains in report mode.

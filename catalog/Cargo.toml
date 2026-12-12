@@ -8,6 +8,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+catalog-upgrade = []
+
 [dependencies]
 flower-sdk.workspace = true
 base64 = "0.22"

@@ -17,6 +17,7 @@ pub(super) fn routes() -> Router<Native> {
             "/api/web/teams/{team}/tickets",
             get(team_queue).post(create),
         )
+        .route("/api/web/tickets/counts", get(counts))
         .route("/api/web/helpdesk", get(helpdesk))
         .route(
             "/api/web/tickets/{id}",
@@ -25,6 +26,55 @@ pub(super) fn routes() -> Router<Native> {
         .route("/api/web/tickets/{id}/messages", get(messages).post(reply))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(axum::middleware::from_fn(crate::response_headers))
+}
+
+#[derive(Default, Serialize)]
+struct TicketCounts {
+    customer: usize,
+    staff: usize,
+}
+
+async fn counts(
+    State(app): State<Native>,
+    headers: HeaderMap,
+) -> Result<Json<TicketCounts>, ApiError> {
+    let (actor, user) = super::account::user(&app, &headers).await?;
+    let mut teams = std::collections::BTreeSet::new();
+    let ids: Vec<_> = legacy::ids(&user.value, 3).collect();
+    for batch in ids.chunks(128) {
+        let keys: Vec<_> = batch.iter().map(|id| format!("/t/{id}")).collect();
+        for (&id, team) in batch
+            .iter()
+            .zip(app.records(&keys).await.map_err(ApiError::backend)?)
+        {
+            if team.is_some_and(|t| admin::member(&t.value, actor)) {
+                teams.insert(id);
+            }
+        }
+    }
+    let staff = app.support_team.is_some_and(|id| teams.contains(&id));
+    let mut counts = TicketCounts::default();
+    if let Some(open) = app.record("/T/open").await.map_err(ApiError::backend)? {
+        let keys: Vec<_> = legacy::ids(&open.value, 1)
+            .map(|id| format!("/T/{id}"))
+            .collect();
+        for batch in keys.chunks(128) {
+            for row in app
+                .records(batch)
+                .await
+                .map_err(ApiError::backend)?
+                .into_iter()
+                .flatten()
+            {
+                match legacy::id(&row.value, 6) {
+                    0 if teams.contains(&legacy::id(&row.value, 2)) => counts.customer += 1,
+                    1 if staff => counts.staff += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(Json(counts))
 }
 
 struct Actor {

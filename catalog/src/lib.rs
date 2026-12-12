@@ -1,4 +1,4 @@
-//! Imported platform records retain their legacy CBOR encoding and source revision.
+//! Typed publishing, identity, DNS, support and operational data for xmitd.
 extern crate alloc;
 mod model;
 mod routing;
@@ -166,19 +166,9 @@ mod catalog {
     }
 
     #[derive(FlowerType)]
-    pub struct ImportRow {
+    pub struct CatalogRow {
         pub key: String,
         pub record: Record,
-    }
-
-    #[derive(FlowerType)]
-    pub struct Import {
-        pub source: String,
-        pub revision: String,
-        pub cursor: String,
-        pub imported: u32,
-        pub skipped: u32,
-        pub sealed: bool,
     }
 
     #[derive(FlowerType)]
@@ -193,38 +183,9 @@ mod catalog {
         pub value: Option<String>,
     }
 
+    #[cfg(feature = "catalog-upgrade")]
     #[collection(name = "records", key = String, value = Record)]
     pub struct Records;
-
-    #[collection(name = "imports", key = String, value = Import)]
-    pub struct Imports;
-
-    #[derive(FlowerType)]
-    pub struct Cutover {
-        pub id: String,
-        pub legacy_cluster: String,
-        pub last: u32,
-        pub phase: String,
-    }
-
-    #[derive(FlowerType)]
-    pub struct ReplayChange {
-        pub key: String,
-        pub before: Option<String>,
-        pub after: Option<String>,
-    }
-
-    #[derive(FlowerType)]
-    pub struct ReplayEntry {
-        pub sequence: u32,
-        pub changes: Vec<ReplayChange>,
-    }
-
-    #[collection(name = "cutover", key = String, value = Cutover)]
-    pub struct Cutovers;
-
-    #[collection(name = "replay", key = String, value = ReplayEntry)]
-    pub struct Replay;
 
     const TYPED: &str = "typed_collections_v1";
     fn migration(ctx: &mut impl ReadCtx) -> Result<Migration> {
@@ -270,7 +231,7 @@ mod catalog {
         Revisions::set(ctx, key, &meta)
     }
 
-    fn fetch_record(ctx: &mut impl ReadCtx, key: &String, ready: bool) -> Result<Option<Record>> {
+    fn fetch_record(ctx: &mut impl ReadCtx, key: &String) -> Result<Option<Record>> {
         if let Some(meta) = Revisions::get(ctx, key)? {
             let address = routing::address(key)?;
             let value = ctx
@@ -284,11 +245,7 @@ mod catalog {
                 created: meta.created,
             }));
         }
-        if ready {
-            Ok(None)
-        } else {
-            Records::get(ctx, key)
-        }
+        Ok(None)
     }
 
     #[query(http)]
@@ -296,9 +253,9 @@ mod catalog {
         migration(ctx)
     }
 
-    // Verification is read-only and covers each original byte, the natural key, and the manifest type.
+    /// Rehearse a schema upgrade against real rows in a separate database.
     #[query(http)]
-    pub fn validate_schema_rows(ctx: &mut QueryCtx<'_, '_>, rows: Vec<ImportRow>) -> Result<u32> {
+    pub fn validate_schema_rows(ctx: &mut QueryCtx<'_, '_>, rows: Vec<CatalogRow>) -> Result<u32> {
         let _ = ctx;
         if rows.len() > 24 {
             return Err(fail("read_limit", "Verify at most 24 records per call"));
@@ -309,37 +266,31 @@ mod catalog {
         Ok(rows.len() as u32)
     }
 
-    #[query(http)]
-    pub fn check_schema_page(ctx: &mut QueryCtx<'_, '_>, cursor: Option<String>) -> Result<Keys> {
-        let page = Records::page(ctx, 24, cursor.as_deref())?;
-        let mut keys = vec![];
-        for row in page.rows {
-            typed_value(&row.key, &row.value)?;
-            keys.push(row.key);
-        }
-        Ok(Keys {
-            keys,
-            cursor: page.cursor,
-        })
-    }
-
     #[mutation(http)]
     pub fn migrate_schema_page(ctx: &mut MutationCtx<'_, '_>) -> Result<Migration> {
         let mut state = migration(ctx)?;
         if state.ready {
             return Ok(state);
         }
-        let page = Records::page(ctx, 24, state.cursor.as_deref())?;
-        for row in page.rows {
-            store_typed(ctx, &row.key, &row.value)?;
-            state.copied += 1;
+        #[cfg(feature = "catalog-upgrade")]
+        {
+            let page = Records::page(ctx, 24, state.cursor.as_deref())?;
+            for row in page.rows {
+                store_typed(ctx, &row.key, &row.value)?;
+                state.copied += 1;
+            }
+            state.cursor = page.cursor;
+            state.ready = state.cursor.is_none();
         }
-        state.cursor = page.cursor;
-        state.ready = state.cursor.is_none();
+        #[cfg(not(feature = "catalog-upgrade"))]
+        {
+            state.ready = true;
+        }
         Migrations::set(ctx, &TYPED.to_string(), &state)?;
         Ok(state)
     }
 
+    #[cfg(feature = "catalog-upgrade")]
     #[mutation(http)]
     pub fn retire_schema_page(ctx: &mut MutationCtx<'_, '_>) -> Result<u32> {
         if !migration(ctx)?.ready {
@@ -349,7 +300,7 @@ mod catalog {
         let count = rows.len() as u32;
         for row in rows {
             // Live writes remove their old row in the same transaction.
-            let typed = fetch_record(ctx, &row.key, true)?.ok_or_else(wire::invalid)?;
+            let typed = fetch_record(ctx, &row.key)?.ok_or_else(wire::invalid)?;
             if typed.value != row.value.value
                 || typed.version != row.value.version
                 || typed.created != row.value.created
@@ -381,84 +332,6 @@ mod catalog {
     };
 
     #[query(http)]
-    pub fn import_status(ctx: &mut QueryCtx<'_, '_>) -> Result<Option<Import>> {
-        Imports::get(ctx, &"etcd".to_string())
-    }
-
-    #[mutation(http)]
-    pub fn begin_import(
-        ctx: &mut MutationCtx<'_, '_>,
-        source: String,
-        revision: String,
-    ) -> Result<Import> {
-        let id = "etcd".to_string();
-        if let Some(current) = Imports::get(ctx, &id)? {
-            if current.revision != revision || current.source != source {
-                return Err(fail(
-                    "source_revision_changed",
-                    "Use a fresh catalog for another snapshot",
-                ));
-            }
-            return Ok(current);
-        }
-        let state = Import {
-            source,
-            revision,
-            cursor: String::new(),
-            imported: 0,
-            skipped: 0,
-            sealed: false,
-        };
-        Imports::set(ctx, &id, &state)?;
-        Ok(state)
-    }
-
-    #[mutation(http)]
-    pub fn import_batch(
-        ctx: &mut MutationCtx<'_, '_>,
-        revision: String,
-        previous: String,
-        cursor: String,
-        rows: Vec<ImportRow>,
-        skipped: u32,
-        sealed: bool,
-    ) -> Result<Import> {
-        let id = "etcd".to_string();
-        let mut state = Imports::get(ctx, &id)?
-            .ok_or_else(|| fail("import_missing", "Begin the import first"))?;
-        if state.revision != revision || state.cursor != previous || state.sealed {
-            return Err(fail("checkpoint_changed", "The import checkpoint changed"));
-        }
-        if rows.len() > 128 || cursor < previous || (!sealed && cursor == previous) {
-            return Err(fail("invalid_batch", "Invalid import page"));
-        }
-
-        let mut prior = previous.as_str();
-        for row in &rows {
-            if row.key.as_str() <= prior || row.key > cursor || !row.key.starts_with('/') {
-                return Err(fail(
-                    "invalid_batch",
-                    "Records are outside the import page or unordered",
-                ));
-            }
-            Records::set(ctx, &row.key, &row.record)?;
-            prior = &row.key;
-        }
-        state.cursor = cursor;
-        state.sealed = sealed;
-        state.imported = state
-            .imported
-            .checked_add(rows.len() as u32)
-            .ok_or_else(|| fail("import_limit", "Record count exceeds limit"))?;
-        state.skipped = state
-            .skipped
-            .checked_add(skipped)
-            .ok_or_else(|| fail("import_limit", "Record count exceeds limit"))?;
-        Imports::set(ctx, &id, &state)?;
-        Ok(state)
-    }
-
-    #[query(http)]
     pub fn read_records(
         ctx: &mut QueryCtx<'_, '_>,
         keys: Vec<String>,
@@ -466,13 +339,7 @@ mod catalog {
         if keys.len() > 128 {
             return Err(fail("read_limit", "Read at most 128 records per call"));
         }
-        if !import_status(ctx)?.is_some_and(|i| i.sealed) {
-            return Err(fail("catalog_incomplete", "Catalog import is incomplete"));
-        }
-        let ready = migration(ctx)?.ready;
-        keys.iter()
-            .map(|key| fetch_record(ctx, key, ready))
-            .collect()
+        keys.iter().map(|key| fetch_record(ctx, key)).collect()
     }
 
     #[derive(FlowerType)]
@@ -483,88 +350,11 @@ mod catalog {
 
     #[query(http)]
     pub fn list_keys(ctx: &mut QueryCtx<'_, '_>, cursor: Option<String>) -> Result<Keys> {
-        if !import_status(ctx)?.is_some_and(|i| i.sealed) {
-            return Err(fail("catalog_incomplete", "Catalog import is incomplete"));
-        }
-        if migration(ctx)?.ready {
-            let page = Revisions::page(ctx, 64, cursor.as_deref())?;
-            return Ok(Keys {
-                keys: page.rows.into_iter().map(|r| r.key).collect(),
-                cursor: page.cursor,
-            });
-        }
-        let page = Records::page(ctx, 64, cursor.as_deref())?;
+        let page = Revisions::page(ctx, 64, cursor.as_deref())?;
         Ok(Keys {
-            keys: page.rows.into_iter().map(|row| row.key).collect(),
+            keys: page.rows.into_iter().map(|r| r.key).collect(),
             cursor: page.cursor,
         })
-    }
-
-    #[mutation(http)]
-    pub fn start_cutover(
-        ctx: &mut MutationCtx<'_, '_>,
-        id: String,
-        legacy_cluster: String,
-    ) -> Result<Cutover> {
-        if !Imports::get(ctx, &"etcd".to_string())?.is_some_and(|i| i.sealed) {
-            return Err(fail("catalog_incomplete", "Catalog import is incomplete"));
-        }
-        if id.len() != 36 || legacy_cluster.parse::<u64>().ok().is_none_or(|id| id == 0) {
-            return Err(fail(
-                "invalid_cutover",
-                "Invalid cutover or legacy cluster ID",
-            ));
-        }
-        let key = "current".to_string();
-        if let Some(cutover) = Cutovers::get(ctx, &key)? {
-            if cutover.phase == "running" && cutover.legacy_cluster == legacy_cluster {
-                return Ok(cutover);
-            }
-            return Err(fail("cutover_exists", "This catalog already has a cutover"));
-        }
-        let cutover = Cutover {
-            id,
-            legacy_cluster,
-            last: 0,
-            phase: "running".to_string(),
-        };
-        Cutovers::set(ctx, &key, &cutover)?;
-        Ok(cutover)
-    }
-
-    #[mutation(http)]
-    pub fn close_cutover(ctx: &mut MutationCtx<'_, '_>, phase: String) -> Result<Cutover> {
-        if phase != "frozen" && phase != "complete" {
-            return Err(fail("invalid_cutover", "Invalid closing state"));
-        }
-        let key = "current".to_string();
-        let mut cutover = Cutovers::get(ctx, &key)?
-            .ok_or_else(|| fail("cutover_missing", "Start the cutover first"))?;
-        if cutover.phase == phase {
-            return Ok(cutover);
-        }
-        if cutover.phase != "running" {
-            return Err(fail("cutover_closed", "This cutover is already closed"));
-        }
-        cutover.phase = phase;
-        Cutovers::set(ctx, &key, &cutover)?;
-        Ok(cutover)
-    }
-
-    #[query(http)]
-    pub fn cutover_status(ctx: &mut QueryCtx<'_, '_>) -> Result<Option<Cutover>> {
-        Cutovers::get(ctx, &"current".to_string())
-    }
-
-    #[query(http)]
-    pub fn replay_entry(ctx: &mut QueryCtx<'_, '_>, sequence: u32) -> Result<Option<ReplayEntry>> {
-        if !cutover_status(ctx)?.is_some_and(|c| c.phase == "frozen") {
-            return Err(fail(
-                "cutover_not_frozen",
-                "Freeze the cutover before replay",
-            ));
-        }
-        Replay::get(ctx, &sequence.to_string())
     }
 
     #[mutation(http)]
@@ -574,34 +364,18 @@ mod catalog {
         changes: Vec<Change>,
         version: String,
     ) -> Result<bool> {
-        if !Imports::get(ctx, &"etcd".to_string())?.is_some_and(|i| i.sealed) {
-            return Err(fail("catalog_incomplete", "Catalog import is incomplete"));
+        if !migration(ctx)?.ready {
+            return Err(fail(
+                "schema_incomplete",
+                "Initialize the typed catalog before accepting writes",
+            ));
         }
         if guards.len() > 128 || changes.len() > 128 || !version.starts_with("rust:") {
             return Err(fail("invalid_change", "Invalid catalog change"));
         }
-        let cutover_key = "current".to_string();
-        let cutover = Cutovers::get(ctx, &cutover_key)?;
-        if cutover
-            .as_ref()
-            .is_some_and(|cutover| cutover.phase == "frozen")
-        {
-            return Err(fail(
-                "cutover_frozen",
-                "Catalog writes are frozen for rollback",
-            ));
-        }
-        let mut recording = cutover.filter(|cutover| cutover.phase == "running");
-        if recording.is_some() && changes.len() > 64 {
-            return Err(fail(
-                "replay_limit",
-                "Use at most 64 changes during cutover",
-            ));
-        }
-        let ready = migration(ctx)?.ready;
         let mut versions = alloc::collections::BTreeMap::new();
         for guard in &guards {
-            let row = fetch_record(ctx, &guard.key, ready)?;
+            let row = fetch_record(ctx, &guard.key)?;
             if row.as_ref().map(|r| &r.version) != guard.version.as_ref() {
                 return Ok(false);
             }
@@ -610,7 +384,6 @@ mod catalog {
             }
         }
         let mut keys = BTreeSet::new();
-        let mut replay = Vec::new();
         for change in changes {
             if !keys.insert(change.key.clone()) || !change.key.starts_with('/') {
                 return Err(fail("invalid_change", "Duplicate or invalid key"));
@@ -618,13 +391,6 @@ mod catalog {
             let previous = versions
                 .get(&change.key)
                 .ok_or_else(|| fail("invalid_change", "Each changed record needs a guard"))?;
-            if recording.is_some() {
-                replay.push(ReplayChange {
-                    key: change.key.clone(),
-                    before: previous.as_ref().map(|record| record.value.clone()),
-                    after: change.value.clone(),
-                });
-            }
             if let Some(value) = change.value {
                 let row = Record {
                     value,
@@ -635,36 +401,15 @@ mod catalog {
                     version: version.clone(),
                 };
                 store_typed(ctx, &change.key, &row)?;
-                if ready {
-                    Records::delete(ctx, &change.key)?;
-                } else {
-                    Records::set(ctx, &change.key, &row)?;
-                }
             } else {
                 if Revisions::get(ctx, &change.key)?.is_some() {
                     let address = routing::address(&change.key)?;
                     ctx.delete(CollectionRef::local(address.collection), &address.key)?;
                     Revisions::delete(ctx, &change.key)?;
                 }
-                Records::delete(ctx, &change.key)?;
             }
-        }
-        if let Some(cutover) = recording.as_mut()
-            && !replay.is_empty()
-        {
-            cutover.last = cutover
-                .last
-                .checked_add(1)
-                .ok_or_else(|| fail("replay_limit", "Cutover journal exhausted"))?;
-            Replay::set(
-                ctx,
-                &cutover.last.to_string(),
-                &ReplayEntry {
-                    sequence: cutover.last,
-                    changes: replay,
-                },
-            )?;
-            Cutovers::set(ctx, &cutover_key, cutover)?;
+            #[cfg(feature = "catalog-upgrade")]
+            Records::delete(ctx, &change.key)?;
         }
         Ok(true)
     }

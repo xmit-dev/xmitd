@@ -8,7 +8,11 @@ pub struct Address {
     pub pack: fn(Value, &mut wire::Layout) -> Result<Vec<u8>>,
 }
 fn num(s: &str) -> Result<u64> {
-    s.parse().map_err(|_| wire::invalid())
+    let id: u64 = s.parse().map_err(|_| wire::invalid())?;
+    if s != id.to_string() {
+        return Err(wire::invalid());
+    }
+    Ok(id)
 }
 pub fn address(path: &str) -> Result<Address> {
     let parts: Vec<_> = path
