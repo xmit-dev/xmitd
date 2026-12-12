@@ -37,7 +37,10 @@ pub fn routes() -> Router<Native> {
             "/api/web/account/teams/{team}/keys/{id}",
             delete(revoke_team_key),
         )
-        .route("/api/web/account/teams/{team}/sites", get(sites))
+        .route(
+            "/api/web/account/teams/{team}/sites",
+            get(sites).post(create_site),
+        )
         .layer(axum::middleware::from_fn(crate::response_headers))
 }
 
@@ -322,6 +325,67 @@ async fn update_passkey(
             .map_err(ApiError::backend)?
         {
             return Ok(StatusCode::NO_CONTENT);
+        }
+    }
+    Err(admin::conflict())
+}
+
+async fn create_site(
+    State(app): State<Native>,
+    Path(team_id): Path<u64>,
+    headers: HeaderMap,
+    Json(input): Json<DomainQuery>,
+) -> Result<(StatusCode, Json<Item>), ApiError> {
+    admin::authorize_write(&app, &headers)?;
+    let name = app
+        .publishing_domain(input.domain.trim())
+        .map_err(|_| ApiError::bad("Enter a valid publishing domain"))?;
+    let team_key = format!("/t/{team_id}");
+    let domain_key = format!("/d/{name}");
+    let mut verified = app.managed_subdomain(&name);
+    for _ in 0..admin::RETRIES {
+        let (session_key, session, team, _) = admin::team_access(&app, &team_key, &headers).await?;
+        if let Some(domain) = app.record(&domain_key).await.map_err(ApiError::backend)? {
+            let id = legacy::id(&domain.value, 3);
+            if legacy::field(&domain.value, 3).is_some()
+                && legacy::text(&domain.value, 6).is_empty()
+                && legacy::ids(&team.value, 3).any(|site| site == id)
+            {
+                return Ok((
+                    StatusCode::OK,
+                    Json(Item {
+                        id: id.to_string(),
+                        name,
+                    }),
+                ));
+            }
+            return Err(ApiError::conflict("This domain is already in use"));
+        }
+        if !verified {
+            let resolver = app.resolver.ok_or(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Custom domain verification is unavailable",
+            ))?;
+            let owner = super::dns::domain_team(&name, &app.hostname, resolver).await;
+            if owner.ok() != Some(team_id) {
+                return Err(ApiError::bad(
+                    "Add the DNS ownership record for this team before creating the site",
+                ));
+            }
+            verified = true;
+        }
+        if let Some(id) =
+            super::cli::allocate_site(&app, &name, team_id, &team, (&session_key, &session))
+                .await
+                .map_err(ApiError::backend)?
+        {
+            return Ok((
+                StatusCode::CREATED,
+                Json(Item {
+                    id: id.to_string(),
+                    name,
+                }),
+            ));
         }
     }
     Err(admin::conflict())

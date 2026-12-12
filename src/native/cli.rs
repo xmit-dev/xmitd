@@ -248,46 +248,57 @@ async fn resolve_site(app: &Native, key: &Key, request: &Value, create: bool) ->
             permits(key, team_id, &team.value),
             "API key does not have access to this team"
         );
-        let counter = app.record("/C/s").await?;
-        let id = next(counter.as_ref())?;
-        let site_key = format!("/s/{id}");
-        let mut updated_team = team.value.clone();
-        legacy::insert_id(&mut updated_team, 3, id)?;
-        let domains = Value::Map(vec![(host.clone().into(), Value::Map(Vec::new()))]);
-        let settings = legacy::field(&team.value, 6)
-            .cloned()
-            .unwrap_or_else(|| Value::Map(Vec::new()));
-        let site = legacy::object([
-            (1, id.into()),
-            (2, team_id.into()),
-            (3, host.clone().into()),
-            (4, settings),
-            (5, domains),
-        ]);
-        let domain = legacy::object([(1, host.clone().into()), (3, id.into())]);
-        let writes = [
-            ("/C/s", legacy::encode(&Value::from(id))?),
-            (site_key.as_str(), legacy::encode(&site)?),
-            (domain_key.as_str(), legacy::encode(&domain)?),
-            (team_key.as_str(), legacy::encode(&updated_team)?),
-        ];
-        if app
-            .commit(
-                &[
-                    (&key.path, Some(&key.row)),
-                    ("/C/s", counter.as_ref()),
-                    (&site_key, None),
-                    (&domain_key, None),
-                    (&team_key, Some(&team)),
-                ],
-                &writes,
-            )
-            .await?
-        {
-            continue;
-        }
+        allocate_site(app, &host, team_id, &team, (&key.path, &key.row)).await?;
     }
     bail!("Site changed during the request. Retry.")
+}
+
+/// Claim the domain, add the site to its team and advance the site counter atomically.
+/// A concurrent change to the domain, team or authorizing credential requires a fresh lookup.
+pub(super) async fn allocate_site(
+    app: &Native,
+    host: &str,
+    team_id: u64,
+    team: &Row,
+    credential: (&str, &Row),
+) -> Result<Option<u64>> {
+    let counter = app.record("/C/s").await?;
+    let id = next(counter.as_ref())?;
+    let site_key = format!("/s/{id}");
+    let domain_key = format!("/d/{host}");
+    let team_key = format!("/t/{team_id}");
+    let mut updated_team = team.value.clone();
+    legacy::insert_id(&mut updated_team, 3, id)?;
+    let domains = Value::Map(vec![(host.into(), legacy::object([]))]);
+    let settings = legacy::field(&team.value, 6)
+        .cloned()
+        .unwrap_or_else(|| legacy::object([]));
+    let site = legacy::object([
+        (1, id.into()),
+        (2, team_id.into()),
+        (3, host.into()),
+        (4, settings),
+        (5, domains),
+    ]);
+    let domain = legacy::object([(1, host.into()), (3, id.into())]);
+    let written = app
+        .commit(
+            &[
+                (credential.0, Some(credential.1)),
+                ("/C/s", counter.as_ref()),
+                (&site_key, None),
+                (&domain_key, None),
+                (&team_key, Some(team)),
+            ],
+            &[
+                ("/C/s", legacy::encode(&Value::from(id))?),
+                (&site_key, legacy::encode(&site)?),
+                (&domain_key, legacy::encode(&domain)?),
+                (&team_key, legacy::encode(&updated_team)?),
+            ],
+        )
+        .await?;
+    Ok(written.then_some(id))
 }
 
 pub(super) fn next(row: Option<&Row>) -> Result<u64> {

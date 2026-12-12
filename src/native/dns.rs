@@ -16,7 +16,6 @@ use hickory_proto::{
         },
     },
 };
-use object_store::ObjectStore;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
@@ -32,8 +31,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct Zone {
-    objects: Arc<dyn ObjectStore>,
-    catalog: Option<Catalog>,
+    catalog: Catalog,
     servers: tokio::sync::watch::Receiver<Vec<IpAddr>>,
     fast: String,
     platform: String,
@@ -41,7 +39,7 @@ struct Zone {
     acme_txt: Name,
 }
 
-pub async fn serve(objects: Arc<dyn ObjectStore>) -> Result<()> {
+pub async fn serve() -> Result<()> {
     let addr: SocketAddr = env::var("XMIT_DNS_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8053".into())
         .parse()?;
@@ -56,11 +54,7 @@ pub async fn serve(objects: Arc<dyn ObjectStore>) -> Result<()> {
         .unwrap_or_else(|_| "libk.org".into())
         .to_ascii_lowercase();
     let fast = format!("{}.", suffix.trim_end_matches('.'));
-    let catalog = if env::var("XMIT_DNS_USE_FLOWER").as_deref() == Ok("1") {
-        Some(Catalog::from_env()?)
-    } else {
-        None
-    };
+    let catalog = Catalog::from_env()?;
     let origin = env::var("XMIT_NATIVE_ORIGIN").unwrap_or_else(|_| "https://xmit.co".into());
     let url = reqwest::Url::parse(&origin)?;
     let platform = url
@@ -127,7 +121,6 @@ pub async fn serve(objects: Arc<dyn ObjectStore>) -> Result<()> {
         });
     }
     let zone = Zone {
-        objects,
         catalog,
         servers: serving,
         fast,
@@ -254,8 +247,10 @@ impl Zone {
         }
         if *name == self.acme_txt
             && kind == RecordType::TXT
-            && let Some(catalog) = &self.catalog
-            && let Some(row) = catalog.get(&super::certificates::dns_record(name)).await?
+            && let Some(row) = self
+                .catalog
+                .get(&super::certificates::dns_record(name))
+                .await?
             && let Some(value) = super::certificates::challenge_value(&super::Row::new(row)?.value)
         {
             let value = TXT::try_new(std::iter::once(value.as_bytes()))?;
@@ -331,8 +326,7 @@ impl Zone {
                         kind,
                     )
                 } else {
-                    let (_, _, value) =
-                        fastdns::record(self.catalog.as_ref(), &self.objects, &query).await?;
+                    let (_, _, value) = fastdns::record(&self.catalog, &query).await?;
                     addresses(
                         fastdns::destinations(&value).filter_map(|ip| ip.parse().ok()),
                         kind,

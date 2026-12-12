@@ -5,7 +5,7 @@ mod auth;
 pub(super) mod certificates;
 mod cli;
 mod dns;
-mod fastdns;
+pub(super) mod fastdns;
 mod files;
 mod forms;
 mod found;
@@ -223,7 +223,7 @@ pub async fn recovery_link() -> Result<()> {
 }
 
 pub async fn serve_dns() -> Result<()> {
-    dns::serve(object_store()?).await
+    dns::serve().await
 }
 
 async fn route_host(

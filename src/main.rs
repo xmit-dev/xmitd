@@ -234,6 +234,14 @@ async fn main() -> anyhow::Result<()> {
         Some("monitor") => {
             return native::monitor(env::args().nth(2).as_deref() == Some("--once")).await;
         }
+        Some("migrate-fastdns") => {
+            let args: Vec<_> = env::args().skip(2).collect();
+            ensure!(
+                args.is_empty() || args == ["--apply"],
+                "Usage: xmitd migrate-fastdns [--apply]"
+            );
+            native::fastdns::migrate(!args.is_empty()).await
+        }
         Some("objects") => native::operator::objects().await,
         Some("certificate-import") => native::certificates::import().await,
         Some(command) => anyhow::bail!("Unknown xmitd command {command}"),

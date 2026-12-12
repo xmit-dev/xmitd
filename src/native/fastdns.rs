@@ -1,6 +1,6 @@
-use std::{net::IpAddr, sync::Arc};
+use std::net::IpAddr;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Json,
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
@@ -8,7 +8,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ciborium::Value;
-use object_store::{ObjectStore, ObjectStoreExt, path::Path};
+use futures_util::TryStreamExt;
+use object_store::{ObjectStoreExt, path::Path};
 use subtle::ConstantTimeEq;
 
 use super::{Native, public};
@@ -17,23 +18,68 @@ use crate::{
     legacy,
 };
 
-pub async fn record(
-    catalog: Option<&Catalog>,
-    objects: &Arc<dyn ObjectStore>,
-    name: &str,
-) -> Result<(String, Option<Record>, Value)> {
+pub async fn record(catalog: &Catalog, name: &str) -> Result<(String, Option<Record>, Value)> {
     let key = format!("/fastdns/{name}");
-    if let Some(catalog) = catalog
-        && let Some(row) = catalog.get(&key).await?
-    {
-        return Ok((key, Some(row.clone()), legacy::decode(&row.bytes()?)?));
-    }
-    let value = match objects.get(&Path::from(format!("d/{name}"))).await {
-        Ok(object) => legacy::decode(&object.bytes().await?)?,
-        Err(object_store::Error::NotFound { .. }) => Value::Null,
-        Err(error) => return Err(error.into()),
+    let row = catalog.get(&key).await?;
+    let value = match &row {
+        Some(row) => legacy::decode(&row.bytes()?)?,
+        None => Value::Null,
     };
-    Ok((key, None, value))
+    Ok((key, row, value))
+}
+
+pub async fn migrate(apply: bool) -> Result<()> {
+    let store = super::object_store()?;
+    let catalog = Catalog::from_env()?;
+    let mut objects = store.list(Some(&Path::from("d")));
+    let (mut missing, mut imported, mut matching, mut overridden) = (0, 0, 0, 0);
+    while let Some(object) = objects.try_next().await? {
+        let path = &object.location;
+        let name = path
+            .as_ref()
+            .strip_prefix("d/")
+            .context("Unexpected FastDNS prefix")?;
+        ensure!(
+            name.ends_with('.') && !name.contains('/'),
+            "Unexpected FastDNS object {path}"
+        );
+        let key = format!("/fastdns/{name}");
+        let bytes = store.get(path).await?.bytes().await?;
+        let value =
+            legacy::decode(&bytes).with_context(|| format!("Invalid FastDNS CBOR in {path}"))?;
+        ensure!(
+            value.as_map().is_some(),
+            "Unexpected FastDNS value in {path}"
+        );
+        let mut row = catalog.get(&key).await?;
+        if row.is_none() && apply {
+            let inserted = catalog
+                .change(
+                    &[Guard {
+                        key: &key,
+                        version: None,
+                    }],
+                    &[Change::put(&key, &bytes)],
+                )
+                .await?;
+            imported += usize::from(inserted);
+            row = Some(
+                catalog
+                    .get(&key)
+                    .await?
+                    .context("FastDNS record missing after import")?,
+            );
+        }
+        match row {
+            None => missing += 1,
+            Some(row) if row.bytes()?.as_slice() == bytes.as_ref() => matching += 1,
+            Some(_) => overridden += 1,
+        }
+    }
+    println!(
+        "FastDNS: {missing} missing, {imported} imported, {matching} byte-identical, {overridden} superseded by Flower"
+    );
+    Ok(())
 }
 
 pub fn destinations(value: &Value) -> impl Iterator<Item = &str> {
@@ -113,7 +159,7 @@ pub async fn serve(app: &Native, method: &Method, headers: &HeaderMap) -> Result
     }
     let name = format!("{subdomain}.{}.", app.fast_dns);
     for _ in 0..12 {
-        let (key, row, value) = record(Some(&app.catalog), &app.objects, &name).await?;
+        let (key, row, value) = record(&app.catalog, &name).await?;
         let current_password = legacy::text(&value, 2);
         if !current_password.is_empty()
             && !bool::from(current_password.as_bytes().ct_eq(password.as_bytes()))
