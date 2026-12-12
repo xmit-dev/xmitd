@@ -1,5 +1,8 @@
 //! Imported platform records retain their legacy CBOR encoding and source revision.
 extern crate alloc;
+mod model;
+mod routing;
+mod wire;
 
 #[flower_sdk::application]
 mod catalog {
@@ -14,6 +17,147 @@ mod catalog {
         prelude::*,
     };
 
+    use crate::{model, routing, wire};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use flower_sdk::{CollectionRef, ReadCtx};
+    type DomainNames = Vec<String>;
+
+    #[collection(name = "users", key = u64, value = model::User)]
+    pub struct Users;
+
+    #[collection(name = "teams", key = u64, value = model::Team)]
+    pub struct Teams;
+
+    #[collection(name = "sites", key = u64, value = model::Site)]
+    pub struct Sites;
+
+    #[collection(name = "uploads", key = (u64,u64), value = model::Upload)]
+    pub struct Uploads;
+
+    #[collection(name = "launches", key = (u64,u64), value = model::Launch)]
+    pub struct Launches;
+
+    #[collection(name = "domains", key = String, value = model::Domain)]
+    pub struct Domains;
+
+    #[collection(name = "certificates", key = String, value = model::Certificate)]
+    pub struct Certificates;
+
+    #[collection(name = "fastdns", key = String, value = model::FastDns)]
+    pub struct Fastdns;
+
+    #[collection(name = "sessions", key = String, value = model::Session)]
+    pub struct Sessions;
+
+    #[collection(name = "api_keys", key = String, value = model::ApiKey)]
+    pub struct ApiKeys;
+
+    #[collection(name = "passkeys", key = String, value = model::Passkey)]
+    pub struct Passkeys;
+
+    #[collection(name = "preferences", key = u64, value = model::Preferences)]
+    pub struct Preferences;
+
+    #[collection(name = "invites", key = String, value = model::Invite)]
+    pub struct Invites;
+
+    #[collection(name = "tickets", key = u64, value = model::Ticket)]
+    pub struct Tickets;
+
+    #[collection(name = "ticket_messages", key = (u64,u64), value = model::Message)]
+    pub struct TicketMessages;
+
+    #[collection(name = "team_tickets", key = u64, value = model::TicketList)]
+    pub struct TeamTickets;
+
+    #[collection(name = "ticket_queues", key = String, value = model::TicketList)]
+    pub struct TicketQueues;
+
+    #[collection(name = "counters", key = String, value = u64)]
+    pub struct Counters;
+
+    #[collection(name = "verification_challenges", key = String, value = model::HttpChallenge)]
+    pub struct VerificationChallenges;
+
+    #[collection(name = "archived_acme_accounts", key = String, value = model::LegacyAcmeAccount)]
+    pub struct ArchivedAcmeAccounts;
+
+    #[collection(name = "acme_accounts", key = String, value = model::AcmeAccount)]
+    pub struct AcmeAccounts;
+
+    #[collection(name = "acme_challenges", key = String, value = model::AcmeChallenge)]
+    pub struct AcmeChallenges;
+
+    #[collection(name = "found_domains", key = String, value = DomainNames)]
+    pub struct FoundDomains;
+
+    #[collection(name = "found_pages", key = String, value = model::FoundPage)]
+    pub struct FoundPages;
+
+    #[collection(name = "key_requests", key = String, value = model::KeyRequest)]
+    pub struct KeyRequests;
+
+    #[collection(name = "archived_key_requests", key = String, value = model::LegacyKeyRequest)]
+    pub struct ArchivedKeyRequests;
+
+    #[collection(name = "recovery_links", key = String, value = model::Recovery)]
+    pub struct RecoveryLinks;
+
+    #[collection(name = "used_challenges", key = String, value = u64)]
+    pub struct UsedChallenges;
+
+    #[collection(name = "file_receipts", key = (u64,u64,String), value = model::FileReceipt)]
+    pub struct FileReceipts;
+
+    #[collection(name = "storage_fences", key = String, value = model::StorageFence)]
+    pub struct StorageFences;
+
+    #[collection(name = "legacy_gc_markers", key = String, value = model::StorageMarker)]
+    pub struct LegacyGcMarkers;
+
+    #[collection(name = "legacy_storage_markers", key = String, value = model::StorageMarker)]
+    pub struct LegacyStorageMarkers;
+
+    #[collection(name = "site_authorizations", key = String, value = model::AuthorizationCode)]
+    pub struct SiteAuthorizations;
+
+    #[collection(name = "found_authorizations", key = String, value = model::FoundCode)]
+    pub struct FoundAuthorizations;
+
+    #[collection(name = "access_tokens", key = String, value = model::Token)]
+    pub struct AccessTokens;
+
+    #[collection(name = "site_tokens", key = u64, value = model::TokenIndex)]
+    pub struct SiteTokens;
+
+    #[collection(name = "archived_site_tokens", key = u64, value = model::TokenIndex)]
+    pub struct ArchivedSiteTokens;
+
+    #[collection(name = "deleted_sites", key = u64, value = model::DeletedSite)]
+    pub struct DeletedSites;
+
+    #[collection(name = "deleted_teams", key = u64, value = model::DeletedTeam)]
+    pub struct DeletedTeams;
+
+    #[collection(name = "deleted_tickets", key = u64, value = u64)]
+    pub struct DeletedTickets;
+
+    #[derive(FlowerType)]
+    pub struct Revision {
+        pub version: String,
+        pub created: String,
+        pub layout: wire::Orders,
+    }
+    #[collection(name="row_versions",key=String,value=Revision)]
+    pub struct Revisions;
+    #[derive(FlowerType)]
+    pub struct Migration {
+        pub cursor: Option<String>,
+        pub copied: u32,
+        pub ready: bool,
+    }
+    #[collection(name="schema_migrations",key=String,value=Migration)]
+    pub struct Migrations;
     #[derive(FlowerType)]
     pub struct Record {
         pub value: String,
@@ -81,6 +225,144 @@ mod catalog {
 
     #[collection(name = "replay", key = String, value = ReplayEntry)]
     pub struct Replay;
+
+    const TYPED: &str = "typed_collections_v1";
+    fn migration(ctx: &mut impl ReadCtx) -> Result<Migration> {
+        Ok(
+            Migrations::get(ctx, &TYPED.to_string())?.unwrap_or(Migration {
+                cursor: None,
+                copied: 0,
+                ready: false,
+            }),
+        )
+    }
+
+    fn typed_value(key: &str, row: &Record) -> Result<(routing::Address, Value, Revision)> {
+        let addr = routing::address(key)?;
+        let raw = STANDARD.decode(&row.value).map_err(|_| wire::invalid())?;
+        let mut layout = wire::Layout::default();
+        let value = (addr.unpack)(&raw, &mut layout)
+            .map_err(|e| fail(e.code, format!("{}: {}", addr.collection, e.message)))?;
+        let meta = Revision {
+            version: row.version.clone(),
+            created: row.created.clone(),
+            layout: layout.orders.iter().map(|(k, v)| (*k, v.clone())).collect(),
+        };
+        let mut check = wire::Layout::default();
+        check.orders = layout.orders;
+        let restored = (addr.pack)(value.clone(), &mut check)?;
+        if restored != raw || !check.orders.is_empty() {
+            return Err(fail(
+                "wire_mismatch",
+                format!("{} failed lossless conversion", addr.collection),
+            ));
+        }
+        Ok((addr, value, meta))
+    }
+
+    fn store_typed(ctx: &mut MutationCtx<'_, '_>, key: &String, row: &Record) -> Result<()> {
+        let (address, value, meta) = typed_value(key, row)?;
+        ctx.set(
+            CollectionRef::local(address.collection),
+            &address.key,
+            value,
+        )?;
+        Revisions::set(ctx, key, &meta)
+    }
+
+    fn fetch_record(ctx: &mut impl ReadCtx, key: &String, ready: bool) -> Result<Option<Record>> {
+        if let Some(meta) = Revisions::get(ctx, key)? {
+            let address = routing::address(key)?;
+            let value = ctx
+                .get(CollectionRef::local(address.collection), &address.key)?
+                .ok_or_else(|| fail("missing_row", "Missing typed catalog row"))?;
+            let mut layout = wire::Layout::default();
+            layout.orders = meta.layout.into_iter().collect();
+            return Ok(Some(Record {
+                value: STANDARD.encode((address.pack)(value, &mut layout)?),
+                version: meta.version,
+                created: meta.created,
+            }));
+        }
+        if ready {
+            Ok(None)
+        } else {
+            Records::get(ctx, key)
+        }
+    }
+
+    #[query(http)]
+    pub fn schema_status(ctx: &mut QueryCtx<'_, '_>) -> Result<Migration> {
+        migration(ctx)
+    }
+
+    // Verification is read-only and covers each original byte, the natural key, and the manifest type.
+    #[query(http)]
+    pub fn validate_schema_rows(ctx: &mut QueryCtx<'_, '_>, rows: Vec<ImportRow>) -> Result<u32> {
+        let _ = ctx;
+        if rows.len() > 24 {
+            return Err(fail("read_limit", "Verify at most 24 records per call"));
+        }
+        for row in &rows {
+            typed_value(&row.key, &row.record)?;
+        }
+        Ok(rows.len() as u32)
+    }
+
+    #[query(http)]
+    pub fn check_schema_page(ctx: &mut QueryCtx<'_, '_>, cursor: Option<String>) -> Result<Keys> {
+        let page = Records::page(ctx, 24, cursor.as_deref())?;
+        let mut keys = vec![];
+        for row in page.rows {
+            typed_value(&row.key, &row.value)?;
+            keys.push(row.key);
+        }
+        Ok(Keys {
+            keys,
+            cursor: page.cursor,
+        })
+    }
+
+    #[mutation(http)]
+    pub fn migrate_schema_page(ctx: &mut MutationCtx<'_, '_>) -> Result<Migration> {
+        let mut state = migration(ctx)?;
+        if state.ready {
+            return Ok(state);
+        }
+        let page = Records::page(ctx, 24, state.cursor.as_deref())?;
+        for row in page.rows {
+            store_typed(ctx, &row.key, &row.value)?;
+            state.copied += 1;
+        }
+        state.cursor = page.cursor;
+        state.ready = state.cursor.is_none();
+        Migrations::set(ctx, &TYPED.to_string(), &state)?;
+        Ok(state)
+    }
+
+    #[mutation(http)]
+    pub fn retire_schema_page(ctx: &mut MutationCtx<'_, '_>) -> Result<u32> {
+        if !migration(ctx)?.ready {
+            return Err(fail("migration_incomplete", "Migrate the catalog first"));
+        }
+        let rows = Records::page(ctx, 32, None)?.rows;
+        let count = rows.len() as u32;
+        for row in rows {
+            // Live writes remove their old row in the same transaction.
+            let typed = fetch_record(ctx, &row.key, true)?.ok_or_else(wire::invalid)?;
+            if typed.value != row.value.value
+                || typed.version != row.value.version
+                || typed.created != row.value.created
+            {
+                return Err(fail(
+                    "migration_mismatch",
+                    "Original and typed records differ",
+                ));
+            }
+            Records::delete(ctx, &row.key)?;
+        }
+        Ok(count)
+    }
 
     fn permitted(
         _: &mut QueryCtx<'_, '_>,
@@ -187,7 +469,10 @@ mod catalog {
         if !import_status(ctx)?.is_some_and(|i| i.sealed) {
             return Err(fail("catalog_incomplete", "Catalog import is incomplete"));
         }
-        keys.iter().map(|key| Records::get(ctx, key)).collect()
+        let ready = migration(ctx)?.ready;
+        keys.iter()
+            .map(|key| fetch_record(ctx, key, ready))
+            .collect()
     }
 
     #[derive(FlowerType)]
@@ -200,6 +485,13 @@ mod catalog {
     pub fn list_keys(ctx: &mut QueryCtx<'_, '_>, cursor: Option<String>) -> Result<Keys> {
         if !import_status(ctx)?.is_some_and(|i| i.sealed) {
             return Err(fail("catalog_incomplete", "Catalog import is incomplete"));
+        }
+        if migration(ctx)?.ready {
+            let page = Revisions::page(ctx, 64, cursor.as_deref())?;
+            return Ok(Keys {
+                keys: page.rows.into_iter().map(|r| r.key).collect(),
+                cursor: page.cursor,
+            });
         }
         let page = Records::page(ctx, 64, cursor.as_deref())?;
         Ok(Keys {
@@ -306,9 +598,10 @@ mod catalog {
                 "Use at most 64 changes during cutover",
             ));
         }
+        let ready = migration(ctx)?.ready;
         let mut versions = alloc::collections::BTreeMap::new();
         for guard in &guards {
-            let row = Records::get(ctx, &guard.key)?;
+            let row = fetch_record(ctx, &guard.key, ready)?;
             if row.as_ref().map(|r| &r.version) != guard.version.as_ref() {
                 return Ok(false);
             }
@@ -333,19 +626,26 @@ mod catalog {
                 });
             }
             if let Some(value) = change.value {
-                Records::set(
-                    ctx,
-                    &change.key,
-                    &Record {
-                        value,
-                        created: previous
-                            .as_ref()
-                            .map(|r| r.created.clone())
-                            .unwrap_or_default(),
-                        version: version.clone(),
-                    },
-                )?;
+                let row = Record {
+                    value,
+                    created: previous
+                        .as_ref()
+                        .map(|r| r.created.clone())
+                        .unwrap_or_default(),
+                    version: version.clone(),
+                };
+                store_typed(ctx, &change.key, &row)?;
+                if ready {
+                    Records::delete(ctx, &change.key)?;
+                } else {
+                    Records::set(ctx, &change.key, &row)?;
+                }
             } else {
+                if Revisions::get(ctx, &change.key)?.is_some() {
+                    let address = routing::address(&change.key)?;
+                    ctx.delete(CollectionRef::local(address.collection), &address.key)?;
+                    Revisions::delete(ctx, &change.key)?;
+                }
                 Records::delete(ctx, &change.key)?;
             }
         }

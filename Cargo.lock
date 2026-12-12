@@ -3034,7 +3034,11 @@ dependencies = [
 name = "xmit-catalog"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "ciborium",
  "flower-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

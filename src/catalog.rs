@@ -479,3 +479,63 @@ async fn verify_rows(catalog: &Catalog, keys: &[String], expected: &[String]) ->
     }
     Ok(())
 }
+
+#[derive(Deserialize)]
+struct SchemaState {
+    copied: u32,
+    ready: bool,
+}
+
+/// Verify against an isolated candidate module, then backfill and retire the
+/// compatibility rows on the live database. Both mutations resume after interruption.
+pub async fn migrate_schema() -> Result<()> {
+    let args: Vec<_> = env::args().skip(2).collect();
+    let catalog = Catalog::from_env()?;
+    match args.as_slice() {
+        [mode, target] if mode == "check" => {
+            let mut candidate = catalog.clone();
+            candidate.database = target.clone();
+            let mut cursor = None;
+            let mut checked = 0;
+            loop {
+                let page = catalog.keys(cursor.as_deref()).await?;
+                for keys in page.keys.chunks(12) {
+                    let rows: Vec<_> = keys
+                        .iter()
+                        .zip(catalog.records(keys).await?)
+                        .filter_map(|(key, r)| r.map(|row| json!({"key": key, "record":row})))
+                        .collect();
+                    let count: u32 = candidate
+                        .call("validate_schema_rows", json!({"rows":rows}), false)
+                        .await?;
+                    checked += count;
+                }
+                cursor = page.cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            println!("Verified {checked} source rows against {target}");
+        }
+        [mode] if mode == "apply" => {
+            let mut state: SchemaState = catalog.call("schema_status", json!({}), false).await?;
+            while !state.ready {
+                state = catalog.call("migrate_schema_page", json!({}), true).await?;
+            }
+            println!("Typed collections active after {} rows", state.copied);
+        }
+        [mode] if mode == "retire" => {
+            let mut retired = 0;
+            loop {
+                let n: u32 = catalog.call("retire_schema_page", json!({}), true).await?;
+                retired += n;
+                if n == 0 {
+                    break;
+                }
+            }
+            println!("Verified and retired {retired} legacy rows");
+        }
+        _ => anyhow::bail!("Usage: xmitd migrate-schema check CANDIDATE_DB | apply | retire"),
+    }
+    Ok(())
+}

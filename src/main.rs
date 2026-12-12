@@ -234,6 +234,7 @@ async fn main() -> anyhow::Result<()> {
         Some("monitor") => {
             return native::monitor(env::args().nth(2).as_deref() == Some("--once")).await;
         }
+        Some("migrate-schema") => catalog::migrate_schema().await,
         Some("migrate-fastdns") => {
             let args: Vec<_> = env::args().skip(2).collect();
             ensure!(
