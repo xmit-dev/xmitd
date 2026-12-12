@@ -76,6 +76,7 @@ seed)
         --wasm "$build_state/guest/xmit-catalog.wasm" --manifest "$build_state/guest/xmit-catalog.manifest.json"
     "$xmitd" migrate-schema apply
     "$xmitd" migrate-schema retire
+    "$xmitd" migrate-fastdns --apply
     "$xmitd" preview-fixture seed
     ;;
 xmitd|dns)
