@@ -1,0 +1,388 @@
+mod account;
+mod admin;
+mod analytics;
+mod auth;
+pub(super) mod certificates;
+mod cli;
+mod dns;
+mod fastdns;
+mod files;
+mod forms;
+mod found;
+pub(super) mod gc;
+mod indieauth;
+mod key_requests;
+mod maintenance;
+mod membership;
+mod monitor;
+pub(crate) mod object_rollback;
+pub(super) mod operator;
+mod preview;
+#[cfg(feature = "preview-fixture")]
+pub(super) mod preview_fixture;
+mod public;
+mod remove;
+mod tickets;
+mod transaction;
+mod zeropw;
+
+use std::{
+    env,
+    net::SocketAddr,
+    path::Path,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{Router, extract::DefaultBodyLimit};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ciborium::Value;
+use object_store::{
+    ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, local::LocalFileSystem,
+    path::Path as ObjectPath,
+};
+use tokio::{net::TcpListener, sync::Semaphore};
+
+use crate::{
+    bundle::{Hash, Node},
+    catalog::{Catalog, Change, Guard, Record},
+    legacy,
+};
+
+#[derive(Clone)]
+pub(super) struct Native {
+    catalog: Catalog,
+    objects: Arc<dyn ObjectStore>,
+    origin: String,
+    hostname: String,
+    public_port: Option<u16>,
+    found: String,
+    be_found: String,
+    fast_dns: String,
+    zero_pw: String,
+    analytics: Option<analytics::Analytics>,
+    support_team: Option<u64>,
+    writable: bool,
+    slots: Arc<Semaphore>,
+    key_polls: Arc<Semaphore>,
+    auth_key: Option<Arc<ring::hmac::Key>>,
+    resolver: Option<SocketAddr>,
+}
+
+impl Native {
+    fn local_http(&self) -> bool {
+        self.origin.starts_with("http://")
+    }
+
+    fn public_origin(&self, host: &str) -> String {
+        let scheme = if self.local_http() { "http" } else { "https" };
+        match self.public_port {
+            Some(port) => format!("{scheme}://{host}:{port}"),
+            None => format!("{scheme}://{host}"),
+        }
+    }
+
+    fn site_origin(&self, host: &str) -> String {
+        if self.local_http() && host.ends_with(".localhost") {
+            self.public_origin(host)
+        } else {
+            format!("https://{host}")
+        }
+    }
+
+    fn publishing_domain(&self, host: &str) -> Result<String> {
+        let host = idna::domain_to_ascii_strict(host)?.to_ascii_lowercase();
+        ensure!(
+            !host.is_empty() && !host.ends_with('.') && !host.contains('/'),
+            "Invalid domain"
+        );
+        ensure!(
+            !preview::in_zone(&host, &self.hostname) && !preview::is_retired(&host, &self.hostname),
+            "Domain is reserved for upload previews"
+        );
+        Ok(host)
+    }
+
+    fn managed_subdomain(&self, host: &str) -> bool {
+        host.ends_with(".xmit.dev")
+            || host.ends_with(".madethis.site")
+            || (self.local_http() && host.ends_with(&format!(".{}", self.hostname)))
+    }
+
+    async fn record(&self, key: &str) -> Result<Option<Row>> {
+        self.catalog.get(key).await?.map(Row::new).transpose()
+    }
+
+    async fn records(&self, keys: &[String]) -> Result<Vec<Option<Row>>> {
+        self.catalog
+            .records(keys)
+            .await?
+            .into_iter()
+            .map(|r| r.map(Row::new).transpose())
+            .collect()
+    }
+
+    async fn bytes(&self, site: u64, kind: &str, hash: &Hash) -> Result<Option<bytes::Bytes>> {
+        match self.objects.get(&object(site, kind, hash)).await {
+            Ok(value) => Ok(Some(value.bytes().await?)),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn store(&self, site: u64, kind: &str, hash: &Hash, value: bytes::Bytes) -> Result<()> {
+        self.objects
+            .put(&object(site, kind, hash), value.into())
+            .await?;
+        Ok(())
+    }
+
+    async fn has_part(&self, site: u64, hash: &Hash) -> Result<bool> {
+        match self.objects.head(&object(site, "p", hash)).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn manifest(&self, site: u64, hash: &Hash) -> Result<Option<(bytes::Bytes, Node)>> {
+        if let Some(bytes) = self.bytes(site, "b", hash).await? {
+            ensure!(
+                blake3::hash(&bytes).as_bytes() == hash,
+                "Invalid manifest hash"
+            );
+            let node = Node::decode(&bytes).map_err(anyhow::Error::msg)?;
+            return Ok(Some((bytes, node)));
+        }
+        Ok(None)
+    }
+
+    async fn commit(
+        &self,
+        guards: &[(&str, Option<&Row>)],
+        changes: &[(&str, Vec<u8>)],
+    ) -> Result<bool> {
+        let guards: Vec<_> = guards
+            .iter()
+            .map(|(key, row)| Guard {
+                key,
+                version: row.map(|row| row.version.as_str()),
+            })
+            .collect();
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|(key, value)| Change::put(key, value))
+            .collect();
+        self.catalog.change(&guards, &changes).await
+    }
+}
+
+struct Row {
+    value: Value,
+    version: String,
+    created: u64,
+}
+
+impl Row {
+    fn new(row: Record) -> Result<Self> {
+        let bytes = row.bytes()?;
+        Ok(Self {
+            value: if bytes.is_empty() {
+                Value::Null
+            } else {
+                legacy::decode(&bytes)?
+            },
+            version: row.version,
+            created: row.created.parse().unwrap_or(0),
+        })
+    }
+}
+
+fn object(site: u64, kind: &str, hash: &Hash) -> ObjectPath {
+    ObjectPath::from(format!("{site}/{kind}/{}", URL_SAFE_NO_PAD.encode(hash)))
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub async fn prune(apply: bool) -> Result<()> {
+    maintenance::prune(apply).await
+}
+
+pub async fn monitor(once: bool) -> Result<()> {
+    monitor::run(once).await
+}
+
+pub async fn recovery_link() -> Result<()> {
+    auth::issue_recovery().await
+}
+
+pub async fn serve_dns() -> Result<()> {
+    dns::serve(object_store()?).await
+}
+
+async fn route_host(
+    axum::extract::State(app): axum::extract::State<Native>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let host = public::hostname(request.headers());
+    let path = request.uri().path();
+    let platform = host.is_some_and(|host| host.eq_ignore_ascii_case(&app.hostname));
+    let issuer = host.is_some_and(|host| host.eq_ignore_ascii_case(&app.be_found))
+        && matches!(
+            path,
+            "/.well-known/oauth-authorization-server" | "/indieauth" | "/indieauth/token"
+        );
+    if platform
+        || issuer
+        || (path == "/healthz" && host.is_some_and(|v| v == "127.0.0.1" || v == "localhost"))
+    {
+        next.run(request).await
+    } else {
+        public::serve(axum::extract::State(app), request).await
+    }
+}
+
+pub async fn serve() -> Result<()> {
+    let catalog = Catalog::from_env()?;
+    ensure!(
+        catalog.status().await?.is_some_and(|state| state.sealed),
+        "Import and seal the Flower catalog before serving"
+    );
+    let origin = env::var("XMIT_NATIVE_ORIGIN").unwrap_or_else(|_| "https://xmit.co".into());
+    let url = reqwest::Url::parse(&origin)?;
+    let hostname = url
+        .host_str()
+        .context("Missing origin hostname")?
+        .to_owned();
+    ensure!(
+        (url.scheme() == "https" || (url.scheme() == "http" && hostname.ends_with(".localhost")))
+            && url.origin().ascii_serialization() == origin,
+        "XMIT_NATIVE_ORIGIN must be an HTTPS origin or HTTP on a .localhost name"
+    );
+    let objects = object_store()?;
+    let auth_key = env::var("XMIT_WEBAUTHN_SECRET")
+        .ok()
+        .map(|secret| {
+            ensure!(
+                secret.len() >= 32,
+                "XMIT_WEBAUTHN_SECRET must contain at least 32 bytes"
+            );
+            Ok(Arc::new(ring::hmac::Key::new(
+                ring::hmac::HMAC_SHA256,
+                secret.as_bytes(),
+            )))
+        })
+        .transpose()?;
+    let state = Native {
+        catalog,
+        objects,
+        origin,
+        hostname,
+        public_port: url.port(),
+        found: env::var("FOUND_DOMAIN")
+            .unwrap_or_else(|_| "found.as".into())
+            .to_ascii_lowercase(),
+        be_found: env::var("BE_FOUND_DOMAIN")
+            .unwrap_or_else(|_| "be.found.as".into())
+            .to_ascii_lowercase(),
+        zero_pw: env::var("ZEROPW_DOMAIN")
+            .unwrap_or_else(|_| "0pw.me".into())
+            .to_ascii_lowercase(),
+        fast_dns: env::var("FASTDNS_DOMAIN")
+            .unwrap_or_else(|_| "libk.org".into())
+            .to_ascii_lowercase(),
+        analytics: analytics::Analytics::configured(
+            env::var("XMIT_NATIVE_WRITE").as_deref() == Ok("1"),
+        )?,
+        support_team: env::var("SUPPORT_TEAM")
+            .ok()
+            .map(|s| s.parse())
+            .transpose()?
+            .filter(|id| *id != 0),
+        writable: env::var("XMIT_NATIVE_WRITE").as_deref() == Ok("1"),
+        slots: Arc::new(Semaphore::new(8)),
+        key_polls: Arc::new(Semaphore::new(128)),
+        auth_key,
+        resolver: env::var("XMIT_RECURSOR")
+            .ok()
+            .map(|value| value.parse())
+            .transpose()?,
+    };
+    let routes = Router::new()
+        .route(
+            "/healthz",
+            axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .merge(cli::routes())
+        .merge(auth::routes())
+        .merge(account::routes())
+        .merge(tickets::routes())
+        .merge(analytics::routes())
+        .merge(admin::routes())
+        .merge(membership::routes())
+        .merge(indieauth::routes())
+        .merge(indieauth::admin_routes())
+        .merge(key_requests::routes())
+        .merge(files::routes())
+        .fallback(public::serve)
+        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            route_host,
+        ))
+        .with_state(state);
+    let addr: SocketAddr = env::var("XMIT_NATIVE_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:8095".into())
+        .parse()?;
+    ensure!(
+        addr.ip().is_loopback(),
+        "Terminate TLS at the ingress and bind native xmitd to loopback"
+    );
+    let listener = TcpListener::bind(addr).await?;
+    eprintln!("xmitd native listening on {}", listener.local_addr()?);
+    axum::serve(listener, routes).await?;
+    Ok(())
+}
+
+fn object_store() -> Result<Arc<dyn ObjectStore>> {
+    if let Some(dir) = env::var_os("XMIT_STORAGE_DIRECTORY") {
+        return Ok(Arc::new(LocalFileSystem::new_with_prefix(Path::new(&dir))?));
+    }
+    let garage = env::var("XMIT_STORAGE_GARAGE_ONLY").as_deref() == Ok("1");
+    let (endpoint, bucket, access, secret) = if garage {
+        (
+            env::var("XMIT_STORAGE_GARAGE_ENDPOINT")?,
+            env::var("XMIT_STORAGE_GARAGE_BUCKET")?,
+            env::var("STORAGE_GARAGE_ACCESS_KEY")?,
+            env::var("STORAGE_GARAGE_SECRET_KEY")?,
+        )
+    } else {
+        (
+            env::var("XMIT_STORAGE_ENDPOINT")
+                .unwrap_or_else(|_| "https://fsn1.your-objectstorage.com".into()),
+            env::var("XMIT_STORAGE_BUCKET").unwrap_or_else(|_| "xmit".into()),
+            env::var("STORAGE_ACCESS_KEY")?,
+            env::var("STORAGE_SECRET_KEY")?,
+        )
+    };
+    let endpoint = reqwest::Url::parse(&endpoint)?;
+    crate::catalog::validate_backend(&endpoint)?;
+    Ok(Arc::new(
+        AmazonS3Builder::new()
+            .with_allow_http(endpoint.scheme() == "http")
+            .with_endpoint(endpoint.as_str())
+            .with_bucket_name(bucket)
+            .with_region("us-east-1")
+            .with_access_key_id(access)
+            .with_secret_access_key(secret)
+            .with_virtual_hosted_style_request(false)
+            .build()?,
+    ))
+}

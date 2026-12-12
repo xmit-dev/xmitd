@@ -1,0 +1,5 @@
+<clickhouse>
+    <profiles><default><max_threads>4</max_threads></default></profiles>
+    <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
+    <quotas><default/></quotas>
+</clickhouse>

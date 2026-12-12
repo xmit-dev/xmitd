@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+state="${XMIT_PREVIEW_DATA_DIR:-$root/.preview}"
+build_state="$root/.preview"
+flower="$build_state/flower-target/debug/cargo-flower"
+xmitd="$root/target/debug/xmitd"
+flower_revision=02eef992bc7d285e9a2655a7ab7c751e66418f80
+
+export FLOWER_ENDPOINT=http://127.0.0.1:18400
+export XMIT_CATALOG_DB=xmit_preview
+export XMIT_NATIVE_ADDR=127.0.0.1:18095
+export XMIT_NATIVE_ORIGIN=http://xmit.localhost:18080
+export XMIT_NATIVE_WRITE=1
+export XMIT_STORAGE_DIRECTORY="$state/objects"
+export XMIT_DNS_ADDR=127.0.0.1:18053
+export XMIT_DNS_SERVERS=127.0.0.1
+export XMIT_DNS_USE_FLOWER=1
+export XMIT_CLICKHOUSE_HTTP=http://127.0.0.1:18123
+export SUPPORT_TEAM=1
+export XMIT_SMTP_ADDR=127.0.0.1:11025
+export FASTDNS_DOMAIN=dns.xmit.localhost
+export FOUND_DOMAIN=found.xmit.localhost
+export BE_FOUND_DOMAIN=be.found.xmit.localhost
+export ZEROPW_DOMAIN=0pw.xmit.localhost
+unset XMIT_ETCD_HTTP XMIT_ETCD_TLS_DIR XMIT_PREVIEW_ACME_TARGET XMIT_RECURSOR
+
+case "${1:-}" in
+prepare)
+    umask 077
+    mkdir -p "$state" "$XMIT_STORAGE_DIRECTORY"
+    for secret in flower-token webauthn-secret session; do
+        if [ ! -s "$state/$secret" ]; then
+            openssl rand -base64 32 | tr '/+' '_-' | tr -d '=\n' > "$state/$secret.tmp"
+            mv "$state/$secret.tmp" "$state/$secret"
+        fi
+    done
+    ;;
+build-rust)
+    export CARGO_PROFILE_DEV_DEBUG=0
+    export CARGO_TARGET_DIR="$root/target"
+    cargo build --locked -p xmitd --features preview-fixture
+    flower_source="${XMIT_FLOWER_SRC:-$build_state/flower-source}"
+    if [ -z "${XMIT_FLOWER_SRC:-}" ] && [ ! -f "$flower_source/Cargo.toml" ]; then
+        git init -q "$flower_source"
+        git -C "$flower_source" fetch --depth 1 https://github.com/ipsomachina/flower.git "$flower_revision"
+        git -C "$flower_source" checkout --detach FETCH_HEAD
+    fi
+    if [ ! -f "$flower_source/Cargo.toml" ]; then
+        printf '%s\n' "XMIT_FLOWER_SRC must point to the pinned Flower checkout" >&2
+        exit 1
+    fi
+    CARGO_TARGET_DIR="$build_state/flower-target" cargo build --locked \
+        --manifest-path "$flower_source/Cargo.toml" -p cargo-flower
+    "$flower" flower build --locked --manifest-path Cargo.toml \
+        -p xmit-catalog --out-dir "$build_state/guest"
+    ;;
+build-frontend)
+    cd "${XMIT_CO_DIR:-$root/../xmit.co}"
+    bun install --frozen-lockfile
+    bun run build --outDir "$state/web" --emptyOutDir
+    cd "${FOUND_AS_DIR:-$root/../found.as}"
+    pnpm install --frozen-lockfile
+    VITE_FOUND_ORIGIN=http://found.xmit.localhost:18080 VITE_FOUND_EDITOR_ORIGIN=http://be.found.xmit.localhost:18080 pnpm exec vite build --outDir "$state/found-web" --emptyOutDir
+    ;;
+flower)
+    export FLOWER_ADMIN_TOKEN="$(cat "$state/flower-token")"
+    exec "$flower" flower serve --dir "$state/flower" --id 1 --bootstrap 1 \
+        --http 127.0.0.1:18400 --raft 127.0.0.1:18401 --wasm-pool-slots 16
+    ;;
+seed)
+    export FLOWER_ADMIN_TOKEN="$(cat "$state/flower-token")"
+    export XMIT_PREVIEW_SESSION="$(cat "$state/session")"
+    "$flower" flower deploy --db "$XMIT_CATALOG_DB" --module catalog \
+        --wasm "$build_state/guest/xmit-catalog.wasm" --manifest "$build_state/guest/xmit-catalog.manifest.json"
+    "$xmitd" preview-fixture seed
+    ;;
+xmitd|dns)
+    export FLOWER_ADMIN_TOKEN="$(cat "$state/flower-token")"
+    export XMIT_WEBAUTHN_SECRET="$(cat "$state/webauthn-secret")"
+    if [ "$1" = dns ]; then
+        exec "$xmitd" dns
+    fi
+    exec "$xmitd" native
+    ;;
+clickhouse)
+    export CLICKHOUSE_WATCHDOG_ENABLE=0
+    export XMIT_PREVIEW_CH_PATH="$state/clickhouse/"
+    export XMIT_PREVIEW_CH_TMP="$state/clickhouse/tmp/"
+    export XMIT_PREVIEW_CH_FILES="$state/clickhouse/user_files/"
+    export XMIT_PREVIEW_CH_SCHEMAS="$state/clickhouse/format_schemas/"
+    export XMIT_PREVIEW_CH_USERS="$root/dev/clickhouse-users.xml"
+    mkdir -p "$XMIT_PREVIEW_CH_PATH"
+    cd "$XMIT_PREVIEW_CH_PATH"
+    exec clickhouse server --config-file "$root/dev/clickhouse.xml"
+    ;;
+analytics-schema)
+    clickhouse client --host 127.0.0.1 --port 19000 --query '
+        CREATE TABLE IF NOT EXISTS http_requests (
+          time DateTime, site UInt64, domain String, path String, user_agent String,
+          referer String, type LowCardinality(String), status UInt16,
+          content_type LowCardinality(String), response_size UInt64 DEFAULT 0
+        ) ENGINE=MergeTree ORDER BY (site, time)'
+    ;;
+mailpit)
+    exec mailpit --listen 127.0.0.1:18025 --smtp 127.0.0.1:11025 --database "$state/mailpit.db"
+    ;;
+web)
+    export XMIT_PREVIEW_SESSION="$(cat "$state/session")"
+    export XMIT_PREVIEW_FOUND="$state/found-web"
+    export XMIT_PREVIEW_STATIC="$state/web"
+    export XMIT_PREVIEW_CADDY_DATA="$state/caddy"
+    export XDG_DATA_HOME="$state/caddy-data"
+    export XDG_CONFIG_HOME="$state/caddy-config"
+    printf '%s\n' 'Demo workspace: http://xmit.localhost:18080/demo'
+    exec caddy run --config dev/Caddyfile --adapter caddyfile
+    ;;
+*)
+    printf '%s\n' "Unknown preview process: ${1:-}" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,4 @@
+[[forms]]
+from = "/contact"
+to = "demo@example.test"
+then = "/"

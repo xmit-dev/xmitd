@@ -1,0 +1,137 @@
+const fs = require("node:fs"),
+  { createRequire } = require("node:module");
+let encode, decode;
+const http = require("node:http"),
+  assert = require("node:assert/strict");
+const state = process.env.XMIT_PREVIEW_DATA_DIR || ".preview",
+  token = fs.readFileSync(state + "/session", "utf8").trim();
+const admin = "xmit.localhost",
+  site = "demo.xmit.localhost",
+  siteID = 42;
+function call(path, method = "GET", body = null, opt = {}) {
+  const headers = {
+    Host: opt.host || admin,
+    Origin: "http://xmit.localhost:18080",
+    Cookie: "xmit=" + token,
+    "Content-Type": opt.type || "application/json",
+    ...(opt.headers || {}),
+  };
+  return new Promise((ok, no) => {
+    const r = http.request(
+      { host: "127.0.0.1", port: 18080, path, method, headers },
+      (res) => {
+        const data = [];
+        res.on("data", (v) => data.push(v));
+        res.on("end", () =>
+          ok({ status: res.statusCode, body: Buffer.concat(data) }),
+        );
+      },
+    );
+    r.on("error", no);
+    r.end(body);
+  });
+}
+async function expect(p, status = 200) {
+  const r = await p;
+  assert.equal(r.status, status, r.body.toString().slice(0, 145));
+  return r.body;
+}
+async function json(...args) {
+  return JSON.parse(await expect(call(...args)));
+}
+(async () => {
+  const c = await import(
+    require("node:url").pathToFileURL(
+      createRequire(
+        require("node:path").resolve(
+          process.env.XMIT_CO_DIR || "../xmit.co",
+          "package.json",
+        ),
+      ).resolve("cbor2"),
+    ).href
+  );
+  encode = c.encode;
+  decode = (b) => c.decode(b, { preferMap: true });
+  assert((await json("/api/web/account")).support);
+  const t = await json(
+    "/api/web/teams/1/tickets",
+    "POST",
+    JSON.stringify({ title: "Fixture", message: "hello" }),
+  );
+  const path = "/api/web/tickets/" + t.id;
+  assert((await json("/api/web/helpdesk")).tickets.some((v) => v.id === t.id));
+  await expect(
+    call(path + "/messages", "GET", null, { headers: { Cookie: "" } }),
+    401,
+  );
+  assert.equal((await json(path + "/messages"))[0].content, "hello");
+  await json(
+    path + "/messages",
+    "POST",
+    JSON.stringify({ message: "reply", status: 0 }),
+  );
+  assert.equal((await json(path + "/messages?after=1"))[0].content, "reply");
+  await json(path, "PATCH", JSON.stringify({ status: 2 }));
+  assert(!(await json("/api/web/helpdesk")).tickets.some((v) => v.id === t.id));
+  assert(
+    (await json("/api/web/helpdesk?closed=true")).tickets.some(
+      (v) => v.id === t.id,
+    ),
+  );
+  await expect(call(path, "DELETE"), 204);
+  await expect(call(path), 404);
+  const testPath = "/query-test-" + Date.now();
+  await expect(call(testPath, "GET", null, { host: site }), 404);
+  await new Promise((r) => setTimeout(r, 1200));
+  const now = Date.now(),
+    map = new Map([
+      [1, [siteID]],
+      [2, new Date(now - 60000)],
+      [3, new Date(now + 10000)],
+      [4, "hour"],
+      [
+        5,
+        [
+          new Map([
+            [1, "path"],
+            [2, [testPath]],
+          ]),
+        ],
+      ],
+      [6, ["site", "status", "path"]],
+      [7, 100],
+    ]);
+  const query = () =>
+    call("/api/web/analytics", "POST", encode(map), {
+      type: "application/cbor",
+    });
+  let result = decode(await expect(query()));
+  assert(result instanceof Map);
+  assert.equal(result.get(2).length, 1);
+  assert.equal(result.get(2)[0].get(3), 1);
+  assert(result.get(3).includes("404"));
+  map.set(9, "bytes");
+  await expect(query());
+  map.set(1, [987654321]);
+  await expect(query(), 404);
+  const view = new Map([
+    [2, "7d"],
+    [3, "day"],
+    [9, [siteID]],
+  ]);
+  const v = "/api/web/account/analytics/views/test-rehearsal";
+  await expect(call(v, "PUT", encode(view), { type: "application/cbor" }), 204);
+  const saved = decode(await expect(call("/api/web/account/analytics/views")));
+  assert(
+    saved instanceof Map
+      ? saved.has("test-rehearsal")
+      : Object.hasOwn(saved, "test-rehearsal"),
+  );
+  await expect(call(v, "DELETE"), 204);
+  console.log(
+    "Verified scoped support queue, paging, reply, close/delete, authorization, ClickHouse filtered counts/bytes, saved views",
+  );
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -1,0 +1,620 @@
+use std::{
+    collections::{BTreeSet, HashSet},
+    io::{Read, Write},
+};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use axum::{
+    Router,
+    body::{Bytes, to_bytes},
+    extract::{Request, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ciborium::Value;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use serde_json::json;
+
+use super::{Native, Row, now};
+use crate::{
+    bundle::{Hash, Node},
+    legacy,
+};
+
+const MAX_CLI_BODY: usize = 256 * 1024 * 1024;
+const RETRIES: usize = 16;
+
+pub fn routes() -> Router<Native> {
+    let mut router = Router::new().route("/.well-known/web-publication-protocol", get(discover));
+    for prefix in ["/api/cli/0", "/api/0"] {
+        for action in [
+            "suggest",
+            "bundle",
+            "missing",
+            "finalize",
+            "dl/bundle",
+            "dl/parts",
+            "teams",
+            "request-key",
+        ] {
+            router = router.route(&format!("{prefix}/{action}"), post(transfer));
+        }
+    }
+    router
+}
+
+async fn discover(State(app): State<Native>) -> impl IntoResponse {
+    axum::Json(json!({
+        "protocols": ["xmit/0"], "url": app.origin,
+        "apiKeyManagementUrl": format!("{}/admin", app.origin)
+    }))
+}
+
+async fn transfer(State(app): State<Native>, request: Request) -> Response {
+    let Ok(_guard) = app.slots.try_acquire() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let (parts, body) = request.into_parts();
+    let headers = parts.headers;
+    if super::public::hostname(&headers) != Some(&app.hostname) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(bytes) = to_bytes(body, MAX_CLI_BODY).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let action = parts.uri.path().splitn(4, '/').last().unwrap_or_default();
+    let action = action.strip_prefix("0/").unwrap_or(action);
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let compressed = content_type.contains("zstd") || bytes.starts_with(b"\x28\xb5\x2f\xfd");
+    let gzip = content_type.contains("gzip") || bytes.starts_with(b"\x1f\x8b");
+    let result = tokio::time::timeout(super::gc::WRITE_TIMEOUT, async {
+        let payload = decode_request(&bytes, compressed, gzip)
+            .map_err(|_| anyhow!("Invalid xmit/0 request"))?;
+        dispatch(&app, action, &payload).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(anyhow!("Publication request timed out")));
+    let response = result.unwrap_or_else(|error| {
+        legacy::object([
+            (1, false.into()),
+            (2, Value::Array(vec![error.to_string().into()])),
+        ])
+    });
+    let Ok(output) = legacy::encode(&response) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let encoded = if compressed {
+        zstd::bulk::compress(&output, 3).map(|data| ("application/cbor+zstd", data))
+    } else if gzip {
+        let mut writer = GzEncoder::new(Vec::new(), Compression::default());
+        writer
+            .write_all(&output)
+            .and_then(|_| writer.finish())
+            .map(|data| ("application/cbor+gzip", data))
+    } else {
+        Ok(("application/cbor", output))
+    };
+    match encoded {
+        Ok((content_type, data)) => ([(header::CONTENT_TYPE, content_type)], data).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn decode_request(bytes: &[u8], compressed: bool, gzip: bool) -> Result<Value> {
+    if !compressed && !gzip {
+        return legacy::decode(bytes);
+    }
+    let mut decoded = Vec::new();
+    if compressed {
+        let mut decoder = zstd::stream::read::Decoder::new(bytes)?;
+        decoder.window_log_max(28)?;
+        decoder
+            .take(MAX_CLI_BODY as u64 + 1)
+            .read_to_end(&mut decoded)?;
+    } else {
+        GzDecoder::new(bytes)
+            .take(MAX_CLI_BODY as u64 + 1)
+            .read_to_end(&mut decoded)?;
+    }
+    ensure!(decoded.len() <= MAX_CLI_BODY, "Request too large");
+    legacy::decode(&decoded)
+}
+
+struct Key {
+    path: String,
+    row: Row,
+    owner: u64,
+    team: bool,
+}
+
+async fn key(app: &Native, raw: &str) -> Result<Key> {
+    ensure!(!raw.is_empty(), "An API key is required");
+    let path = format!(
+        "/a/{}",
+        URL_SAFE_NO_PAD.encode(blake3::hash(raw.as_bytes()).as_bytes())
+    );
+    let row = app.record(&path).await?.context("Unknown API key")?;
+    let owner = legacy::id(&row.value, 2);
+    let ty = legacy::id(&row.value, 1);
+    ensure!(ty <= 1, "Unknown API key type");
+    Ok(Key {
+        path,
+        row,
+        owner,
+        team: ty == 1,
+    })
+}
+
+struct Site {
+    id: u64,
+    row: Row,
+    domain_key: String,
+    domain: Row,
+    team_key: String,
+    team: Row,
+}
+
+fn permits(key: &Key, team: u64, row: &Value) -> bool {
+    if key.team {
+        key.owner == team
+    } else {
+        legacy::ids(row, 4).any(|id| id == key.owner)
+    }
+}
+
+async fn resolve_site(app: &Native, key: &Key, request: &Value, create: bool) -> Result<Site> {
+    let raw = legacy::text(request, 5);
+    let (host, suffix) = raw.split_once('@').unwrap_or((raw, ""));
+    let host = app.publishing_domain(host)?;
+    let domain_key = format!("/d/{host}");
+    let selected = if legacy::text(request, 2).is_empty() {
+        suffix
+    } else {
+        legacy::text(request, 2)
+    };
+    let mut selected = if selected.is_empty() {
+        None
+    } else {
+        Some(selected.parse::<u64>().context("Invalid team ID")?)
+    };
+    let platform_subdomain = app.managed_subdomain(&host);
+    let mut verified_custom = false;
+    for _ in 0..RETRIES {
+        if let Some(domain) = app.record(&domain_key).await? {
+            ensure!(
+                legacy::text(&domain.value, 6).is_empty(),
+                "Domain belongs to a found.as page"
+            );
+            let id = legacy::id(&domain.value, 3);
+            let row = app
+                .record(&format!("/s/{id}"))
+                .await?
+                .context("Site unavailable")?;
+            let team_id = legacy::id(&row.value, 2);
+            let team_key = format!("/t/{team_id}");
+            let team = app.record(&team_key).await?.context("Site unavailable")?;
+            ensure!(
+                permits(key, team_id, &team.value),
+                "API key does not have access to this site"
+            );
+            return Ok(Site {
+                id,
+                row,
+                domain_key,
+                domain,
+                team_key,
+                team,
+            });
+        }
+
+        ensure!(create && app.writable, "Site unavailable");
+        if !platform_subdomain && !verified_custom {
+            let resolver = app
+                .resolver
+                .context("Custom domain verification requires XMIT_RECURSOR")?;
+            let owner = super::dns::domain_team(&host, &app.hostname, resolver).await?;
+            ensure!(
+                selected.is_none_or(|id| id == owner),
+                "Selected team does not match the domain's DNS ownership"
+            );
+            selected = Some(owner);
+            verified_custom = true;
+        }
+        if selected.is_none() {
+            if key.team {
+                selected = Some(key.owner);
+            } else {
+                let user = app
+                    .record(&format!("/u/{}", key.owner))
+                    .await?
+                    .context("User unavailable")?;
+                let team_ids: Vec<_> = legacy::ids(&user.value, 3).collect();
+                ensure!(
+                    team_ids.len() == 1,
+                    "Select a team using the domain@TEAM_ID syntax"
+                );
+                selected = team_ids.first().copied();
+            }
+        }
+        let team_id = selected.context("Select a team")?;
+        let team_key = format!("/t/{team_id}");
+        let team = app.record(&team_key).await?.context("Team unavailable")?;
+        ensure!(
+            permits(key, team_id, &team.value),
+            "API key does not have access to this team"
+        );
+        let counter = app.record("/C/s").await?;
+        let id = next(counter.as_ref())?;
+        let site_key = format!("/s/{id}");
+        let mut updated_team = team.value.clone();
+        legacy::insert_id(&mut updated_team, 3, id)?;
+        let domains = Value::Map(vec![(host.clone().into(), Value::Map(Vec::new()))]);
+        let settings = legacy::field(&team.value, 6)
+            .cloned()
+            .unwrap_or_else(|| Value::Map(Vec::new()));
+        let site = legacy::object([
+            (1, id.into()),
+            (2, team_id.into()),
+            (3, host.clone().into()),
+            (4, settings),
+            (5, domains),
+        ]);
+        let domain = legacy::object([(1, host.clone().into()), (3, id.into())]);
+        let writes = [
+            ("/C/s", legacy::encode(&Value::from(id))?),
+            (site_key.as_str(), legacy::encode(&site)?),
+            (domain_key.as_str(), legacy::encode(&domain)?),
+            (team_key.as_str(), legacy::encode(&updated_team)?),
+        ];
+        if app
+            .commit(
+                &[
+                    (&key.path, Some(&key.row)),
+                    ("/C/s", counter.as_ref()),
+                    (&site_key, None),
+                    (&domain_key, None),
+                    (&team_key, Some(&team)),
+                ],
+                &writes,
+            )
+            .await?
+        {
+            continue;
+        }
+    }
+    bail!("Site changed during the request. Retry.")
+}
+
+pub(super) fn next(row: Option<&Row>) -> Result<u64> {
+    row.map(|row| legacy::number(&row.value).context("Invalid ID counter"))
+        .transpose()?
+        .unwrap_or_default()
+        .checked_add(1)
+        .context("ID counter exhausted")
+}
+
+pub(super) async fn store_part(app: &Native, site: u64, bytes: Bytes) -> Result<()> {
+    let hash = *blake3::hash(&bytes).as_bytes();
+    let input = bytes.clone();
+    let (gzip, brotli) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(&input)?;
+        let gzip = gzip.finish()?;
+        let mut br = Vec::new();
+        brotli::BrotliCompress(
+            &mut &input[..],
+            &mut br,
+            &brotli::enc::BrotliEncoderParams {
+                quality: 6,
+                ..Default::default()
+            },
+        )?;
+        let wrap = |compressed: Vec<u8>| {
+            if compressed.len() >= input.len() {
+                legacy::encode(&legacy::object([(1, true.into())]))
+            } else {
+                legacy::encode(&legacy::object([(2, Value::Bytes(compressed))]))
+            }
+        };
+        Ok((wrap(gzip)?, wrap(br)?))
+    })
+    .await??;
+    // Publish raw last so its presence means the compression variants are ready.
+    tokio::try_join!(
+        app.store(site, "z", &hash, gzip.into()),
+        app.store(site, "B", &hash, brotli.into()),
+    )?;
+    app.store(site, "p", &hash, bytes).await
+}
+
+async fn missing(app: &Native, site: u64, node: &Node) -> Result<Value> {
+    let mut hashes = BTreeSet::new();
+    node.hashes(&mut hashes);
+    let mut missing = Vec::new();
+    for hash in hashes {
+        if !app.has_part(site, &hash).await? {
+            missing.push(Value::Bytes(hash.to_vec()));
+        }
+    }
+    Ok(Value::Array(missing))
+}
+
+async fn dispatch(app: &Native, action: &str, request: &Value) -> Result<Value> {
+    if action == "request-key" {
+        return super::key_requests::create(app, request).await;
+    }
+    let key = key(app, legacy::text(request, 1)).await?;
+    if action == "teams" {
+        let mut teams = if key.team {
+            vec![key.owner]
+        } else {
+            app.record(&format!("/u/{}", key.owner))
+                .await?
+                .map(|row| legacy::ids(&row.value, 3).collect())
+                .unwrap_or_default()
+        };
+        teams.sort_unstable_by(|left, right| right.cmp(left));
+        let mut result = Vec::new();
+        for page in teams.chunks(128) {
+            let keys: Vec<_> = page.iter().map(|id| format!("/t/{id}")).collect();
+            for (id, row) in page.iter().zip(app.records(&keys).await?) {
+                if let Some(row) = row {
+                    result.push(legacy::object([
+                        (1, id.to_string().into()),
+                        (2, legacy::text(&row.value, 2).into()),
+                    ]));
+                }
+            }
+        }
+        return Ok(success([
+            (5, Value::Array(result)),
+            (6, format!("{}/admin", app.origin).into()),
+        ]));
+    }
+
+    let writing = matches!(action, "bundle" | "missing" | "finalize");
+    ensure!(!writing || app.writable, "Publishing writes are disabled");
+    let site = resolve_site(
+        app,
+        &key,
+        request,
+        app.writable && matches!(action, "suggest" | "bundle" | "missing" | "finalize"),
+    )
+    .await?;
+    let id = site.id;
+    if app.writable && (writing || action == "suggest") {
+        super::gc::protect(&app.catalog, id).await?;
+    }
+    match action {
+        "suggest" => {
+            let hash = legacy::hash(request, 6).context("Invalid bundle hash")?;
+            if let Some((_, node)) = app.manifest(id, &hash).await? {
+                Ok(success([
+                    (5, true.into()),
+                    (6, missing(app, id, &node).await?),
+                ]))
+            } else {
+                Ok(success([]))
+            }
+        }
+        "bundle" => {
+            let bytes = legacy::field(request, 6)
+                .and_then(Value::as_bytes)
+                .context("Missing bundle")?;
+            let node = Node::decode(bytes).map_err(anyhow::Error::msg)?;
+            let hash = *blake3::hash(bytes).as_bytes();
+            let missing = missing(app, id, &node).await?;
+            app.store(id, "b", &hash, Bytes::copy_from_slice(bytes))
+                .await?;
+            Ok(success([(5, Value::Bytes(hash.to_vec())), (6, missing)]))
+        }
+        "missing" => {
+            let parts = legacy::field(request, 7)
+                .and_then(Value::as_array)
+                .context("Missing parts")?;
+            for part in parts {
+                let part = part.as_bytes().context("Invalid part")?;
+                store_part(app, id, Bytes::copy_from_slice(part)).await?;
+            }
+            Ok(success([]))
+        }
+        "finalize" => {
+            let hash = legacy::hash(request, 6).context("Invalid bundle hash")?;
+            let (_, node) = app.manifest(id, &hash).await?.context("Missing bundle")?;
+            ensure!(
+                missing(app, id, &node)
+                    .await?
+                    .as_array()
+                    .is_some_and(Vec::is_empty),
+                "Upload has missing parts"
+            );
+            for _ in 0..RETRIES {
+                let site = resolve_site(app, &key, request, false).await?;
+                if let Some(message) = finalize(app, &key, &site, &hash).await? {
+                    return Ok(success([(4, Value::Array(vec![message.into()]))]));
+                }
+            }
+            bail!("Site changed during upload. Retry.")
+        }
+        "dl/bundle" => {
+            let input = legacy::text(request, 6);
+            let upload = if input.is_empty() {
+                legacy::ids(&site.row.value, 6)
+                    .max()
+                    .context("No upload found")?
+            } else {
+                input.parse::<u64>().context("Invalid upload ID")?
+            };
+            ensure!(
+                legacy::ids(&site.row.value, 6).any(|id| id == upload),
+                "Upload not found"
+            );
+            let row = app
+                .record(&format!("/s/{id}/u/{upload}"))
+                .await?
+                .context("Upload not found")?;
+            let hash = legacy::hash(&row.value, 2).context("Invalid bundle hash")?;
+            let bytes = app.bytes(id, "b", &hash).await?.context("Missing bundle")?;
+            Ok(success([(5, Value::Bytes(bytes.to_vec()))]))
+        }
+        "dl/parts" => {
+            let parts = legacy::field(request, 6)
+                .and_then(Value::as_array)
+                .context("Missing part hashes")?;
+            let mut seen = HashSet::new();
+            let mut result = Vec::new();
+            let mut size = 0;
+            for hash in parts {
+                let hash: Hash = hash
+                    .as_bytes()
+                    .and_then(|b| b.as_slice().try_into().ok())
+                    .context("Invalid part hash")?;
+                if !seen.insert(hash) {
+                    continue;
+                }
+                let bytes = app.bytes(id, "p", &hash).await?.context("Missing part")?;
+                size += bytes.len();
+                result.push(Value::Bytes(bytes.to_vec()));
+                if size > MAX_CLI_BODY {
+                    break;
+                }
+            }
+            Ok(success([(5, Value::Array(result))]))
+        }
+        _ => bail!("Unknown xmit/0 method"),
+    }
+}
+
+fn success<const N: usize>(fields: [(u64, Value); N]) -> Value {
+    legacy::object(std::iter::once((1, true.into())).chain(fields))
+}
+
+async fn finalize(app: &Native, key: &Key, site: &Site, hash: &Hash) -> Result<Option<String>> {
+    let id = site.id;
+    let site_key = format!("/s/{id}");
+    let ucounter = format!("/C/s/{id}/u");
+    let lcounter = format!("/C/s/{id}/l");
+    let recent = legacy::ids(&site.row.value, 6).max();
+    let recent_key = recent.map(|upload| format!("/s/{id}/u/{upload}"));
+    let recent_row = if let Some(key) = &recent_key {
+        app.record(key).await?
+    } else {
+        None
+    };
+    let reuse = recent_row
+        .as_ref()
+        .is_some_and(|row| legacy::hash(&row.value, 2).as_ref() == Some(hash));
+    let mut guards = vec![
+        (&key.path[..], Some(&key.row)),
+        (&site_key, Some(&site.row)),
+        (&site.domain_key, Some(&site.domain)),
+        (&site.team_key, Some(&site.team)),
+    ];
+    if let Some(recent_key) = &recent_key {
+        guards.push((recent_key, recent_row.as_ref()));
+    }
+    let counter = if reuse {
+        None
+    } else {
+        app.record(&ucounter).await?
+    };
+    let upload = if reuse {
+        recent.context("Missing recent upload")?
+    } else {
+        next(counter.as_ref())?
+    };
+    let preview = app.public_origin(&super::preview::hostname(id, upload, &app.hostname));
+    let upload_key = format!("/s/{id}/u/{upload}");
+    let actor = if key.team { 0 } else { key.owner };
+    let mut update = site.row.value.clone();
+    let mut changes = Vec::new();
+    if !reuse {
+        legacy::insert_id(&mut update, 6, upload)?;
+        guards.extend([
+            (ucounter.as_str(), counter.as_ref()),
+            (upload_key.as_str(), None),
+        ]);
+        changes.extend([
+            (ucounter.as_str(), legacy::encode(&upload.into())?),
+            (
+                upload_key.as_str(),
+                legacy::encode(&legacy::object([
+                    (1, upload.into()),
+                    (2, Value::Bytes(hash.to_vec())),
+                    (3, now().into()),
+                    (4, actor.into()),
+                    (5, id.into()),
+                ]))?,
+            ),
+        ]);
+    }
+
+    let publish = legacy::field(&site.row.value, 4)
+        .and_then(|s| legacy::field(s, 1))
+        .and_then(Value::as_bool)
+        .unwrap_or_default();
+    let last_launch = legacy::ids(&site.row.value, 7).max();
+    let last_key = last_launch.map(|last| format!("/s/{id}/l/{last}"));
+    let last = if publish {
+        if let Some(last) = &last_key {
+            app.record(last).await?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let launch_needed = publish
+        && !last
+            .as_ref()
+            .is_some_and(|row| legacy::id(&row.value, 2) == upload);
+    let counter_launch = if launch_needed {
+        app.record(&lcounter).await?
+    } else {
+        None
+    };
+    let launch = if launch_needed {
+        next(counter_launch.as_ref())?
+    } else {
+        0
+    };
+    let launch_key = format!("/s/{id}/l/{launch}");
+    let live = app.site_origin(site.domain_key.trim_start_matches("/d/"));
+    let message = if launch_needed {
+        legacy::insert_id(&mut update, 7, launch)?;
+        guards.extend([
+            (lcounter.as_str(), counter_launch.as_ref()),
+            (launch_key.as_str(), None),
+        ]);
+        changes.extend([
+            (lcounter.as_str(), legacy::encode(&launch.into())?),
+            (
+                launch_key.as_str(),
+                legacy::encode(&legacy::object([
+                    (1, launch.into()),
+                    (2, upload.into()),
+                    (3, now().into()),
+                    (4, actor.into()),
+                    (5, id.into()),
+                ]))?,
+            ),
+        ]);
+        format!("🚀 Launch #{launch} complete, visible at {live} & {preview}")
+    } else if publish {
+        format!(
+            "💤 Already latest launch (#{}), visible at {live} & {preview}",
+            last_launch.unwrap_or_default()
+        )
+    } else {
+        format!("📤 Upload #{upload} complete, visible at {preview}")
+    };
+    if !changes.is_empty() {
+        changes.push((&site_key, legacy::encode(&update)?));
+    }
+    Ok(app.commit(&guards, &changes).await?.then_some(message))
+}

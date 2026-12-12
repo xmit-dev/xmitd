@@ -1,4 +1,0 @@
-#!/bin/sh
-DOMAIN="$1"
-mkcert "$DOMAIN"
-XMIT_ETCD=http://lh.xmit.dev:2379 go run . "$DOMAIN" "$DOMAIN".pem "$DOMAIN"-key.pem

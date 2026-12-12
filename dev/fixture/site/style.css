@@ -1,0 +1,21 @@
+body {
+  background: #181818;
+  color: #eee;
+  font: 1rem/1.6 system-ui, sans-serif;
+  margin: 0;
+  padding: 4rem 1.25rem;
+}
+
+main {
+  max-width: 38rem;
+  margin: auto;
+}
+
+a {
+  color: #ff0;
+}
+
+input,
+button {
+  font: inherit;
+}

@@ -1,0 +1,86 @@
+version: "0.5"
+is_strict: true
+
+processes:
+  prepare:
+    command: bash dev/preview prepare
+
+  build-rust:
+    command: bash dev/preview build-rust
+    depends_on:
+      prepare:
+        condition: process_completed_successfully
+
+  build-frontend:
+    command: bash dev/preview build-frontend
+    depends_on:
+      prepare:
+        condition: process_completed_successfully
+
+  flower:
+    command: bash dev/preview flower
+    depends_on:
+      build-rust:
+        condition: process_completed_successfully
+    readiness_probe:
+      period_seconds: 1
+      exec:
+        command: curl --fail --silent http://127.0.0.1:18400/health/ready
+
+  clickhouse:
+    command: bash dev/preview clickhouse
+    depends_on:
+      prepare:
+        condition: process_completed_successfully
+    readiness_probe:
+      period_seconds: 1
+      exec:
+        command: curl --fail --silent http://127.0.0.1:18123/ping
+
+  analytics-schema:
+    command: bash dev/preview analytics-schema
+    depends_on:
+      clickhouse:
+        condition: process_healthy
+
+  seed:
+    command: bash dev/preview seed
+    depends_on:
+      flower:
+        condition: process_healthy
+
+  xmitd:
+    command: bash dev/preview xmitd
+    depends_on:
+      analytics-schema:
+        condition: process_completed_successfully
+      seed:
+        condition: process_completed_successfully
+    readiness_probe:
+      period_seconds: 1
+      exec:
+        command: curl --fail --silent http://127.0.0.1:18095/healthz
+
+  dns:
+    command: bash dev/preview dns
+    depends_on:
+      seed:
+        condition: process_completed_successfully
+
+  mailpit:
+    command: bash dev/preview mailpit
+    depends_on:
+      prepare:
+        condition: process_completed_successfully
+
+  web:
+    command: bash dev/preview web
+    depends_on:
+      build-frontend:
+        condition: process_completed_successfully
+      xmitd:
+        condition: process_healthy
+    readiness_probe:
+      period_seconds: 1
+      exec:
+        command: curl --fail --silent --resolve xmit.localhost:18080:127.0.0.1 http://xmit.localhost:18080/
