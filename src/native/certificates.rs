@@ -147,7 +147,9 @@ fn guard<'a>(key: &'a str, record: Option<&'a Record>) -> Guard<'a> {
 pub(super) async fn reachable(platform: &str, domain: &str) -> bool {
     let timeout = std::time::Duration::from_secs(5);
     tokio::time::timeout(timeout, async {
-        let addresses: Vec<_> = tokio::net::lookup_host((domain, 80))
+        // An absent customer name must not resolve through the host's DNS search suffix.
+        let absolute = format!("{}.", domain.trim_end_matches('.'));
+        let addresses: Vec<_> = tokio::net::lookup_host((absolute.as_str(), 80))
             .await
             .ok()?
             .filter(|a| super::indieauth::public_address(a.ip()))
