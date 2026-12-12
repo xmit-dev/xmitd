@@ -1,6 +1,5 @@
 mod bundle;
 mod catalog;
-mod cutover;
 mod legacy;
 mod native;
 
@@ -183,9 +182,6 @@ async fn response_headers(request: axum::extract::Request, next: middleware::Nex
 async fn main() -> anyhow::Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match env::args().nth(1).as_deref() {
-        Some("import-etcd") => return catalog::run(false).await,
-        Some("verify-import") => return catalog::run(true).await,
-        Some("cutover") => return cutover::run().await,
         #[cfg(feature = "preview-fixture")]
         Some("preview-fixture") => return native::preview_fixture::run().await,
         None | Some("native") => return native::serve().await,
@@ -233,6 +229,15 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("monitor") => {
             return native::monitor(env::args().nth(2).as_deref() == Some("--once")).await;
+        }
+        Some("migrate-schema") => catalog::migrate_schema().await,
+        Some("migrate-fastdns") => {
+            let args: Vec<_> = env::args().skip(2).collect();
+            ensure!(
+                args.is_empty() || args == ["--apply"],
+                "Usage: xmitd migrate-fastdns [--apply]"
+            );
+            native::fastdns::migrate(!args.is_empty()).await
         }
         Some("objects") => native::operator::objects().await,
         Some("certificate-import") => native::certificates::import().await,

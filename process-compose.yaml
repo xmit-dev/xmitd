@@ -24,16 +24,24 @@ processes:
         condition: process_completed_successfully
     readiness_probe:
       period_seconds: 1
+      timeout_seconds: 3
+      failure_threshold: 90
       exec:
         command: curl --fail --silent http://127.0.0.1:18400/health/ready
 
   clickhouse:
+    availability:
+      restart: on_failure
+      backoff_seconds: 2
+      max_restarts: 5
     command: bash dev/preview clickhouse
     depends_on:
       prepare:
         condition: process_completed_successfully
     readiness_probe:
       period_seconds: 1
+      timeout_seconds: 3
+      failure_threshold: 90
       exec:
         command: curl --fail --silent http://127.0.0.1:18123/ping
 
@@ -58,6 +66,8 @@ processes:
         condition: process_completed_successfully
     readiness_probe:
       period_seconds: 1
+      timeout_seconds: 3
+      failure_threshold: 90
       exec:
         command: curl --fail --silent http://127.0.0.1:18095/healthz
 
@@ -82,5 +92,7 @@ processes:
         condition: process_healthy
     readiness_probe:
       period_seconds: 1
+      timeout_seconds: 3
+      failure_threshold: 90
       exec:
         command: curl --fail --silent --resolve xmit.localhost:18080:127.0.0.1 http://xmit.localhost:18080/

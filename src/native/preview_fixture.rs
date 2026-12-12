@@ -1,22 +1,20 @@
 use std::{collections::BTreeMap, env};
 
 use anyhow::{Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::Engine;
 use bytes::Bytes;
 use ciborium::Value;
 use object_store::ObjectStoreExt;
-use serde_json::json;
 
 use super::{auth, now, object, object_store};
 use crate::{
     bundle::{Hash, Node},
-    catalog::{Catalog, Change, Checkpoint, Guard, Record, write_page},
+    catalog::{Catalog, Change, Guard},
     legacy,
 };
 
 const FLOWER: &str = "http://127.0.0.1:18400";
 const DATABASE: &str = "xmit_preview";
-const FIXTURE_SOURCE: &str = "xmit-demo";
 const DOMAIN: &str = "demo.xmit.localhost";
 const SITE: u64 = 42;
 const USER: u64 = 1;
@@ -89,35 +87,18 @@ fn id_set(id: u64) -> Value {
 async fn seed(session_key: &str, session: &[u8]) -> Result<()> {
     let hash = store_assets().await?;
     let catalog = Catalog::from_env()?;
-    let checkpoint = match catalog.status().await? {
-        Some(state) if state.sealed => {
-            catalog
-                .change(
-                    &[Guard {
-                        key: session_key,
-                        version: None,
-                    }],
-                    &[Change::put(session_key, session)],
-                )
-                .await?;
-            return Ok(());
-        }
-        Some(state) => state,
-        None => {
-            catalog
-                .call(
-                    "begin_import",
-                    json!({"source": FIXTURE_SOURCE, "revision": "1"}),
-                    true,
-                )
-                .await?
-        }
-    };
-    let checkpoint: Checkpoint = checkpoint;
-    ensure!(
-        checkpoint.source == FIXTURE_SOURCE && checkpoint.cursor.is_empty(),
-        "The preview catalog contains an unfinished legacy import"
-    );
+    if catalog.get(&format!("/u/{USER}")).await?.is_some() {
+        catalog
+            .change(
+                &[Guard {
+                    key: session_key,
+                    version: None,
+                }],
+                &[Change::put(session_key, session)],
+            )
+            .await?;
+        return Ok(());
+    }
     let time = now();
     let settings = legacy::object([(1, true.into())]);
     let records = [
@@ -182,17 +163,21 @@ async fn seed(session_key: &str, session: &[u8]) -> Result<()> {
         (format!("/C/s/{SITE}/l"), LAUNCH.into()),
     ];
 
-    let record = |bytes: &[u8]| Record {
-        value: STANDARD.encode(bytes),
-        version: "1".into(),
-        created: "1".into(),
-    };
-    let mut rows = vec![(session_key.to_owned(), record(session))];
+    let mut rows = vec![(session_key.to_owned(), session.to_vec())];
     for (key, value) in records {
-        rows.push((key, record(&legacy::encode(&value)?)));
+        rows.push((key, legacy::encode(&value)?));
     }
-    rows.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let cursor = &rows.last().expect("demo session is present").0;
-    write_page(&catalog, &checkpoint, cursor, &rows, 0, true).await?;
+    let guards: Vec<_> = rows
+        .iter()
+        .map(|(key, _)| Guard { key, version: None })
+        .collect();
+    let changes: Vec<_> = rows
+        .iter()
+        .map(|(key, value)| Change::put(key, value))
+        .collect();
+    ensure!(
+        catalog.change(&guards, &changes).await?,
+        "The demo fixture changed while seeding"
+    );
     Ok(())
 }
