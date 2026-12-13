@@ -1,8 +1,8 @@
-use super::{Native, account, admin, files, now, public, transaction::Mutation};
+use super::{Native, account, admin, now, public, transaction::Mutation};
 use crate::{ApiError, legacy};
 use anyhow::{Context, Result};
 use axum::{
-    Router,
+    Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode, header},
@@ -11,9 +11,13 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Months};
 use ciborium::Value;
-use serde::Serialize;
-use serde_json::Value as JsonValue;
-use std::{collections::HashMap, env, time::Duration};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as JsonValue, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    env,
+    time::Duration,
+};
 use tokio::sync::mpsc;
 
 #[derive(Clone)]
@@ -179,6 +183,7 @@ impl Analytics {
 pub(super) fn routes() -> Router<Native> {
     Router::new()
         .route("/api/web/analytics", post(query))
+        .route("/api/web/analytics/sites", get(list_sites))
         .route("/api/web/account/analytics/views", get(views))
         .route(
             "/api/web/account/analytics/views/{name}",
@@ -186,6 +191,105 @@ pub(super) fn routes() -> Router<Native> {
         )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(axum::middleware::from_fn(crate::response_headers))
+}
+
+#[derive(Deserialize, Serialize)]
+struct SiteSummary {
+    id: u64,
+    name: String,
+    #[serde(skip_serializing)]
+    team: u64,
+}
+
+#[derive(Deserialize)]
+struct SitePage {
+    sites: Vec<SiteSummary>,
+    cursor: Option<String>,
+}
+
+enum SiteScope {
+    All,
+    Teams(BTreeMap<u64, Vec<u64>>),
+}
+
+impl SiteScope {
+    async fn for_user(app: &Native, headers: &HeaderMap) -> Result<Self, ApiError> {
+        let (actor, user) = account::user(app, headers).await?;
+        let ids: Vec<_> = app
+            .support_team
+            .into_iter()
+            .chain(legacy::ids(&user.value, 3).filter(|id| Some(*id) != app.support_team))
+            .collect();
+        let mut teams = BTreeMap::new();
+        for batch in ids.chunks(128) {
+            let keys: Vec<_> = batch.iter().map(|id| format!("/t/{id}")).collect();
+            let rows = app.records(&keys).await.map_err(ApiError::backend)?;
+            for (&id, row) in batch.iter().zip(rows) {
+                if let Some(team) = row
+                    && admin::member(&team.value, actor)
+                {
+                    if app.support_team == Some(id) {
+                        return Ok(Self::All);
+                    }
+                    teams.insert(id, legacy::ids(&team.value, 3).collect());
+                }
+            }
+        }
+        Ok(Self::Teams(teams))
+    }
+
+    async fn selected_batch(
+        &self,
+        app: &Native,
+        ids: &[u64],
+    ) -> Result<Vec<SiteSummary>, ApiError> {
+        let mut rows: Vec<SiteSummary> = app
+            .catalog
+            .call("site_summaries", json!({ "ids": ids }), false)
+            .await
+            .map_err(ApiError::backend)?;
+        if let Self::Teams(teams) = self {
+            rows.retain(|site| teams.contains_key(&site.team));
+        }
+        Ok(rows)
+    }
+}
+
+async fn list_sites(
+    State(app): State<Native>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SiteSummary>>, ApiError> {
+    let scope = SiteScope::for_user(&app, &headers).await?;
+    let mut sites = match &scope {
+        SiteScope::Teams(teams) => {
+            let ids: BTreeSet<_> = teams.values().flatten().copied().collect();
+            let ids: Vec<_> = ids.into_iter().collect();
+            let mut sites = Vec::new();
+            for batch in ids.chunks(128) {
+                sites.extend(scope.selected_batch(&app, batch).await?);
+            }
+            sites
+        }
+        SiteScope::All => {
+            let mut sites = Vec::new();
+            let mut cursor = None;
+            loop {
+                let page: SitePage = app
+                    .catalog
+                    .call("site_page", json!({ "cursor": cursor }), false)
+                    .await
+                    .map_err(ApiError::backend)?;
+                sites.extend(page.sites);
+                cursor = page.cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            sites
+        }
+    };
+    sites.sort_unstable_by_key(|s| s.id);
+    Ok(Json(sites))
 }
 fn cbor(value: &Value) -> Result<Response, ApiError> {
     Ok((
@@ -340,7 +444,7 @@ async fn query(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let input = legacy::decode(&body).map_err(|_| ApiError::bad("Invalid analytics request"))?;
-    admin::session_key(&app, &headers)?;
+    let scope = SiteScope::for_user(&app, &headers).await?;
     let conn = app.analytics.as_ref().ok_or(ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
         "Analytics is unavailable",
@@ -349,11 +453,14 @@ async fn query(
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty())
         .ok_or_else(|| ApiError::bad("Select at least one site"))?;
-    let mut ids = std::collections::BTreeSet::new();
-    for s in sites {
-        let id = legacy::number(s).ok_or_else(|| ApiError::bad("Invalid site"))?;
-        if ids.insert(id) {
-            files::access(&app, id, &headers).await?;
+    let ids: BTreeSet<_> = sites
+        .iter()
+        .map(|s| legacy::number(s).ok_or_else(|| ApiError::bad("Invalid site")))
+        .collect::<Result<_, _>>()?;
+    let ids: Vec<_> = ids.into_iter().collect();
+    for batch in ids.chunks(128) {
+        if scope.selected_batch(&app, batch).await?.len() != batch.len() {
+            return Err(admin::not_found());
         }
     }
     let date = |key| {

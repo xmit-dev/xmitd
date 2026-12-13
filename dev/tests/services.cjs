@@ -135,6 +135,10 @@ async function checkHistory() {
   decode = (b) => c.decode(b, { preferMap: true });
   assert((await json("/api/web/account")).support);
   await checkHistory();
+  const analyticsSites = "/api/web/analytics/sites";
+  const available = await json(analyticsSites);
+  assert(available.some(s => s.id === siteID && typeof s.name === "string"));
+  await expect(call(analyticsSites, "GET", null, { headers: { Cookie: "" } }), 401);
   const t = await json(
     "/api/web/teams/1/tickets",
     "POST",
@@ -194,7 +198,7 @@ async function checkHistory() {
   assert(result.get(3).includes("404"));
   map.set(9, "bytes");
   await expect(query());
-  map.set(1, [987654321]);
+  map.set(1, [siteID, 987654321]);
   await expect(query(), 404);
   const view = new Map([
     [2, "7d"],

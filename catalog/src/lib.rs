@@ -357,6 +357,54 @@ mod catalog {
         })
     }
 
+    #[derive(FlowerType)]
+    pub struct SiteSummary {
+        pub id: u64,
+        pub team: u64,
+        pub name: String,
+    }
+
+    fn site_summary(id: u64, site: model::Site) -> SiteSummary {
+        SiteSummary {
+            id,
+            team: site.team_id.unwrap_or_default(),
+            name: site.name.unwrap_or_default(),
+        }
+    }
+
+    #[derive(FlowerType)]
+    pub struct SitePage {
+        pub sites: Vec<SiteSummary>,
+        pub cursor: Option<String>,
+    }
+
+    #[query(http)]
+    pub fn site_page(ctx: &mut QueryCtx<'_, '_>, cursor: Option<String>) -> Result<SitePage> {
+        let page = Sites::page(ctx, 64, cursor.as_deref())?;
+        Ok(SitePage {
+            sites: page
+                .rows
+                .into_iter()
+                .map(|r| site_summary(r.key, r.value))
+                .collect(),
+            cursor: page.cursor,
+        })
+    }
+
+    #[query(http)]
+    pub fn site_summaries(ctx: &mut QueryCtx<'_, '_>, ids: Vec<u64>) -> Result<Vec<SiteSummary>> {
+        if ids.len() > 128 {
+            return Err(fail("read_limit", "Read at most 128 sites per call"));
+        }
+        let mut sites = Vec::new();
+        for id in ids {
+            if let Some(site) = Sites::get(ctx, &id)? {
+                sites.push(site_summary(id, site));
+            }
+        }
+        Ok(sites)
+    }
+
     #[mutation(http)]
     pub fn change_records(
         ctx: &mut MutationCtx<'_, '_>,
