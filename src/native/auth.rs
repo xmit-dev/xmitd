@@ -20,7 +20,7 @@ use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 use super::{
-    Native, Row, admin, cli, now,
+    Native, admin, cli, guard, now,
     public::{cookie, hostname},
 };
 use crate::{
@@ -527,13 +527,6 @@ async fn recover(
         HeaderValue::from_static("no-referrer"),
     );
     Ok(response)
-}
-
-fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
-    Guard {
-        key,
-        version: row.map(|row| row.version.as_str()),
-    }
 }
 
 pub(super) fn new_session(user: u64) -> Result<Vec<u8>> {

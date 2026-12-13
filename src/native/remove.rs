@@ -6,7 +6,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 
-use super::{Native, Row, admin, files};
+use super::{Native, Row, admin, files, guard};
 use crate::{
     ApiError,
     catalog::{Catalog, Change, Guard},
@@ -15,13 +15,6 @@ use crate::{
 
 const SITES: &str = "/native/deleted-site/";
 const TEAMS: &str = "/native/deleted-team/";
-
-fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
-    Guard {
-        key,
-        version: row.map(|row| row.version.as_str()),
-    }
-}
 
 pub(super) async fn site(
     State(app): State<Native>,

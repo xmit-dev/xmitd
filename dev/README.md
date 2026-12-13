@@ -12,7 +12,7 @@ Watch the `web` process for readiness.
 
 | URL | What it opens |
 | --- | --- |
-| [Demo workspace](http://xmit.localhost:18080/demo) | Signs you into the seeded local account. Under **Demo team**, open **Files** beside **demo.xmit.localhost** to browse, edit, upload, preview, and launch files. |
+| [Demo workspace](http://xmit.localhost:18080/demo) | Signs you into the seeded local account. Under **Demo team**, open **demo.xmit.localhost**, then **Browse and edit files**. |
 | [Published demo site](http://demo.xmit.localhost:18080/) | Shows the current live launch and has a test form. |
 | [First upload preview](http://42-1.preview.xmit.localhost:18080/) | Opens site 42's initial upload. Sign into the demo workspace first. |
 | [found.as editor](http://be.found.xmit.localhost:18080/) | Publishes signed pages to the local found.as service. |
@@ -27,7 +27,7 @@ Choose **New site** under a team to select a domain, write your first `index.htm
 
 Open the team name to manage invitations, members, API keys, and
 publishing defaults. Open a site to change its settings, manage domain
-mappings, or open **Files** to edit, upload, preview, and launch content.
+mappings, view publishing history, or open **Browse and edit files**.
 
 To try the xmit CLI, create a key under **API keys** in the demo workspace.
 Set `XMIT_KEY` to that key and point the CLI at the local gateway:

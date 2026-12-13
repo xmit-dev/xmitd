@@ -21,12 +21,8 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use url::Url;
 
-use super::{Native, Row, admin, auth, files, now, public};
-use crate::{
-    ApiError,
-    catalog::{Change, Guard},
-    legacy,
-};
+use super::{Native, Row, admin, auth, files, guard, now, public};
+use crate::{ApiError, catalog::Change, legacy};
 
 pub(super) const CODES: &str = "/native/indieauth-code/";
 pub(super) const TOKENS: &str = "/native/indieauth-token/";
@@ -244,13 +240,6 @@ fn cbor(value: Value) -> Result<Response, ApiError> {
         admin::encode(&value)?,
     )
         .into_response())
-}
-
-fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
-    Guard {
-        key,
-        version: row.map(|row| row.version.as_str()),
-    }
 }
 
 fn verify_pkce(method: &str, verifier: &str, challenge: &str) -> bool {

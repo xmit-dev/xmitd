@@ -163,13 +163,7 @@ impl Native {
         guards: &[(&str, Option<&Row>)],
         changes: &[(&str, Vec<u8>)],
     ) -> Result<bool> {
-        let guards: Vec<_> = guards
-            .iter()
-            .map(|(key, row)| Guard {
-                key,
-                version: row.map(|row| row.version.as_str()),
-            })
-            .collect();
+        let guards: Vec<_> = guards.iter().map(|(key, row)| guard(key, *row)).collect();
         let changes: Vec<_> = changes
             .iter()
             .map(|(key, value)| Change::put(key, value))
@@ -196,6 +190,13 @@ impl Row {
             version: row.version,
             created: row.created.parse().unwrap_or(0),
         })
+    }
+}
+
+fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
+    Guard {
+        key,
+        version: row.map(|row| row.version.as_str()),
     }
 }
 
