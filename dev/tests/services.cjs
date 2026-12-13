@@ -39,6 +39,46 @@ async function expect(p, status = 200) {
 async function json(...args) {
   return JSON.parse(await expect(call(...args)));
 }
+async function checkIncrementalUpload() {
+  const { randomUUID } = require("node:crypto");
+  const domain = `incremental-${Date.now()}.xmit.localhost`;
+  const created = await expect(
+    call("/api/web/account/teams/1/sites", "POST", JSON.stringify({ domain })),
+    201,
+  );
+  const files = `/api/web/files/${JSON.parse(created).id}`;
+  const hash = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+  const missing = () => json(`${files}/missing`, "POST", JSON.stringify([hash]));
+  assert.deepEqual(await missing(), [hash]);
+  await expect(call(`${files}/missing`, "POST", JSON.stringify([hash]), {
+    headers: { Cookie: "" },
+  }), 401);
+
+  function save(upload, operation, edits) {
+    const boundary = randomUUID();
+    const body = edits.flatMap(([field, filename, contents]) => [
+      "--" + boundary,
+      `Content-Disposition: form-data; name="${field}"; filename="${filename}"`,
+      "",
+      contents,
+    ]).concat(["--" + boundary + "--", ""]).join("\r\n");
+    return call(`${files}/upload?upload=${upload}&operation=${operation}`, "POST", body, {
+      type: "multipart/form-data; boundary=" + boundary,
+    });
+  }
+
+  const operation = randomUUID();
+  const references = [["hash", "index.html", hash], ["hash", "copy.txt", hash]];
+  await expect(save(0, operation, references), 422);
+  const first = await expect(save(0, operation, [["file", "index.html", "abc"], references[1]]));
+  assert.deepEqual(await missing(), []);
+  assert.deepEqual(await expect(save(0, operation, references)), first);
+  const next = JSON.parse(await expect(save(JSON.parse(first).upload, randomUUID(), [
+    ["hash", "new-name.txt", hash],
+  ])));
+  assert.equal((await expect(call(`${files}/file?upload=${next.upload}&path=new-name.txt`))).toString(), "abc");
+  console.log("Verified first upload, hash-only reuse, and retry with the same operation");
+}
 async function checkHistory() {
   const domain = `history-${Date.now()}.xmit.localhost`;
   const created = await expect(
@@ -134,6 +174,7 @@ async function checkHistory() {
   encode = c.encode;
   decode = (b) => c.decode(b, { preferMap: true });
   assert((await json("/api/web/account")).support);
+  await checkIncrementalUpload();
   await checkHistory();
   const analyticsSites = "/api/web/analytics/sites";
   const available = await json(analyticsSites);

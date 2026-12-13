@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_EDIT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EDIT_FILES: usize = 100;
 const MAX_MANIFEST: usize = 16 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 struct Site {
@@ -93,17 +94,25 @@ impl IntoResponse for ApiError {
 }
 
 struct FileEdit {
-    contents: Bytes,
+    contents: Option<Bytes>,
     hash: Hash,
+}
+
+fn parse_file_hash(value: &[u8]) -> Result<Hash, ApiError> {
+    let mut hash = [0; 32];
+    hex::decode_to_slice(value, &mut hash).map_err(|_| ApiError::bad("Invalid file hash"))?;
+    Ok(hash)
 }
 
 async fn read_edits(mut body: Multipart) -> Result<BTreeMap<String, FileEdit>, ApiError> {
     let mut files = BTreeMap::new();
     let mut total = 0;
     while let Some(mut field) = body.next_field().await.map_err(multipart_error)? {
-        if field.name() != Some("file") {
-            return Err(ApiError::bad("Expected a file field"));
-        }
+        let reference = match field.name() {
+            Some("file") => false,
+            Some("hash") => true,
+            _ => return Err(ApiError::bad("Expected a file or hash field")),
+        };
         let path = field
             .file_name()
             .ok_or_else(|| ApiError::bad("A file needs a path"))?;
@@ -112,27 +121,34 @@ async fn read_edits(mut body: Multipart) -> Result<BTreeMap<String, FileEdit>, A
             .map_err(|_| ApiError::bad("Invalid UTF-8 file path"))?
             .into_owned();
         let components = components(&path, false).map_err(ApiError::bad)?;
-        if components.len() > 15 || files.len() == 100 || files.contains_key(&path) {
+        if components.len() > 15 || files.len() == MAX_EDIT_FILES || files.contains_key(&path) {
             return Err(ApiError::bad(
                 "Use distinct file paths, at most 15 levels deep and 100 files per upload",
             ));
         }
         let mut contents = Vec::new();
+        let limit = if reference { 64 } else { MAX_FILE };
         while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
-            total += chunk.len();
-            if contents.len() + chunk.len() > MAX_FILE || total > MAX_EDIT_BYTES {
+            if !reference {
+                total += chunk.len();
+            }
+            if contents.len() + chunk.len() > limit || total > MAX_EDIT_BYTES {
                 return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
             }
             contents.extend_from_slice(&chunk);
         }
-        let hash = *blake3::hash(&contents).as_bytes();
-        files.insert(
-            path,
+        let edit = if reference {
             FileEdit {
-                contents: contents.into(),
-                hash,
-            },
-        );
+                hash: parse_file_hash(&contents)?,
+                contents: None,
+            }
+        } else {
+            FileEdit {
+                hash: *blake3::hash(&contents).as_bytes(),
+                contents: Some(contents.into()),
+            }
+        };
+        files.insert(path, edit);
     }
     if files.is_empty() {
         return Err(ApiError::bad("Select at least one file"));

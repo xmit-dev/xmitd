@@ -1,21 +1,24 @@
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use ciborium::Value;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{Native, Row, admin, cli, now};
 use crate::{
-    ApiError, Save, Selection, Site, Upload,
-    bundle::{Node, components},
-    fingerprint, legacy, read_edits, response_headers,
+    ApiError, MAX_EDIT_FILES, Save, Selection, Site, Upload,
+    bundle::{Hash, Node, components},
+    fingerprint, legacy, parse_file_hash, read_edits, response_headers,
 };
 
 pub fn routes() -> Router<Native> {
@@ -27,6 +30,10 @@ pub fn routes() -> Router<Native> {
         )
         .route("/api/web/files/{site}/directory", get(directory))
         .route("/api/web/files/{site}/file", get(file))
+        .route(
+            "/api/web/files/{site}/missing",
+            post(missing).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/api/web/files/{site}/upload", post(save))
         .route("/api/web/files/{site}/launch/{upload}", post(launch))
         .route("/api/web/files/{site}/preview/{upload}", get(preview))
@@ -171,6 +178,41 @@ async fn file(
         .into_response())
 }
 
+async fn missing(
+    State(app): State<Native>,
+    Path(site): Path<u64>,
+    headers: HeaderMap,
+    Json(hashes): Json<Vec<String>>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    admin::authorize_write(&app, &headers)?;
+    access(&app, site, &headers).await?;
+    if hashes.len() > MAX_EDIT_FILES {
+        return Err(ApiError::bad("Check at most 100 file hashes at a time"));
+    }
+    let hashes = hashes
+        .iter()
+        .map(|hash| parse_file_hash(hash.as_bytes()))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let missing = missing_hashes(&app, site, hashes).await?;
+    Ok(Json(missing.into_iter().map(hex::encode).collect()))
+}
+
+async fn missing_hashes(
+    app: &Native,
+    site: u64,
+    hashes: BTreeSet<Hash>,
+) -> Result<Vec<Hash>, ApiError> {
+    stream::iter(hashes)
+        .map(|hash| async move {
+            Ok::<_, anyhow::Error>((!app.has_part(site, &hash).await?).then_some(hash))
+        })
+        .buffered(8)
+        .try_filter_map(|hash| async move { Ok(hash) })
+        .try_collect()
+        .await
+        .map_err(ApiError::backend)
+}
+
 async fn save(
     State(app): State<Native>,
     Path(site): Path<u64>,
@@ -245,6 +287,21 @@ async fn save_files(
 
         let mut node = root(&app, site, &state, save.upload).await?;
         if written.is_none() {
+            let supplied: BTreeSet<_> = edits
+                .values()
+                .filter_map(|file| file.contents.as_ref().map(|_| file.hash))
+                .collect();
+            let references = edits
+                .values()
+                .filter_map(|file| (!supplied.contains(&file.hash)).then_some(file.hash))
+                .collect();
+            // The storage fence above keeps verified parts available through commit.
+            if !missing_hashes(&app, site, references).await?.is_empty() {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Upload the missing file contents",
+                ));
+            }
             for (path, file) in &edits {
                 let path: Vec<_> = path.split('/').collect();
                 if save.create && node.get(path.iter()).is_some() {
@@ -257,8 +314,8 @@ async fn save_files(
                 return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
             }
             let hash = *blake3::hash(&manifest).as_bytes();
-            for file in edits.values() {
-                cli::store_part(&app, site, file.contents.clone())
+            for contents in edits.values().filter_map(|file| file.contents.as_ref()) {
+                cli::store_part(&app, site, contents.clone())
                     .await
                     .map_err(ApiError::backend)?;
             }
