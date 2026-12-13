@@ -405,16 +405,12 @@ async fn site_response(
         ),
     };
     let tag = format!("\"{}-{}\"", encoding, URL_SAFE_NO_PAD.encode(hash));
-    let mime = if code == StatusCode::NOT_FOUND {
-        "text/html; charset=utf-8".into()
-    } else {
-        mime_guess::from_path(&name)
-            .first_or_octet_stream()
-            .to_string()
-    };
     let mut response_headers = HeaderMap::new();
     response_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime)?);
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&asset_content_type(&name, code))?,
+    );
     response_headers.insert(header::ETAG, HeaderValue::from_str(&tag)?);
     response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if encoding != "identity" {
@@ -456,6 +452,20 @@ async fn site_response(
         &tag,
         modified,
     )
+}
+
+fn asset_content_type(name: &str, status: StatusCode) -> String {
+    let mime = if status == StatusCode::NOT_FOUND {
+        mime::TEXT_HTML_UTF_8
+    } else {
+        mime_guess::from_path(name).first_or_octet_stream()
+    };
+    // Match the UTF-8 default for text assets served by the Go server.
+    if mime.type_() == mime::TEXT && mime.get_param(mime::CHARSET).is_none() {
+        format!("{mime}; charset=utf-8")
+    } else {
+        mime.to_string()
+    }
 }
 
 pub(super) fn content_response(
@@ -758,6 +768,23 @@ fn one_range(range: &str, size: usize) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serves_text_assets_with_utf8_by_default() {
+        for (name, expected) in [
+            ("index.html", "text/html; charset=utf-8"),
+            ("style.css", "text/css; charset=utf-8"),
+            ("notes.txt", "text/plain; charset=utf-8"),
+            ("photo.png", "image/png"),
+            ("data", "application/octet-stream"),
+        ] {
+            assert_eq!(asset_content_type(name, StatusCode::OK), expected, "{name}");
+        }
+        assert_eq!(
+            asset_content_type("404", StatusCode::NOT_FOUND),
+            "text/html; charset=utf-8"
+        );
+    }
 
     #[test]
     fn resolves_configured_redirects_against_the_requested_directory() {
