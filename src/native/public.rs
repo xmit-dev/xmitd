@@ -22,7 +22,7 @@ use regex::Regex;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
-use super::{Native, now};
+use super::{Native, Row, now};
 use crate::{
     bundle::{Hash, Node},
     legacy,
@@ -287,11 +287,14 @@ async fn site_response(
         }
     }
 
-    let builds = if let Some(hash) = pinned {
-        vec![(hash, 0)]
+    let mut builds = Vec::new();
+    if let Some(hash) = pinned {
+        builds.push((hash, 0));
     } else {
-        active(app, site, &record.value).await?
-    };
+        for build in active(app, site, &record.value).await? {
+            builds.push((build.hash, build.at));
+        }
+    }
     let mut roots = Vec::new();
     for (hash, time) in builds {
         let (_, node) = app
@@ -576,7 +579,18 @@ pub(super) fn timestamp(value: &Value) -> Option<u64> {
     }
 }
 
-async fn active(app: &Native, site: u64, record: &Value) -> Result<Vec<(Hash, u64)>> {
+pub(super) struct Build {
+    pub(super) launch: u64,
+    pub(super) upload: u64,
+    hash: Hash,
+    at: u64,
+}
+
+pub(super) async fn recent_launches(
+    app: &Native,
+    site: u64,
+    record: &Value,
+) -> Result<Vec<(u64, Row)>> {
     let mut launches: Vec<_> = legacy::ids(record, 7).collect();
     launches.sort_unstable_by(|a, b| b.cmp(a));
     let mut recent = Vec::new();
@@ -584,26 +598,46 @@ async fn active(app: &Native, site: u64, record: &Value) -> Result<Vec<(Hash, u6
         let keys: Vec<_> = chunk.iter().map(|id| format!("/s/{site}/l/{id}")).collect();
         for (id, row) in chunk.iter().zip(app.records(&keys).await?) {
             if let Some(row) = row {
-                recent.push(((row.created == 0, row.created, *id), row.value));
+                recent.push((*id, row));
             }
         }
     }
-    recent.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
+    recent
+        .sort_unstable_by_key(|(id, row)| std::cmp::Reverse((row.created == 0, row.created, *id)));
+    Ok(recent)
+}
+
+async fn active(app: &Native, site: u64, record: &Value) -> Result<Vec<Build>> {
+    let launches = recent_launches(app, site, record).await?;
+    active_builds(app, site, &launches, 5).await
+}
+
+pub(super) async fn active_builds(
+    app: &Native,
+    site: u64,
+    launches: &[(u64, Row)],
+    limit: usize,
+) -> Result<Vec<Build>> {
     let mut seen = BTreeSet::new();
     let mut builds = Vec::new();
     let cutoff = now().saturating_sub(600);
-    for (_, row) in recent.into_iter().take(5) {
-        let at = legacy::field(&row, 3)
+    for (id, launch) in launches.iter().take(5) {
+        let at = legacy::field(&launch.value, 3)
             .and_then(timestamp)
             .unwrap_or_default();
-        let upload = legacy::id(&row, 2);
+        let upload = legacy::id(&launch.value, 2);
         if let Some(row) = app.record(&format!("/s/{site}/u/{upload}")).await?
             && let Some(hash) = legacy::hash(&row.value, 2)
             && seen.insert(hash)
         {
-            builds.push((hash, at));
+            builds.push(Build {
+                launch: *id,
+                upload,
+                hash,
+                at,
+            });
         }
-        if at < cutoff {
+        if builds.len() == limit || at < cutoff {
             break;
         }
     }
@@ -613,8 +647,8 @@ async fn active(app: &Native, site: u64, record: &Value) -> Result<Vec<(Hash, u6
 pub(super) async fn indieauth_config(app: &Native, site: u64, record: &Value) -> Result<IndieAuth> {
     let builds = active(app, site, record).await?;
     let root = match builds.first() {
-        Some((hash, _)) => Some(
-            app.manifest(site, hash)
+        Some(build) => Some(
+            app.manifest(site, &build.hash)
                 .await?
                 .context("Active deployment manifest unavailable")?
                 .1,
