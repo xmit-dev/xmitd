@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     env,
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -36,7 +37,7 @@ struct Zone {
     fast: String,
     platform: String,
     preview_acme: Option<(Name, Name)>,
-    acme_txt: Name,
+    acme_txt: BTreeSet<Name>,
 }
 
 pub async fn serve() -> Result<()> {
@@ -61,10 +62,12 @@ pub async fn serve() -> Result<()> {
         .host_str()
         .context("Missing XMIT_NATIVE_ORIGIN hostname")?
         .to_owned();
-    let acme_txt = super::certificates::dns_target(&platform)?;
+    let acme_txt = super::certificates::wildcard_targets(&platform)?
+        .into_values()
+        .collect();
     let preview_acme = if env::var("XMIT_PREVIEW_ACME_TARGET").is_ok() {
         let name = Name::from_ascii(format!("_acme-challenge.preview.{platform}."))?;
-        let target = acme_txt.clone();
+        let target = super::certificates::dns_target(&platform)?;
         ensure!(
             !target.is_root() && name != target,
             "XMIT_PREVIEW_ACME_TARGET must name a separate DNS challenge record"
@@ -245,27 +248,12 @@ impl Zone {
                 RData::CNAME(alias),
             )]);
         }
-        if *name == self.acme_txt
-            && kind == RecordType::TXT
-            && let Some(row) = self
-                .catalog
-                .get(&super::certificates::dns_record(name))
-                .await?
-            && let Some(value) = super::certificates::challenge_value(&super::Row::new(row)?.value)
-        {
-            let value = TXT::try_new(std::iter::once(value.as_bytes()))?;
-            return Ok(vec![Record::from_rdata(
-                name.clone(),
-                TTL,
-                RData::TXT(value),
-            )]);
-        }
         let query = name.to_ascii().to_ascii_lowercase();
         let fast = query == self.fast
             || query
                 .strip_suffix(&self.fast)
                 .is_some_and(|prefix| prefix.ends_with('.'));
-        let records = match kind {
+        let mut records = match kind {
             RecordType::SOA => vec![RData::SOA(SOA::new(
                 Name::from_ascii(NAMESERVERS[0])?,
                 Name::from_ascii("hostmaster.xmit.dev.")?,
@@ -335,6 +323,24 @@ impl Zone {
             }
             _ => Vec::new(),
         };
+        if kind == RecordType::TXT && self.acme_txt.contains(name) {
+            match self
+                .catalog
+                .get(&super::certificates::dns_record(name))
+                .await
+            {
+                Ok(Some(record)) => {
+                    let row = super::Row::new(record)?;
+                    if let Some(value) = super::certificates::challenge_value(&row.value) {
+                        records.push(RData::TXT(TXT::try_new(std::iter::once(value.as_bytes()))?));
+                    }
+                }
+                Ok(None) => (),
+                Err(error) if records.is_empty() => return Err(error),
+                // Keep static records (notably the platform's SPF policy) available.
+                Err(error) => eprintln!("xmitd DNS challenge lookup for {name}: {error}"),
+            }
+        }
         Ok(records
             .into_iter()
             .map(|record| Record::from_rdata(name.clone(), TTL, record))

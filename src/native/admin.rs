@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -429,6 +431,24 @@ async fn domains(
         .filter_map(|(key, _)| key.as_text())
         .collect();
     names.sort_unstable();
+    let patterns: BTreeSet<_> = names
+        .iter()
+        .filter_map(|name| super::certificates::hosting_wildcard(name, &app.hostname))
+        .collect();
+    let mut recorded_wildcards = BTreeSet::new();
+    if !patterns.is_empty() {
+        let keys: Vec<_> = patterns.iter().map(|name| format!("/c/{name}")).collect();
+        let rows = app
+            .catalog
+            .records(&keys)
+            .await
+            .map_err(ApiError::backend)?;
+        recorded_wildcards.extend(
+            patterns.into_iter().zip(rows).filter_map(|(name, row)| {
+                row.filter(|record| !record.value.is_empty()).map(|_| name)
+            }),
+        );
+    }
     let mut domains = Vec::new();
     for page in names.chunks(64) {
         let keys: Vec<_> = page
@@ -454,7 +474,9 @@ async fn domains(
                 name: (*name).to_owned(),
                 certificate_recorded: pair[1]
                     .as_ref()
-                    .is_some_and(|record| !record.value.is_empty()),
+                    .is_some_and(|record| !record.value.is_empty())
+                    || super::certificates::hosting_wildcard(name, &app.hostname)
+                        .is_some_and(|pattern| recorded_wildcards.contains(pattern)),
                 paused: cert
                     .and_then(|s| legacy::field(s, 4))
                     .and_then(Value::as_bool)

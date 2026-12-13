@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, env, net::SocketAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    net::SocketAddr,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
@@ -66,6 +71,36 @@ fn hostname(name: &str) -> bool {
 
 fn wildcard(platform: &str) -> String {
     format!("*.preview.{platform}")
+}
+
+// Public registrar CNAMEs delegate the two hosting-zone challenges to these
+// authoritative TXT owners. Each wildcard has its own order and private key.
+const HOSTING_WILDCARDS: [(&str, &str); 2] = [
+    ("*.xmit.dev", "15.xmit.co."),
+    ("*.madethis.site", "xmit.co."),
+];
+
+pub(super) fn hosting_wildcard(host: &str, platform: &str) -> Option<&'static str> {
+    if platform != "xmit.co" {
+        return None;
+    }
+    let (label, zone) = host.split_once('.')?;
+    if label.is_empty() {
+        return None;
+    }
+    HOSTING_WILDCARDS
+        .iter()
+        .find_map(|&(pattern, _)| (pattern.strip_prefix("*.") == Some(zone)).then_some(pattern))
+}
+
+pub(super) fn wildcard_targets(platform: &str) -> Result<BTreeMap<String, Name>> {
+    let mut targets = BTreeMap::from([(wildcard(platform), dns_target(platform)?)]);
+    if platform == "xmit.co" {
+        for (pattern, target) in HOSTING_WILDCARDS {
+            targets.insert(pattern.into(), Name::from_ascii(target)?);
+        }
+    }
+    Ok(targets)
 }
 
 fn certificate_key(domain: &str) -> String {
@@ -198,7 +233,7 @@ pub async fn import() -> Result<()> {
         "Catalog writes are disabled"
     );
     ensure!(
-        hostname(domain) || *domain == wildcard(&platform()?),
+        hostname(domain) || wildcard_targets(&platform()?)?.contains_key(domain),
         "Invalid certificate hostname"
     );
     let pair = Pair {
@@ -235,16 +270,16 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
     }
     let catalog = Catalog::from_env()?;
     let platform = platform()?;
-    let wildcard = wildcard(&platform);
+    let wildcards = wildcard_targets(&platform)?;
     let scheduled = selected.is_none();
     let candidates = if let Some(name) = selected {
         ensure!(
-            name == wildcard || hostname(&name),
+            wildcards.contains_key(&name) || hostname(&name),
             "Invalid certificate hostname"
         );
         BTreeSet::from([name.to_ascii_lowercase()])
     } else {
-        let mut names = BTreeSet::from([wildcard.clone()]);
+        let mut names: BTreeSet<_> = wildcards.keys().cloned().collect();
         let mut cursor = None;
         loop {
             let page = catalog.keys(cursor.as_deref()).await?;
@@ -283,7 +318,8 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
             .collect();
         let rows = catalog.records(&keys).await?;
         for (name, pair) in page.iter().zip(rows.as_chunks::<2>().0) {
-            let dns01 = name == &wildcard;
+            let dns_target = wildcards.get(name);
+            let dns01 = dns_target.is_some();
             if !dns01 && (preview::is_retired(name, &platform) || preview::in_zone(name, &platform))
             {
                 continue;
@@ -334,7 +370,8 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                 eprintln!("Deferred renewal for {name}: the public HTTP challenge is unreachable");
                 continue;
             }
-            let lock_scope = if staging { "staging/" } else { "" };
+            // Staging and production share the TXT owner for a wildcard.
+            let lock_scope = if staging && !dns01 { "staging/" } else { "" };
             let lock_key = format!("{ACME_PREFIX}lock/{lock_scope}{name}");
             let Some(lock) = lock(&catalog, &lock_key).await? else {
                 continue;
@@ -350,12 +387,11 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                         .context("ACME account request timed out")??,
                     );
                 }
-                let dns_target = dns01.then(|| dns_target(&platform)).transpose()?;
                 let pair = obtain(
                     &catalog,
                     account.as_ref().context("Missing ACME account")?,
                     &names,
-                    dns_target.as_ref(),
+                    dns_target,
                 )
                 .await?;
                 let expiry = pair.expires(&names)?;
@@ -636,7 +672,7 @@ async fn await_dns(target: &Name, expected: &str) -> Result<()> {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    bail!("Preview TXT challenge did not propagate")
+    bail!("TXT challenge did not propagate at {target}")
 }
 
 #[derive(Clone)]
@@ -722,7 +758,11 @@ async fn lookup_pair(state: &CertLookup, name: &str) -> Result<Option<Pair>> {
         }
         vec![certificate_key(&wildcard(&state.platform))]
     } else {
-        let mut keys = vec![certificate_key(name)];
+        let mut keys = Vec::new();
+        if let Some(pattern) = hosting_wildcard(name, &state.platform) {
+            keys.push(certificate_key(pattern));
+        }
+        keys.push(certificate_key(name));
         if let Some(apex) = name.strip_prefix("www.") {
             keys.push(certificate_key(apex));
         }
@@ -736,4 +776,41 @@ async fn lookup_pair(state: &CertLookup, name: &str) -> Result<Option<Pair>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hosting_wildcard, wildcard_targets};
+
+    #[test]
+    fn hosting_certificates_cover_exactly_one_label() {
+        for zone in ["xmit.dev", "madethis.site"] {
+            let expected = format!("*.{zone}");
+            assert_eq!(
+                hosting_wildcard(&format!("site.{zone}"), "xmit.co"),
+                Some(expected.as_str())
+            );
+            for name in [
+                zone.to_owned(),
+                format!("www.site.{zone}"),
+                format!(".{zone}"),
+                format!("site.fake{zone}"),
+            ] {
+                assert_eq!(hosting_wildcard(&name, "xmit.co"), None);
+            }
+            assert_eq!(
+                hosting_wildcard(&format!("site.{zone}"), "xmit.localhost"),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn orders_use_the_registrar_challenge_targets() {
+        let production = wildcard_targets("xmit.co").unwrap();
+        assert_eq!(production["*.xmit.dev"].to_ascii(), "15.xmit.co.");
+        assert_eq!(production["*.madethis.site"].to_ascii(), "xmit.co.");
+        assert!(production.contains_key("*.preview.xmit.co"));
+        assert_eq!(wildcard_targets("xmit.localhost").unwrap().len(), 1);
+    }
 }
