@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -7,12 +9,14 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::{Native, Row, admin, auth, guard, key_requests, now};
 use crate::{ApiError, catalog::Change, legacy};
 
 pub fn routes() -> Router<Native> {
     Router::new()
+        .route("/api/web/domain-count", get(domain_count))
         .route("/api/web/status", get(domain_status))
         .route("/api/web/account", get(account))
         .route(
@@ -38,6 +42,29 @@ pub fn routes() -> Router<Native> {
             get(sites).post(create_site),
         )
         .layer(axum::middleware::from_fn(crate::response_headers))
+}
+
+#[derive(Serialize)]
+struct DomainCount {
+    count: u64,
+}
+
+async fn domain_count(State(app): State<Native>) -> Result<Json<DomainCount>, ApiError> {
+    // Share one catalog scan across requests for this public landing-page statistic.
+    let mut cached = app.domain_count.lock().await;
+    if let Some((updated, count)) = *cached
+        && updated.elapsed() < Duration::from_secs(60)
+    {
+        return Ok(Json(DomainCount { count }));
+    }
+
+    let count = app
+        .catalog
+        .call("domain_count", json!({}), false)
+        .await
+        .map_err(ApiError::backend)?;
+    *cached = Some((Instant::now(), count));
+    Ok(Json(DomainCount { count }))
 }
 
 #[derive(Deserialize)]

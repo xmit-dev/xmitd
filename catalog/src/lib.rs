@@ -357,6 +357,28 @@ mod catalog {
         })
     }
 
+    #[query(http)]
+    pub fn domain_count(ctx: &mut QueryCtx<'_, '_>) -> Result<u64> {
+        let mut count = 0;
+        let mut cursor = None;
+        loop {
+            let page = Domains::page(ctx, 256, cursor.as_deref())?;
+            count += page
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.value.site_id.is_some()
+                        && row.value.preview_bundle.is_none()
+                        && row.value.found_page.as_ref().is_none_or(String::is_empty)
+                })
+                .count() as u64;
+            match page.cursor {
+                Some(next) => cursor = Some(next),
+                None => return Ok(count),
+            }
+        }
+    }
+
     #[derive(FlowerType)]
     pub struct SiteSummary {
         pub id: u64,

@@ -31,7 +31,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -42,7 +42,10 @@ use object_store::{
     ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, local::LocalFileSystem,
     path::Path as ObjectPath,
 };
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, Semaphore},
+};
 
 use crate::{
     bundle::{Hash, Node},
@@ -53,6 +56,7 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Native {
     catalog: Catalog,
+    domain_count: Arc<Mutex<Option<(Instant, u64)>>>,
     objects: Arc<dyn ObjectStore>,
     origin: String,
     hostname: String,
@@ -283,6 +287,7 @@ pub async fn serve() -> Result<()> {
         .transpose()?;
     let state = Native {
         catalog,
+        domain_count: Arc::default(),
         objects,
         origin,
         hostname,
