@@ -21,6 +21,10 @@ use crate::{
 pub fn routes() -> Router<Native> {
     Router::new()
         .route("/api/web/files/{site}", get(info))
+        .route(
+            "/api/web/files/{site}/history/{kind}",
+            get(super::history::list),
+        )
         .route("/api/web/files/{site}/directory", get(directory))
         .route("/api/web/files/{site}/file", get(file))
         .route("/api/web/files/{site}/upload", post(save))

@@ -10,6 +10,7 @@ mod files;
 mod forms;
 mod found;
 pub(super) mod gc;
+mod history;
 mod indieauth;
 mod key_requests;
 mod maintenance;

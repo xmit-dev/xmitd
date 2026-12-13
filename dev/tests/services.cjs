@@ -39,6 +39,87 @@ async function expect(p, status = 200) {
 async function json(...args) {
   return JSON.parse(await expect(call(...args)));
 }
+async function checkHistory() {
+  const domain = `history-${Date.now()}.xmit.localhost`;
+  const created = await expect(
+    call("/api/web/account/teams/1/sites", "POST", JSON.stringify({ domain })),
+    201,
+  );
+  const site = JSON.parse(created).id;
+  const files = `/api/web/files/${site}`;
+  const history = `${files}/history`;
+  assert.deepEqual(await json(history + "/uploads"), {
+    entries: [],
+    before: null,
+  });
+  assert.deepEqual(await json(history + "/launches"), {
+    entries: [],
+    before: null,
+  });
+  await expect(
+    call(history + "/uploads", "GET", null, { headers: { Cookie: "" } }),
+    401,
+  );
+  const { randomUUID } = require("node:crypto");
+  let last = "0";
+  const ids = [];
+  for (let i = 0; i < 11; i++) {
+    const boundary = randomUUID();
+    const body = [
+      "--" + boundary,
+      'Content-Disposition: form-data; name="file"; filename="index.html"',
+      "Content-Type: text/html",
+      "",
+      `Version ${i}`,
+      "--" + boundary + "--",
+      "",
+    ].join("\r\n");
+    const saved = await json(
+      `${files}/upload?upload=${last}&operation=${randomUUID()}&create=false`,
+      "POST",
+      body,
+      { type: "multipart/form-data; boundary=" + boundary },
+    );
+    last = saved.upload;
+    ids.unshift(last);
+  }
+  for (const id of [ids[0], ids[10], ids[10]]) {
+    await expect(call(`${files}/launch/${id}`, "POST"), 204);
+  }
+  const launches = (await json(history + "/launches")).entries;
+  assert.deepEqual(
+    launches.map((r) => [r.upload, r.live]),
+    [
+      [ids[10], true],
+      [ids[0], false],
+    ],
+  );
+  const latest = await json(history + "/uploads");
+  assert.deepEqual(
+    latest.entries.map((r) => r.id),
+    ids.slice(0, 10),
+  );
+  assert(
+    latest.entries.every(
+      (r) => !r.live && r.actor === "Demo account" && r.at > 0,
+    ),
+  );
+  const older = await json(history + "/uploads?before=" + latest.before);
+  assert.equal(older.before, null);
+  assert.deepEqual(
+    older.entries.map((r) => r.id),
+    ids.slice(10),
+  );
+  assert.equal(older.entries[0].live, true);
+  assert.equal(older.entries[0].bundle, launches[0].bundle);
+  assert.equal(
+    (await expect(call("/", "GET", null, { host: domain }))).toString(),
+    "Version 0",
+  );
+  console.log(
+    "Verified publishing history, pagination, historical relaunch and live site contents",
+  );
+}
 (async () => {
   const c = await import(
     require("node:url").pathToFileURL(
@@ -53,6 +134,7 @@ async function json(...args) {
   encode = c.encode;
   decode = (b) => c.decode(b, { preferMap: true });
   assert((await json("/api/web/account")).support);
+  await checkHistory();
   const t = await json(
     "/api/web/teams/1/tickets",
     "POST",
