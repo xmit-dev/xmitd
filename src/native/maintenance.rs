@@ -142,22 +142,7 @@ async fn prune_site(catalog: &Catalog, domain: &str, site: u64, apply: bool) -> 
         }
         for upload in removed_uploads {
             remove_id(&mut site_value, 6, upload)?;
-            let key = format!("/s/{site}/u/{upload}");
-            let row = get(catalog, &key).await?;
-            if row.is_some() {
-                deletions.push((key, row));
-            }
-            let preview = format!("{upload}.{site}.{domain}");
-            let key = format!("/d/{preview}");
-            let row = get(catalog, &key).await?;
-            if row.as_ref().is_some_and(|row| owned_preview(row, site)) {
-                deletions.push((key, row));
-                let key = format!("/c/{preview}");
-                let row = get(catalog, &key).await?;
-                if row.is_some() {
-                    deletions.push((key, row));
-                }
-            }
+            deletions.extend(upload_deletions(catalog, domain, site, upload).await?);
         }
         let mut guards: Vec<_> = deletions
             .iter()
@@ -174,6 +159,27 @@ async fn prune_site(catalog: &Catalog, domain: &str, site: u64, apply: bool) -> 
             return Ok(());
         }
     }
+}
+
+pub(super) async fn upload_deletions(
+    catalog: &Catalog,
+    domain: &str,
+    site: u64,
+    upload: u64,
+) -> Result<Vec<(String, Option<Row>)>> {
+    let key = format!("/s/{site}/u/{upload}");
+    let row = get(catalog, &key).await?;
+    let mut deletions = vec![(key, row)];
+    let preview = format!("{upload}.{site}.{domain}");
+    let key = format!("/d/{preview}");
+    let row = get(catalog, &key).await?;
+    if row.as_ref().is_some_and(|row| owned_preview(row, site)) {
+        deletions.push((key, row));
+        let key = format!("/c/{preview}");
+        let row = get(catalog, &key).await?;
+        deletions.push((key, row));
+    }
+    Ok(deletions)
 }
 
 async fn prune_orphan_preview(

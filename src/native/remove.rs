@@ -6,7 +6,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 
-use super::{Native, Row, admin, files, guard};
+use super::{Native, Row, admin, files, guard, maintenance, public};
 use crate::{
     ApiError,
     catalog::{Catalog, Change, Guard},
@@ -15,6 +15,58 @@ use crate::{
 
 const SITES: &str = "/native/deleted-site/";
 const TEAMS: &str = "/native/deleted-team/";
+
+pub(super) async fn upload(
+    State(app): State<Native>,
+    Path((site, upload)): Path<(u64, u64)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    admin::authorize_write(&app, &headers)?;
+    let site_key = format!("/s/{site}");
+    for _ in 0..admin::RETRIES {
+        let access = files::access(&app, site, &headers).await?;
+        let record = &access.site.value;
+        if !legacy::ids(record, 6).any(|id| id == upload) {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        let launches = public::recent_launches(&app, site, record)
+            .await
+            .map_err(ApiError::backend)?;
+        let builds = public::active_builds(&app, site, &launches, 1)
+            .await
+            .map_err(ApiError::backend)?;
+        if builds.first().is_some_and(|build| build.upload == upload) {
+            return Err(ApiError::conflict("The live upload cannot be deleted"));
+        }
+
+        let mut updated = record.clone();
+        legacy::remove_member(&mut updated, 6, &upload.into()).map_err(ApiError::backend)?;
+        let updated = admin::encode(&updated)?;
+        let deletions = maintenance::upload_deletions(&app.catalog, &app.hostname, site, upload)
+            .await
+            .map_err(ApiError::backend)?;
+        // Launches update the site row, so a concurrent launch invalidates this check.
+        let mut guards = vec![
+            guard(&site_key, Some(&access.site)),
+            guard(&access.team_key, Some(&access.team)),
+            guard(&access.session_key, Some(&access.session)),
+        ];
+        guards.extend(deletions.iter().map(|(key, row)| guard(key, row.as_ref())));
+        let mut changes = vec![Change::put(&site_key, &updated)];
+        changes.extend(deletions.iter().map(|(key, _)| Change::delete(key)));
+        if app
+            .catalog
+            .change(&guards, &changes)
+            .await
+            .map_err(ApiError::backend)?
+        {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+    }
+    Err(ApiError::conflict(
+        "The site changed during deletion. Try again.",
+    ))
+}
 
 pub(super) async fn site(
     State(app): State<Native>,

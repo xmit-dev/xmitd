@@ -152,12 +152,37 @@ async function checkHistory() {
   );
   assert.equal(older.entries[0].live, true);
   assert.equal(older.entries[0].bundle, launches[0].bundle);
+
+  const oldUpload = `${files}/upload/${ids[0]}`;
+  await expect(
+    call(oldUpload, "DELETE", null, { headers: { Cookie: "" } }),
+    401,
+  );
+  await expect(
+    call(oldUpload, "DELETE", null, {
+      headers: { Origin: "http://other.localhost" },
+    }),
+    403,
+  );
+  await expect(call(`${files}/upload/${ids[10]}`, "DELETE"), 409);
+  await expect(call(oldUpload, "DELETE"), 204);
+  await expect(call(oldUpload, "DELETE"), 204);
+  await expect(call(`${files}/preview/${ids[0]}`), 404);
+  await expect(call(`${files}/launch/${ids[0]}`, "POST"), 404);
+  const after = await json(history + "/uploads");
+  assert.deepEqual(after.entries.map((r) => r.id), ids.slice(1));
+  assert.equal(after.before, null);
+  assert.equal((await json(files)).latest, ids[1]);
+  assert.deepEqual((await json(history + "/launches")).entries, [
+    launches[0],
+    { ...launches[1], bundle: null },
+  ]);
   assert.equal(
     (await expect(call("/", "GET", null, { host: domain }))).toString(),
     "Version 0",
   );
   console.log(
-    "Verified publishing history, pagination, historical relaunch and live site contents",
+    "Verified publishing history, pagination, historical relaunch, upload deletion and live site protection",
   );
 }
 (async () => {

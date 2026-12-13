@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use ciborium::Value;
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -35,6 +35,10 @@ pub fn routes() -> Router<Native> {
             post(missing).layer(DefaultBodyLimit::max(8 * 1024)),
         )
         .route("/api/web/files/{site}/upload", post(save))
+        .route(
+            "/api/web/files/{site}/upload/{upload}",
+            delete(super::remove::upload),
+        )
         .route("/api/web/files/{site}/launch/{upload}", post(launch))
         .route("/api/web/files/{site}/preview/{upload}", get(preview))
         .layer(middleware::from_fn(response_headers))
