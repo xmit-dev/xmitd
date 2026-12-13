@@ -3,9 +3,9 @@ use std::{collections::BTreeSet, env};
 use anyhow::{Result, ensure};
 use ciborium::Value;
 
-use super::Row;
+use super::{Row, guard};
 use crate::{
-    catalog::{Catalog, Change, Guard},
+    catalog::{Catalog, Change},
     legacy,
 };
 
@@ -223,13 +223,6 @@ fn owned_preview(row: &Row, site: u64) -> bool {
     legacy::id(&row.value, 3) == site
         && legacy::hash(&row.value, 4).is_some()
         && legacy::text(&row.value, 6).is_empty()
-}
-
-fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
-    Guard {
-        key,
-        version: row.map(|row| row.version.as_str()),
-    }
 }
 
 fn remove_id(value: &mut Value, field: u64, id: u64) -> Result<()> {

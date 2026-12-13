@@ -8,12 +8,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use super::{Native, Row, admin, auth, key_requests, now};
-use crate::{
-    ApiError,
-    catalog::{Change, Guard},
-    legacy,
-};
+use super::{Native, Row, admin, auth, guard, key_requests, now};
+use crate::{ApiError, catalog::Change, legacy};
 
 pub fn routes() -> Router<Native> {
     Router::new()
@@ -504,13 +500,6 @@ async fn key_access(
         return Ok((session_key, session, key, row, actor));
     }
     account_access(app, headers).await
-}
-
-fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
-    Guard {
-        key,
-        version: row.map(|r| r.version.as_str()),
-    }
 }
 
 async fn create_key(
