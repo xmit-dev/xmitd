@@ -24,8 +24,9 @@ use rustls::{
     server::ParsedCertificate,
     sign::CertifiedKey,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use url::{Host, Url};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use super::{Row, dns, now, preview};
@@ -179,48 +180,128 @@ fn guard<'a>(key: &'a str, record: Option<&'a Record>) -> Guard<'a> {
     }
 }
 
-pub(super) async fn reachable(platform: &str, domain: &str) -> bool {
-    let timeout = std::time::Duration::from_secs(5);
-    tokio::time::timeout(timeout, async {
-        // An absent customer name must not resolve through the host's DNS search suffix.
-        let absolute = format!("{}.", domain.trim_end_matches('.'));
-        let addresses: Vec<_> = tokio::net::lookup_host((absolute.as_str(), 80))
-            .await
-            .ok()?
-            .filter(|a| super::indieauth::public_address(a.ip()))
-            .take(8)
-            .collect();
-        if addresses.is_empty() {
-            return None;
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum HttpChallengeFailure {
+    Unreachable,
+    UnsupportedRedirect,
+}
+
+impl HttpChallengeFailure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Unreachable => "the public HTTP challenge is unreachable",
+            Self::UnsupportedRedirect => "the public HTTP challenge has an unsupported redirect",
         }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(domain, &addresses)
-            .build()
-            .ok()?;
-        let mut response = client
-            .get(format!("http://{domain}/.well-known/acme-challenge/xmit"))
-            .send()
-            .await
-            .ok()?;
+    }
+
+    pub(super) fn from_status(status: &Value) -> Option<Self> {
+        let error = legacy::text(status, 3);
+        [Self::Unreachable, Self::UnsupportedRedirect]
+            .into_iter()
+            .find(|failure| failure.message() == error)
+    }
+}
+
+pub(super) async fn reachable(platform: &str, domain: &str) -> bool {
+    check_http_challenge(platform, domain, &[]).await.is_ok()
+}
+
+async fn check_http_challenge(
+    platform: &str,
+    domain: &str,
+    redirect_hosts: &[String],
+) -> Result<(), HttpChallengeFailure> {
+    use HttpChallengeFailure::{Unreachable, UnsupportedRedirect};
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut url = Url::parse(&format!("http://{domain}/.well-known/acme-challenge/xmit"))
+            .map_err(|_| Unreachable)?;
+        let mut redirects_left = 10;
+        let mut response = loop {
+            let response = fetch_http_challenge(&url).await.ok_or(Unreachable)?;
+            if !matches!(
+                response.status(),
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            ) {
+                break response;
+            }
+            if redirects_left == 0 {
+                return Err(UnsupportedRedirect);
+            }
+            url = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| challenge_redirect(&url, location, redirect_hosts))
+                .ok_or(UnsupportedRedirect)?;
+            redirects_left -= 1;
+        };
         if response.status() != StatusCode::OK {
-            return None;
+            return Err(Unreachable);
         }
         let mut value = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| Unreachable)? {
             if value.len() + chunk.len() > 1024 {
-                return None;
+                return Err(Unreachable);
             }
             value.extend_from_slice(&chunk);
         }
-        Some(std::str::from_utf8(&value).ok()?.trim() == platform)
+        if std::str::from_utf8(&value).map_err(|_| Unreachable)?.trim() != platform {
+            return Err(Unreachable);
+        }
+        Ok(())
     })
     .await
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+    .unwrap_or(Err(Unreachable))
+}
+
+fn challenge_redirect(from: &Url, location: &str, names: &[String]) -> Option<Url> {
+    let to = from.join(location).ok()?;
+    let Host::Domain(host) = to.host()? else {
+        return None;
+    };
+    (names.iter().any(|name| name == host)
+        && matches!(
+            (to.scheme(), to.port_or_known_default()),
+            ("http", Some(80)) | ("https", Some(443))
+        )
+        && to.username().is_empty()
+        && to.password().is_none()
+        && to.path() == from.path())
+    .then_some(to)
+}
+
+async fn fetch_http_challenge(url: &Url) -> Option<reqwest::Response> {
+    let host = url.host_str()?;
+    let port = url.port_or_known_default()?;
+    // Resolve each hop once and connect only to the public addresses it returned.
+    let absolute = format!("{}.", host.trim_end_matches('.'));
+    let addresses: Vec<_> = tokio::net::lookup_host((absolute.as_str(), port))
+        .await
+        .ok()?
+        .filter(|address| super::indieauth::public_address(address.ip()))
+        .take(8)
+        .collect();
+    if addresses.is_empty() {
+        return None;
+    }
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        // HTTP-01 may bootstrap HTTPS. This probe sends no credentials.
+        .tls_danger_accept_invalid_certs(true)
+        .resolve_to_addrs(host, &addresses)
+        .build()
+        .ok()?
+        .get(url.clone())
+        .send()
+        .await
+        .ok()
 }
 
 pub async fn import() -> Result<()> {
@@ -366,8 +447,15 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
             }
             // A stale mapping can keep a certificate record after the owner moves DNS.
             // Check the public HTTP-01 sentinel before submitting a scheduled order.
-            if scheduled && !dns01 && !reachable(&platform, name).await {
-                eprintln!("Deferred renewal for {name}: the public HTTP challenge is unreachable");
+            if scheduled
+                && !dns01
+                && let Err(failure) = check_http_challenge(&platform, name, &names).await
+            {
+                eprintln!("Deferred renewal for {name}: {}", failure.message());
+                if let (Some(domain), Some(value)) = (domain, value.as_ref()) {
+                    record_http_challenge_failure(&catalog, name, domain, cert, value, failure)
+                        .await?;
+                }
                 continue;
             }
             // Staging and production share the TXT owner for a wildcard.
@@ -461,11 +549,52 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
     Ok(())
 }
 
+async fn record_http_challenge_failure(
+    catalog: &Catalog,
+    name: &str,
+    domain: &Record,
+    certificate: Option<&Record>,
+    value: &Value,
+    failure: HttpChallengeFailure,
+) -> Result<()> {
+    let status = legacy::field(value, 5);
+    if status.and_then(HttpChallengeFailure::from_status) == Some(failure) {
+        return Ok(());
+    }
+    let lock_key = format!("{ACME_PREFIX}lock/{name}");
+    let lock = catalog.get(&lock_key).await?;
+    if lock_is_active(lock.as_ref())? {
+        return Ok(());
+    }
+    let mut status = status
+        .filter(|status| status.is_map())
+        .cloned()
+        .unwrap_or_else(|| legacy::object([]));
+    legacy::insert_field(&mut status, 3, failure.message().into())?;
+    let mut value = value.clone();
+    legacy::insert_field(&mut value, 5, status)?;
+    let domain_key = format!("/d/{name}");
+    catalog
+        .change(
+            &[
+                guard(&domain_key, Some(domain)),
+                guard(&certificate_key(name), certificate),
+                guard(&lock_key, lock.as_ref()),
+            ],
+            &[Change::put(&domain_key, &legacy::encode(&value)?)],
+        )
+        .await?;
+    Ok(())
+}
+
+fn lock_is_active(row: Option<&Record>) -> Result<bool> {
+    let Some(row) = row else { return Ok(false) };
+    Ok(legacy::id(&Row::new(row.clone())?.value, 1) > now())
+}
+
 async fn lock(catalog: &Catalog, key: &str) -> Result<Option<Record>> {
     let previous = catalog.get(key).await?;
-    if let Some(row) = &previous
-        && legacy::id(&Row::new(row.clone())?.value, 1) > now()
-    {
+    if lock_is_active(previous.as_ref())? {
         return Ok(None);
     }
     let value = legacy::encode(&legacy::object([
@@ -586,34 +715,43 @@ async fn obtain(
                 "ACME requested an unexpected hostname"
             );
             let key_auth = challenge.key_authorization();
-            let (key, value) = if let Some(target) = dns_target {
-                (dns_record(target), key_auth.dns_value())
+            let (keys, value) = if let Some(target) = dns_target {
+                (vec![dns_record(target)], key_auth.dns_value())
             } else {
+                // A redirect may deliver the token to another identifier in this order.
                 (
-                    http_record(&domain, &challenge.token),
+                    names
+                        .iter()
+                        .map(|name| http_record(name, &challenge.token))
+                        .collect(),
                     key_auth.as_str().to_owned(),
                 )
             };
-            let previous = catalog.get(&key).await?;
             let encoded = legacy::encode(&legacy::object([
                 (1, (now() + CHALLENGE_LIFETIME).into()),
                 (2, value.as_str().into()),
             ]))?;
+            let previous = catalog.records(&keys).await?;
+            let guards: Vec<_> = keys
+                .iter()
+                .zip(&previous)
+                .map(|(key, row)| guard(key, row.as_ref()))
+                .collect();
+            let changes: Vec<_> = keys.iter().map(|key| Change::put(key, &encoded)).collect();
             ensure!(
-                catalog
-                    .change(
-                        &[guard(&key, previous.as_ref())],
-                        &[Change::put(&key, &encoded)]
-                    )
-                    .await?,
+                catalog.change(&guards, &changes).await?,
                 "ACME challenge changed"
             );
-            let row = catalog
-                .get(&key)
-                .await?
-                .context("ACME challenge disappeared")?;
-            ensure!(row.bytes()? == encoded, "ACME challenge changed");
-            tracked.push((key, row));
+            let rows = catalog.records(&keys).await?;
+            let expected = tracked.len() + keys.len();
+            for (key, row) in keys.into_iter().zip(rows) {
+                if let Some(row) = row
+                    && row.bytes().is_ok_and(|value| value == encoded)
+                {
+                    tracked.push((key, row));
+                }
+            }
+            ensure!(tracked.len() == expected, "ACME challenge changed");
             if let Some(target) = dns_target {
                 await_dns(target, &value).await?;
             }
@@ -780,7 +918,48 @@ async fn lookup_pair(state: &CertLookup, name: &str) -> Result<Option<Pair>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hosting_wildcard, wildcard_targets};
+    use super::{
+        HttpChallengeFailure, Url, challenge_redirect, hosting_wildcard, wildcard_targets,
+    };
+
+    #[test]
+    fn challenge_redirects_stay_on_the_token_path_and_order_hosts() {
+        let path = "/.well-known/acme-challenge/xmit";
+        let from = Url::parse(&format!("http://example.org{path}")).unwrap();
+        let names = ["example.org".to_owned(), "www.example.org".to_owned()];
+        for target in [
+            format!("https://example.org{path}"),
+            format!("https://www.example.org{path}"),
+            format!("//www.example.org{path}"),
+        ] {
+            assert!(challenge_redirect(&from, &target, &names).is_some());
+        }
+        for target in [
+            format!("https://unrelated.example{path}"),
+            format!("https://example.org:8443{path}"),
+            format!("file://example.org{path}"),
+            format!("https://user@example.org{path}"),
+            "https://www.example.org/".into(),
+        ] {
+            assert!(challenge_redirect(&from, &target, &names).is_none());
+        }
+        let www = format!("https://www.example.org{path}");
+        assert!(challenge_redirect(&from, &www, &names[..1]).is_none());
+    }
+
+    #[test]
+    fn challenge_failure_is_optional_for_existing_certificate_status() {
+        let mut status = crate::legacy::object([(1, 2_u64.into()), (3, "order failed".into())]);
+        assert!(HttpChallengeFailure::from_status(&status).is_none());
+        let redirect = HttpChallengeFailure::UnsupportedRedirect;
+        crate::legacy::insert_field(&mut status, 3, redirect.message().into()).unwrap();
+        let failure = HttpChallengeFailure::from_status(&status).unwrap();
+        assert_eq!(
+            serde_json::to_value(failure).unwrap(),
+            "unsupportedRedirect"
+        );
+        assert_eq!(crate::legacy::id(&status, 1), 2);
+    }
 
     #[test]
     fn hosting_certificates_cover_exactly_one_label() {

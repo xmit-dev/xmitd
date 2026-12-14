@@ -416,6 +416,8 @@ struct Domain {
     paused: bool,
     failures: u64,
     last_error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_challenge_failure: Option<super::certificates::HttpChallengeFailure>,
 }
 
 async fn domains(
@@ -486,6 +488,8 @@ async fn domains(
                     .map(|s| legacy::text(s, 3))
                     .unwrap_or_default()
                     .to_owned(),
+                http_challenge_failure: cert
+                    .and_then(super::certificates::HttpChallengeFailure::from_status),
             });
         }
     }
