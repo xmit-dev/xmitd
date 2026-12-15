@@ -44,7 +44,7 @@ use object_store::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Semaphore, mpsc},
 };
 
 use crate::{
@@ -69,6 +69,7 @@ pub(super) struct Native {
     support_team: Option<u64>,
     writable: bool,
     slots: Arc<Semaphore>,
+    certificate_jobs: mpsc::Sender<certificates::LaunchCertificate>,
     key_polls: Arc<Semaphore>,
     auth_key: Option<Arc<ring::hmac::Key>>,
     resolver: Option<SocketAddr>,
@@ -285,6 +286,7 @@ pub async fn serve() -> Result<()> {
             )))
         })
         .transpose()?;
+    let certificate_jobs = certificates::launch_queue(catalog.clone(), hostname.clone());
     let state = Native {
         catalog,
         domain_count: Arc::default(),
@@ -314,6 +316,7 @@ pub async fn serve() -> Result<()> {
             .filter(|id| *id != 0),
         writable: env::var("XMIT_NATIVE_WRITE").as_deref() == Ok("1"),
         slots: Arc::new(Semaphore::new(8)),
+        certificate_jobs,
         key_polls: Arc::new(Semaphore::new(128)),
         auth_key,
         resolver: env::var("XMIT_RECURSOR")

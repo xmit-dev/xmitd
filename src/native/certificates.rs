@@ -14,6 +14,7 @@ use axum::{
     routing::get,
 };
 use ciborium::Value;
+use futures_util::{StreamExt, stream};
 use hickory_proto::rr::{Name, RData, RecordType};
 use instant_acme::{
     Account, AuthorizationStatus, ChallengeType, Identifier, NewAccount, NewOrder, OrderStatus,
@@ -26,10 +27,11 @@ use rustls::{
 };
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use tokio::sync::{mpsc, oneshot};
 use url::{Host, Url};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use super::{Row, dns, now, preview};
+use super::{Native, Row, dns, now, preview};
 use crate::{
     catalog::{Catalog, Change, Guard, Record},
     legacy,
@@ -40,6 +42,8 @@ const STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 const DAY: u64 = 86400;
 const CHALLENGE_LIFETIME: u64 = 600;
 const ORDER_TIMEOUT: Duration = Duration::from_secs(240);
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(360);
 const ACME_PREFIX: &str = "/native/acme/";
 
 pub(super) fn ephemeral(key: &str) -> bool {
@@ -338,6 +342,96 @@ pub async fn import() -> Result<()> {
     Ok(())
 }
 
+enum Renewal {
+    Scheduled,
+    Manual(String),
+    Launch { name: String, site: u64 },
+}
+
+pub(super) struct LaunchCertificate {
+    name: String,
+    site: u64,
+    completion: oneshot::Sender<Result<()>>,
+}
+
+pub(super) fn launch_queue(catalog: Catalog, platform: String) -> mpsc::Sender<LaunchCertificate> {
+    let (sender, mut queue) = mpsc::channel::<LaunchCertificate>(64);
+    tokio::spawn(async move {
+        stream::poll_fn(|cx| queue.poll_recv(cx))
+            .for_each_concurrent(4, |request| {
+                let catalog = &catalog;
+                let platform = &platform;
+                async move {
+                    let result = provision_launch_certificate(catalog, platform, &request).await;
+                    let _ = request.completion.send(result);
+                }
+            })
+            .await;
+    });
+    sender
+}
+
+// The worker finishes any order it has started so that client disconnects
+// cannot strand the shared ACME lease or its challenge records.
+pub(super) async fn require_for_launch(app: &Native, name: &str, site: u64) -> Result<()> {
+    if app.local_http() {
+        return Ok(());
+    }
+    if matches!(
+        tokio::time::timeout(
+            LOOKUP_TIMEOUT,
+            lookup_pair(&app.catalog, &app.hostname, name)
+        )
+        .await,
+        Ok(Ok(Some(_)))
+    ) {
+        return Ok(());
+    }
+
+    let wait = async {
+        let (completion, issued) = oneshot::channel();
+        app.certificate_jobs
+            .send(LaunchCertificate {
+                name: name.to_owned(),
+                site,
+                completion,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("Certificate worker is unavailable"))?;
+        issued.await.context("Certificate worker stopped")?
+    };
+    tokio::time::timeout(LAUNCH_TIMEOUT, wait)
+        .await
+        .with_context(|| format!("Timed out waiting for an HTTPS certificate for {name}"))?
+        .map_err(|error| anyhow::anyhow!("Could not provision HTTPS for {name}: {error:#}"))
+}
+
+async fn provision_launch_certificate(
+    catalog: &Catalog,
+    platform: &str,
+    request: &LaunchCertificate,
+) -> Result<()> {
+    let name = &request.name;
+    let lock_key = format!("{ACME_PREFIX}lock/{name}");
+    while !request.completion.is_closed() {
+        if lookup_pair(catalog, platform, name).await?.is_some() {
+            return Ok(());
+        }
+        if !lock_is_active(catalog.get(&lock_key).await?.as_ref())? {
+            let renewal = Renewal::Launch {
+                name: name.clone(),
+                site: request.site,
+            };
+            renew_certificates(catalog, platform, renewal, true, false).await?;
+            if lookup_pair(catalog, platform, name).await?.is_some() {
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(())
+}
+
 pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Result<()> {
     ensure!(
         !staging || selected.is_some(),
@@ -349,10 +443,24 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
             "Catalog writes are disabled"
         );
     }
-    let catalog = Catalog::from_env()?;
-    let platform = platform()?;
-    let wildcards = wildcard_targets(&platform)?;
-    let scheduled = selected.is_none();
+    let renewal = selected.map_or(Renewal::Scheduled, Renewal::Manual);
+    renew_certificates(&Catalog::from_env()?, &platform()?, renewal, apply, staging).await
+}
+
+async fn renew_certificates(
+    catalog: &Catalog,
+    platform: &str,
+    renewal: Renewal,
+    apply: bool,
+    staging: bool,
+) -> Result<()> {
+    let wildcards = wildcard_targets(platform)?;
+    let preflight = !matches!(renewal, Renewal::Manual(_));
+    let (selected, expected_site) = match renewal {
+        Renewal::Scheduled => (None, None),
+        Renewal::Manual(name) => (Some(name), None),
+        Renewal::Launch { name, site } => (Some(name), Some(site)),
+    };
     let candidates = if let Some(name) = selected {
         ensure!(
             wildcards.contains_key(&name) || hostname(&name),
@@ -401,25 +509,29 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
         for (name, pair) in page.iter().zip(rows.as_chunks::<2>().0) {
             let dns_target = wildcards.get(name);
             let dns01 = dns_target.is_some();
-            if !dns01 && (preview::is_retired(name, &platform) || preview::in_zone(name, &platform))
-            {
+            if !dns01 && (preview::is_retired(name, platform) || preview::in_zone(name, platform)) {
                 continue;
             }
             let domain = pair[0].as_ref();
             let cert = pair[1].as_ref();
+            let value = domain
+                .map(|row| legacy::decode(&row.bytes()?))
+                .transpose()?;
+            let found = value
+                .as_ref()
+                .is_some_and(|row| !legacy::text(row, 6).is_empty());
+            if let Some(site) = expected_site
+                && (found || value.as_ref().is_none_or(|row| legacy::id(row, 3) != site))
+            {
+                bail!("Domain mapping changed during certificate provisioning");
+            }
             if !dns01 && domain.is_none() && cert.is_none() {
                 if page.len() == 1 && candidates.len() == 1 {
                     bail!("No domain or certificate record for {name}");
                 }
                 continue;
             }
-            let value = domain
-                .map(|row| legacy::decode(&row.bytes()?))
-                .transpose()?;
             let mut names = vec![name.clone()];
-            let found = value
-                .as_ref()
-                .is_some_and(|row| !legacy::text(row, 6).is_empty());
             if !dns01 && !found && !name.starts_with("www.") {
                 names.push(format!("www.{name}"));
             }
@@ -438,7 +550,21 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                 .and_then(|record| Pair::decode(record).ok())
                 .and_then(|pair| pair.expires(&names).ok());
             let due = expires.is_none_or(|expiry| expiry <= now() + renew_before);
-            if paused || (!staging && (!due || (failures != 0 && retry_at > now()))) {
+            if !staging && !due {
+                continue;
+            }
+            if paused {
+                ensure!(expected_site.is_none(), "Certificate issuance is paused");
+                continue;
+            }
+            if !staging && failures != 0 && retry_at > now() {
+                ensure!(
+                    expected_site.is_none(),
+                    "Certificate issuance is in retry backoff. Last error: {}",
+                    status
+                        .map(|status| legacy::text(status, 3))
+                        .unwrap_or_default()
+                );
                 continue;
             }
             println!("{name}: certificate renewal due");
@@ -446,22 +572,27 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                 continue;
             }
             // A stale mapping can keep a certificate record after the owner moves DNS.
-            // Check the public HTTP-01 sentinel before submitting a scheduled order.
-            if scheduled
+            // Check the public HTTP-01 sentinel before submitting an automatic order.
+            if preflight
                 && !dns01
-                && let Err(failure) = check_http_challenge(&platform, name, &names).await
+                && let Err(failure) = check_http_challenge(platform, name, &names).await
             {
                 eprintln!("Deferred renewal for {name}: {}", failure.message());
                 if let (Some(domain), Some(value)) = (domain, value.as_ref()) {
-                    record_http_challenge_failure(&catalog, name, domain, cert, value, failure)
+                    record_http_challenge_failure(catalog, name, domain, cert, value, failure)
                         .await?;
                 }
+                ensure!(expected_site.is_none(), "{}", failure.message());
                 continue;
             }
             // Staging and production share the TXT owner for a wildcard.
             let lock_scope = if staging && !dns01 { "staging/" } else { "" };
             let lock_key = format!("{ACME_PREFIX}lock/{lock_scope}{name}");
-            let Some(lock) = lock(&catalog, &lock_key).await? else {
+            let domain_key = format!("/d/{name}");
+            let cert_key = certificate_key(name);
+            // A parallel worker may have issued a certificate since this batch was read.
+            let records = [guard(&domain_key, domain), guard(&cert_key, cert)];
+            let Some(lock) = lock(catalog, &lock_key, records).await? else {
                 continue;
             };
             let result = async {
@@ -469,14 +600,14 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                     account = Some(
                         tokio::time::timeout(
                             Duration::from_secs(45),
-                            load_account(&catalog, &directory),
+                            load_account(catalog, &directory),
                         )
                         .await
                         .context("ACME account request timed out")??,
                     );
                 }
                 let pair = obtain(
-                    &catalog,
+                    catalog,
                     account.as_ref().context("Missing ACME account")?,
                     &names,
                     dns_target,
@@ -484,8 +615,6 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                 .await?;
                 let expiry = pair.expires(&names)?;
                 if !staging {
-                    let cert_key = certificate_key(name);
-                    let domain_key = format!("/d/{name}");
                     let guards = [
                         guard(&cert_key, cert),
                         guard(&domain_key, domain),
@@ -515,11 +644,7 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
             }
             .await;
             if staging || result.is_err() {
-                let key = format!("/d/{name}");
-                let mut guards = vec![guard(&lock_key, Some(&lock))];
-                let mut changes = vec![Change::delete(&lock_key)];
-                let updated;
-                if !staging && let (Err(error), Some(mut row)) = (&result, value) {
+                let released = if !staging && let (Err(error), Some(mut row)) = (&result, value) {
                     let failures = failures.saturating_add(1);
                     let details = error.to_string();
                     let summary: String = details.chars().take(1024).collect();
@@ -533,13 +658,36 @@ pub async fn renew(apply: bool, staging: bool, selected: Option<String>) -> Resu
                             (4, (failures >= 10).into()),
                         ]),
                     )?;
-                    updated = legacy::encode(&row)?;
-                    guards.push(guard(&key, domain));
-                    changes.push(Change::put(&key, &updated));
+                    let updated = legacy::encode(&row)?;
+                    catalog
+                        .change(
+                            &[
+                                guard(&domain_key, domain),
+                                guard(&cert_key, cert),
+                                guard(&lock_key, Some(&lock)),
+                            ],
+                            &[
+                                Change::put(&domain_key, &updated),
+                                Change::delete(&lock_key),
+                            ],
+                        )
+                        .await?
+                } else {
+                    false
+                };
+                if !released {
+                    catalog
+                        .change(
+                            &[guard(&lock_key, Some(&lock))],
+                            &[Change::delete(&lock_key)],
+                        )
+                        .await?;
                 }
-                catalog.change(&guards, &changes).await?;
             }
             if let Err(error) = result {
+                if expected_site.is_some() {
+                    return Err(error);
+                }
                 eprintln!("Certificate order for {name} failed: {error:#}");
                 failed += 1;
             }
@@ -592,7 +740,7 @@ fn lock_is_active(row: Option<&Record>) -> Result<bool> {
     Ok(legacy::id(&Row::new(row.clone())?.value, 1) > now())
 }
 
-async fn lock(catalog: &Catalog, key: &str) -> Result<Option<Record>> {
+async fn lock(catalog: &Catalog, key: &str, records: [Guard<'_>; 2]) -> Result<Option<Record>> {
     let previous = catalog.get(key).await?;
     if lock_is_active(previous.as_ref())? {
         return Ok(None);
@@ -601,9 +749,10 @@ async fn lock(catalog: &Catalog, key: &str) -> Result<Option<Record>> {
         (1, (now() + CHALLENGE_LIFETIME).into()),
         (2, uuid::Uuid::new_v4().to_string().into()),
     ]))?;
+    let [domain, certificate] = records;
     if catalog
         .change(
-            &[guard(key, previous.as_ref())],
+            &[domain, certificate, guard(key, previous.as_ref())],
             &[Change::put(key, &value)],
         )
         .await?
@@ -870,7 +1019,11 @@ async fn lookup(
     if !hostname(&name) || preview::is_retired(&name, &state.platform) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let result = tokio::time::timeout(Duration::from_secs(3), lookup_pair(&state, &name)).await;
+    let result = tokio::time::timeout(
+        LOOKUP_TIMEOUT,
+        lookup_pair(&state.catalog, &state.platform, &name),
+    )
+    .await;
     match result {
         Ok(Ok(Some(pair))) => (
             [
@@ -889,15 +1042,15 @@ async fn lookup(
     }
 }
 
-async fn lookup_pair(state: &CertLookup, name: &str) -> Result<Option<Pair>> {
-    let keys = if preview::in_zone(name, &state.platform) {
-        if preview::parse(name, &state.platform).is_none() {
+async fn lookup_pair(catalog: &Catalog, platform: &str, name: &str) -> Result<Option<Pair>> {
+    let keys = if preview::in_zone(name, platform) {
+        if preview::parse(name, platform).is_none() {
             return Ok(None);
         }
-        vec![certificate_key(&wildcard(&state.platform))]
+        vec![certificate_key(&wildcard(platform))]
     } else {
         let mut keys = Vec::new();
-        if let Some(pattern) = hosting_wildcard(name, &state.platform) {
+        if let Some(pattern) = hosting_wildcard(name, platform) {
             keys.push(certificate_key(pattern));
         }
         keys.push(certificate_key(name));
@@ -906,7 +1059,7 @@ async fn lookup_pair(state: &CertLookup, name: &str) -> Result<Option<Pair>> {
         }
         keys
     };
-    for row in state.catalog.records(&keys).await?.into_iter().flatten() {
+    for row in catalog.records(&keys).await?.into_iter().flatten() {
         if let Ok(pair) = Pair::decode(&row)
             && pair.expires(&[name.to_owned()]).is_ok()
         {

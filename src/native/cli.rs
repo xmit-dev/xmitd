@@ -595,8 +595,7 @@ async fn finalize(app: &Native, key: &Key, site: &Site, hash: &Hash) -> Result<O
         0
     };
     let launch_key = format!("/s/{id}/l/{launch}");
-    let live = app.site_origin(site.domain_key.trim_start_matches("/d/"));
-    let message = if launch_needed {
+    if launch_needed {
         legacy::insert_id(&mut update, 7, launch)?;
         guards.extend([
             (lcounter.as_str(), counter_launch.as_ref()),
@@ -615,17 +614,30 @@ async fn finalize(app: &Native, key: &Key, site: &Site, hash: &Hash) -> Result<O
                 ]))?,
             ),
         ]);
+    }
+    if !changes.is_empty() {
+        changes.push((&site_key, legacy::encode(&update)?));
+    }
+    let name = site.domain_key.trim_start_matches("/d/");
+    if publish {
+        super::certificates::require_for_launch(app, name, id).await?;
+    }
+    if !app.commit(&guards, &changes).await? {
+        return Ok(None);
+    }
+    if !publish {
+        return Ok(Some(format!(
+            "📤 Upload #{upload} complete, visible at {preview}"
+        )));
+    }
+    let live = app.site_origin(name);
+    let message = if launch_needed {
         format!("🚀 Launch #{launch} complete, visible at {live} & {preview}")
-    } else if publish {
+    } else {
         format!(
             "💤 Already latest launch (#{}), visible at {live} & {preview}",
             last_launch.unwrap_or_default()
         )
-    } else {
-        format!("📤 Upload #{upload} complete, visible at {preview}")
     };
-    if !changes.is_empty() {
-        changes.push((&site_key, legacy::encode(&update)?));
-    }
-    Ok(app.commit(&guards, &changes).await?.then_some(message))
+    Ok(Some(message))
 }
