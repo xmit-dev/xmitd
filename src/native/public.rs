@@ -178,9 +178,10 @@ async fn response(
     } else {
         let Some(domain) = app.record(&format!("/d/{host}")).await? else {
             return Ok(if let Some(host) = host.strip_prefix("www.") {
-                redirect(
+                redirect_with_query(
                     StatusCode::MOVED_PERMANENTLY,
                     &format!("{}{}", app.site_origin(host), uri.path()),
+                    uri.query(),
                 )
             } else {
                 StatusCode::NOT_FOUND.into_response()
@@ -322,7 +323,7 @@ async fn site_response(
             } else {
                 StatusCode::TEMPORARY_REDIRECT
             };
-            let mut response = site_redirect(uri, status, &target);
+            let mut response = site_redirect(uri.path(), uri.query(), status, &target);
             custom_headers(response.headers_mut(), &cfg, path);
             return Ok(response);
         }
@@ -335,7 +336,7 @@ async fn site_response(
             }
             let target = super::forms::send(host, headers, uri.query(), body, &rules).await?;
             return Ok(if let Some(target) = target {
-                site_redirect(uri, StatusCode::FOUND, &target)
+                site_redirect(uri.path(), None, StatusCode::FOUND, &target)
             } else {
                 StatusCode::OK.into_response()
             });
@@ -556,17 +557,31 @@ fn authorized(headers: &HeaderMap, password: &str) -> bool {
         .unwrap_or_default()
 }
 
-fn site_redirect(uri: &axum::http::Uri, code: StatusCode, target: &str) -> Response {
+fn site_redirect(path: &str, query: Option<&str>, code: StatusCode, target: &str) -> Response {
     if target.starts_with("//") || url::Url::parse(target).is_ok() {
-        return redirect(code, target);
+        return redirect_with_query(code, target, query);
     }
-    let base = format!("https://site.invalid{}", uri.path());
+    let base = format!("https://site.invalid{path}");
     match url::Url::parse(&base).and_then(|base| base.join(target)) {
         Ok(joined) if joined.host_str() == Some("site.invalid") => {
-            redirect(code, &joined[url::Position::BeforePath..])
+            redirect_with_query(code, &joined[url::Position::BeforePath..], query)
         }
         _ => StatusCode::BAD_REQUEST.into_response(),
     }
+}
+
+fn redirect_with_query(code: StatusCode, target: &str, query: Option<&str>) -> Response {
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+        return redirect(code, target);
+    };
+    // Append after URL resolution so the original query stays byte-for-byte intact.
+    let (base, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
+    let separator = match base.split_once('?') {
+        None => "?",
+        Some((_, "")) => "",
+        Some(_) => "&",
+    };
+    redirect(code, &format!("{base}{separator}{query}{fragment}"))
 }
 
 pub(super) fn redirect(code: StatusCode, target: &str) -> Response {
@@ -787,15 +802,44 @@ mod tests {
     }
 
     #[test]
-    fn resolves_configured_redirects_against_the_requested_directory() {
-        let uri = "/old/page?drop=1".parse().unwrap();
+    fn configured_redirects_resolve_relative_paths_and_preserve_queries() {
+        let uri: axum::http::Uri = "/old/page?foo=bar".parse().unwrap();
         for (target, expected) in [
-            ("portfolio", "/old/portfolio"),
-            ("../portfolio?lang=fr", "/portfolio?lang=fr"),
-            ("/new", "/new"),
-            ("https://example.org/new", "https://example.org/new"),
+            ("portfolio", "/old/portfolio?foo=bar"),
+            ("../portfolio?lang=fr#bio", "/portfolio?lang=fr&foo=bar#bio"),
+            ("/new", "/new?foo=bar"),
+            ("/new?", "/new?foo=bar"),
+            ("/new#part?x", "/new?foo=bar#part?x"),
+            ("//example.org/new", "//example.org/new?foo=bar"),
+            (
+                "https://example.org/new?foo=1#top",
+                "https://example.org/new?foo=1&foo=bar#top",
+            ),
         ] {
-            let response = site_redirect(&uri, StatusCode::TEMPORARY_REDIRECT, target);
+            let response = site_redirect(
+                uri.path(),
+                uri.query(),
+                StatusCode::TEMPORARY_REDIRECT,
+                target,
+            );
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(response.headers()[header::LOCATION], expected);
+        }
+    }
+
+    #[test]
+    fn redirects_keep_raw_query_values_and_skip_empty_queries() {
+        for (query, expected) in [
+            (
+                Some("q=a+b%20c&flag&q=%2f"),
+                "/new?x=1&q=a+b%20c&flag&q=%2f#top",
+            ),
+            (Some(""), "/new?x=1#top"),
+            (None, "/new?x=1#top"),
+        ] {
+            let response =
+                site_redirect("/old", query, StatusCode::MOVED_PERMANENTLY, "/new?x=1#top");
+            assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
             assert_eq!(response.headers()[header::LOCATION], expected);
         }
     }
