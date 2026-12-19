@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Private site · {{host}}</title>
+    <style>
+      :root { color-scheme: dark; font: 100%/1.5 system-ui, sans-serif; color: #fafafa; background: #131415 }
+      * { box-sizing: border-box }
+      body {
+        margin: 0; min-height: 100vh; min-height: 100svh; padding: 2rem 1.5rem;
+        display: grid; place-items: center;
+        background: radial-gradient(ellipse at 50% 25%, #242629, transparent 70%);
+      }
+      main { width: min(100%, 21rem); min-width: 0 }
+      header { text-align: center; margin-bottom: 2rem }
+      svg { display: block; width: min(100%, 42svh); margin: 0 auto }
+      h1 { font-size: 1.75rem; letter-spacing: -.035em; line-height: 1.2; margin: 1rem 0 .4rem }
+      p { margin: 0; color: #b6b9c0; overflow-wrap: anywhere }
+      label { display: block; font-size: .9rem; font-weight: 550; margin-bottom: .45rem }
+      input, button { width: 100%; font: inherit; border: 1px solid #616469; border-radius: .55rem; padding: .75rem 1rem }
+      input { background: #101112; color: white }
+      :focus-visible { outline: 2px solid #ffff48; outline-offset: 3px }
+      input[aria-invalid=true] { border-color: #ff948c }
+      #error:empty { display: none }
+      #error { color: #ffaaa3; font-size: .9rem; margin-top: .6rem }
+      button { margin-top: 1.25rem; cursor: pointer; background: #ff0; color: #151515; font-weight: 650; border-color: transparent }
+      button:hover { background: #ffff70 }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div aria-hidden="true">{{satellite}}</div>
+        <h1>Private site</h1>
+        <p>{{host}}</p>
+      </header>
+      <form method="post" action="{{action}}">
+        <input type="hidden" name="next" value="{{next}}">
+        <label for="password">Site password</label>
+        <input id="password" type="password" name="password" autocomplete="current-password"
+               aria-invalid="{{invalid}}" aria-describedby="error" required autofocus>
+        <p id="error" role="alert">{{error}}</p>
+        <button type="submit">Unlock site</button>
+      </form>
+      <!-- Keep fragments in the browser across the POST and redirect. -->
+      <script>document.forms[0].action += location.hash</script>
+    </main>
+  </body>
+</html>

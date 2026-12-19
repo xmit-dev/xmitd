@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 320" fill="none">
+  <!-- This file is a CSS background image, so its animations live here: page styles can't reach inside it. -->
+  <style>
+    .bob { animation: bob 5.5s ease-in-out infinite alternate; }
+    .sway { transform-origin: 220px 176px; animation: sway 8s ease-in-out infinite alternate; }
+    @keyframes bob { from { transform: translate(-2px, -5px); } to { transform: translate(2px, 5px); } }
+    @keyframes sway { from { transform: rotate(-2.5deg); } to { transform: rotate(2deg); } }
+
+    /* Reflections hold their angle while the satellite sways, and slide across the glass like a glint would. */
+    .glare, .glint { animation: 8s ease-in-out infinite alternate; }
+    .glare { transform-origin: -3px 2.5px; animation-name: glare; }
+    /* Overlay lights up the grid lines it crosses much more than the dark glass, so it reads as light on the panel.
+       It sits on the clipped group: a clip makes its own layer, and a blend inside it would see only the streak. */
+    .sheen { mix-blend-mode: overlay; }
+    /* Both panels are copies of one drawing, which page selectors can't reach into, but custom properties
+       inherit into the copies: the left panel, facing the light, swaps the moving glare for a full sheen. */
+    .glare { display: var(--glare, inline); }
+    .full-sheen { display: var(--full-sheen, none); }
+    .lit { --glare: none; --full-sheen: inline; }
+    .glint { transform-origin: -6px 1px; animation-name: glint; }
+    @keyframes glare { from { transform: translateX(-12px) rotate(2.5deg); } to { transform: translateX(12px) rotate(-2deg); } }
+    @keyframes glint { from { transform: translate(-2.5px, -1px) rotate(2.5deg); } to { transform: translate(2px, 1px) rotate(-2deg); } }
+
+    .twinkle { transform-box: fill-box; transform-origin: center; animation: twinkle 0.75s ease-in-out infinite; }
+    .twinkle:nth-child(2n) { animation-duration: 0.9s; animation-delay: -0.3s; }
+    .twinkle:nth-child(3n) { animation-duration: 0.5s; animation-delay: -0.4s; }
+    .twinkle:nth-child(5n) { animation-duration: 1s; animation-delay: -0.15s; }
+    @keyframes twinkle { 50% { opacity: 0.8; transform: scale(0.9); } }
+
+    /* No script runs in an image, so a long cycle of uneven gaps (5.5–9s) stands in for random blinks. */
+    .eyes { transform-box: fill-box; transform-origin: center; animation: blink 37s linear infinite; }
+    @keyframes blink {
+      5.41%, 5.89%, 22.97%, 23.46%, 43.24%, 43.73%, 58.11%, 58.59%, 81.08%, 81.57% { transform: scaleY(1); }
+      5.65%, 23.22%, 43.49%, 58.35%, 81.32% { transform: scaleY(0.15); }
+    }
+
+    /* One dim shooting star crosses a different patch of sky after each uneven gap (10.5–19s). */
+    .meteor { opacity: 0; animation: meteor 58.5s linear infinite; }
+    @keyframes meteor {
+      0% { opacity: 0; transform: translate(400px, 30px); }
+      6.84% { opacity: 0; transform: translate(400px, 30px); }
+      7.18%, 7.86% { opacity: 0.45; }
+      8.38% { opacity: 0; transform: translate(230px, 92px); }
+      27.35% { opacity: 0; transform: translate(190px, 20px); }
+      27.69%, 28.38% { opacity: 0.45; }
+      28.89% { opacity: 0; transform: translate(20px, 82px); }
+      56.41% { opacity: 0; transform: translate(420px, 210px); }
+      56.75%, 57.44% { opacity: 0.45; }
+      57.95% { opacity: 0; transform: translate(250px, 272px); }
+      74.36% { opacity: 0; transform: translate(210px, 240px); }
+      74.7%, 75.38% { opacity: 0.45; }
+      75.9% { opacity: 0; transform: translate(40px, 302px); }
+      100% { opacity: 0; transform: translate(400px, 30px); }
+    }
+
+    /* Waves start at the receiver knob and spread out, one after the other. */
+    .wave { animation: broadcast 2.4s linear infinite; }
+    .wave:nth-child(2) { animation-delay: -0.8s; }
+    .wave:nth-child(3) { animation-delay: -1.6s; }
+    @keyframes broadcast {
+      from { transform: scale(0.4); opacity: 0; stroke-width: 5px; }
+      20% { opacity: 1; }
+      to { transform: scale(1.55); opacity: 0; stroke-width: 3px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .bob, .sway, .glare, .glint, .twinkle, .eyes, .wave, .meteor { animation: none; }
+    }
+  </style>
+  <defs>
+    <path id="star" d="M0-12C1-3 3-1 10 0 3 1 1 3 0 12-1 3-3 1-10 0-3-1-1-3 0-12Z"/>
+    <g id="wing">
+      <!-- The back is the front frame (corner radius 4) pushed up and right, with the same rounded corners;
+           the diagonal edges touch both corner curves. -->
+      <path d="M-52.83-29.83L-46.33-36.33A4 4 0 0 1-43.5-37.5H49A4 4 0 0 1 53-33.5V27A4 4 0 0 1 51.83 29.83L46.83 34.83A4 4 0 0 1 44 36H-50A4 4 0 0 1-54 32V-27A4 4 0 0 1-52.83-29.83Z" fill="#92948e" stroke="none"/>
+      <path d="M-52.83-29.83L-46.33-36.33A4 4 0 0 1-43.5-37.5H49A4 4 0 0 1 51.83-36.33L46.83-29.83 44-31H-50Z" fill="url(#panel-fold)" stroke="none"/>
+      <!-- The outline goes over the top bevel, so the bevel ends under it; the top edge
+           sits 1.5 higher than the side so the outline's inner half doesn't narrow the bevel. -->
+      <path d="M-52.83-29.83L-46.33-36.33A4 4 0 0 1-43.5-37.5H49A4 4 0 0 1 53-33.5V27A4 4 0 0 1 51.83 29.83L46.83 34.83A4 4 0 0 1 44 36H-50A4 4 0 0 1-54 32V-27A4 4 0 0 1-52.83-29.83Z"/>
+      <rect x="-54" y="-31" width="102" height="67" rx="4" fill="#e1e2d9"/>
+      <rect x="-48" y="-25" width="90" height="55" rx="1" fill="#343a45" stroke="none"/>
+      <path d="M-30-25v55m18-55v55M6-25v55m18-55v55M-48-7h90M-48 12h90" stroke="#78828a" stroke-width="1.6"/>
+      <g class="sheen" clip-path="url(#glass)">
+        <path class="glare" d="M22.1-35H150V40H-31.1z" fill="#fff" fill-opacity=".6" stroke="none"/>
+        <rect class="full-sheen" x="-48" y="-25" width="90" height="55" fill="#fff" fill-opacity=".6" stroke="none"/>
+      </g>
+      <!-- The glass border goes last, so the grid lines and the sheen end under it. -->
+      <rect x="-48" y="-25" width="90" height="55" rx="1" stroke-width="2"/>
+    </g>
+    <clipPath id="glass"><rect x="-47" y="-24" width="88" height="53"/></clipPath>
+    <clipPath id="screen"><rect x="-45" y="-26" width="78" height="54" rx="16"/></clipPath>
+  </defs>
+
+  <!-- Each star sits in its own group: an animated transform would replace a transform attribute. -->
+  <g>
+    <g class="twinkle" fill="#ff0"><use href="#star" transform="translate(71 118) scale(1.05)"/></g>
+    <g class="twinkle" fill="#efefe5"><use href="#star" transform="translate(387 64) scale(.7)"/></g>
+    <rect class="twinkle" x="98" y="71" width="4" height="4" fill="#efefe5"/>
+    <g class="twinkle" fill="#ff0"><use href="#star" transform="translate(361 228) scale(.8)"/></g>
+    <rect class="twinkle" x="34" y="157" width="3" height="3" fill="#efefe5"/>
+    <g class="twinkle" fill="#efefe5"><use href="#star" transform="translate(185 275) scale(.65)"/></g>
+    <rect class="twinkle" x="286" y="272" width="4" height="4" fill="#efefe5"/>
+    <g class="twinkle" fill="#ff0"><use href="#star" transform="translate(291 52) scale(.6)"/></g>
+    <rect class="twinkle" x="229" y="54" width="3" height="3" fill="#efefe5"/>
+    <rect class="twinkle" x="397" y="180" width="4" height="4" fill="#efefe5"/>
+  </g>
+
+  <!-- The shooting star's head is at its origin; the tail trails up and to the right. -->
+  <defs>
+    <!-- Each panel's top bevel fades into its side colour across the fold (51.83,-36.33)–(46.83,-29.83). -->
+    <linearGradient id="panel-fold" gradientUnits="userSpaceOnUse" x1="42.99" y1="-37.96" x2="49.33" y2="-33.08">
+      <stop offset="0" stop-color="#fffff4"/>
+      <stop offset="1" stop-color="#92948e"/>
+    </linearGradient>
+    <!-- The body's top fades into its side colour across the fold (57,-49)–(42,-35), perpendicular to it. -->
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="41.3" y1="-50.8" x2="49.5" y2="-42">
+      <stop offset="0" stop-color="#fffef2"/>
+      <stop offset="1" stop-color="#92958f"/>
+    </linearGradient>
+    <linearGradient id="meteor-tail" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="56" y2="-20">
+      <stop offset="0" stop-color="#efefe5"/>
+      <stop offset="1" stop-color="#efefe5" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g class="meteor">
+    <path d="M0 0L56-20" stroke="url(#meteor-tail)" stroke-width="1.6" stroke-linecap="round"/>
+    <circle r="1.3" fill="#efefe5"/>
+  </g>
+
+  <g class="bob"><g class="sway">
+  <g transform="translate(220 176) rotate(-17)" stroke="#10110f" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <!-- The wings share an axle, projection and cell grid. -->
+    <g transform="skewX(5)">
+      <rect x="-96" y="-8" width="192" height="16" fill="#a2a59e"/>
+      <path d="M-94-4H94" stroke="#f8f8ef"/>
+      <!-- Both arms span 28 between body and panel (the body's side sticks out 2 further right than its front
+           does left), with each connector centered on its arm: 6 of grey on either side. -->
+      <path d="M-82-13h16v26h-16z" fill="#ffdf41"/>
+      <use href="#wing" x="-141" class="lit"/>
+      <use href="#wing" x="144"/>
+
+      <!-- Receiver and chassis -->
+      <path d="M-16-48v-25H2v25" fill="#aaa99d"/>
+      <path d="M-27.5 47v12h43V47" fill="#949792"/>
+      <rect x="-31.5" y="58" width="51" height="9" rx="4" fill="#e8e8d9"/>
+      <!-- The top highlight has no outline of its own: it fades into the side face's shade at the fold,
+           and the body's outline goes over it. -->
+      <path d="M-53-37l14-13q6-6 15-6h65q21 0 21 21v55q0 11-7 18L41 51Z" fill="#92958f" stroke="none"/>
+      <path d="M-54-36l15-14q6-6 15-6h65q10 0 16 7L42-35Z" fill="url(#fold)" stroke="none"/>
+      <path d="M-53-37l14-13q6-6 15-6h65q21 0 21 21v55q0 11-7 18L41 51Z"/>
+      <!-- Side vents sit above the right arm, whose base covers the middle of this face. -->
+      <path d="M53-28l4-4m-4 12 4-4m-4 12 4-4" stroke-width="2"/>
+      <rect x="-60" y="-43" width="108" height="100" rx="21" fill="#f7f7ed"/>
+      <rect x="-46" y="-27" width="80" height="56" rx="17" fill="#1e201f"/>
+      <g clip-path="url(#screen)">
+        <path class="glint" d="M-39-12q2-9 12-9h9" stroke="#fff" stroke-opacity=".2" stroke-width="3.5"/>
+      </g>
+      <path d="M-39 40h14m-8 5h8" stroke-width="2"/>
+      <circle cx="23" cy="41" r="4" fill="#ff0" stroke-width="2"/>
+
+      <!-- A little LED face -->
+      <g stroke="#ff0">
+        <path class="eyes" d="M-26-5v10M14-5v10" stroke-width="7"/>
+        <path d="M-13 9q7 9 14 0" stroke-width="3.5"/>
+      </g>
+      <path d="M-31 14h6m38 0h6" stroke="#ffad87" stroke-width="3.5"/>
+
+      <!-- The right arm comes out of the body's side face, so its base is drawn over the body,
+           with the connector on top of it again. -->
+      <rect x="58" y="-8" width="12" height="16" fill="#a2a59e" stroke="none"/>
+      <path d="M59.5-4H70" stroke="#f8f8ef"/>
+      <path d="M70-8H58V8H70"/>
+      <path d="M68-13h16v26H68z" fill="#ffdf41"/>
+    </g>
+
+    <g transform="translate(-16 -78) rotate(-17)">
+      <path d="M-41-8C-35 33 35 33 41-8" fill="#b3b5ad"/>
+      <ellipse cy="-8" rx="41" ry="13" fill="#fffff7"/>
+      <ellipse cy="-8" rx="32" ry="7" fill="#c6c6bb" stroke-width="2"/>
+      <path d="M0-8v-25" stroke="#f7f7ed" stroke-width="5"/>
+      <circle cy="-34" r="7" fill="#ff0" stroke-width="2.5"/>
+      <!-- Without motion, the first two waves rest where the static drawing had them. -->
+      <g transform="translate(0 -34)" stroke="#ff0" stroke-width="4">
+        <path class="wave" d="M-21-24Q0-39 21-24" transform="scale(.55)" stroke-width="7"/>
+        <path class="wave" d="M-21-24Q0-39 21-24"/>
+        <path class="wave" d="M-21-24Q0-39 21-24" opacity="0"/>
+      </g>
+    </g>
+  </g>
+  </g></g>
+</svg>

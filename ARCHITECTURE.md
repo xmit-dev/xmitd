@@ -44,6 +44,17 @@ the router, and sets `X-Real-IP` from the connection peer. HTTPS responses
 advertise HTTP/3 through `Alt-Svc`. The hostname selects the publishing API,
 admin, hosted site, found.as issuer, 0pw or FastDNS.
 
+[Password-protected sites](src/native/site_auth.rs) serve a password form
+before site redirects, form handling, files or preview authorization. Hosted
+sites reserve `POST /.xmit/unlock` for this form. Success redirects to the
+requested page and sets a secure, HTTP-only host cookie for 24 hours. Its
+signature covers the site, host, expiry and current password. Protected
+responses use `Cache-Control: private, no-store`.
+
+All edges should share `XMIT_WEBAUTHN_SECRET` so they accept the same site
+cookies. Without it, a standalone process generates a key at startup and
+its site sessions expire on restart.
+
 [Site redirects](src/native/public.rs) resolve relative targets against the
 request path, then append the original nonempty query after any target
 parameters and before the fragment. Repeated keys and percent escapes survive.

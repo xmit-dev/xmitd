@@ -24,6 +24,7 @@ mod preview;
 pub(super) mod preview_fixture;
 mod public;
 mod remove;
+mod site_auth;
 mod tickets;
 mod transaction;
 mod zeropw;
@@ -76,6 +77,7 @@ pub(super) struct Native {
     certificate_jobs: mpsc::Sender<certificates::LaunchCertificate>,
     key_polls: Arc<Semaphore>,
     auth_key: Option<Arc<ring::hmac::Key>>,
+    site_auth_key: Arc<ring::hmac::Key>,
     resolver: Option<SocketAddr>,
 }
 
@@ -312,6 +314,15 @@ pub async fn serve(direct: bool) -> Result<()> {
             )))
         })
         .transpose()?;
+    // Share site sessions across edges when configured. Standalone servers
+    // without WebAuthn still need a secret, even for read-only hosting.
+    let site_auth_key = match &auth_key {
+        Some(key) => key.clone(),
+        None => Arc::new(ring::hmac::Key::new(
+            ring::hmac::HMAC_SHA256,
+            &auth::random()?,
+        )),
+    };
     let certificate_jobs = certificates::launch_queue(catalog.clone(), hostname.clone());
     let state = Native {
         catalog,
@@ -345,6 +356,7 @@ pub async fn serve(direct: bool) -> Result<()> {
         certificate_jobs,
         key_polls: Arc::new(Semaphore::new(128)),
         auth_key,
+        site_auth_key,
         resolver: env::var("XMIT_RECURSOR")
             .ok()
             .map(|value| value.parse())

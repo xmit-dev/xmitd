@@ -11,10 +11,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::DateTime;
 use ciborium::Value;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -25,7 +22,7 @@ use subtle::ConstantTimeEq;
 use super::{
     Native, Row,
     content::{self, Content},
-    now, object,
+    now, object, site_auth,
 };
 use crate::{
     bundle::{Hash, Node},
@@ -222,26 +219,51 @@ async fn response(
     let Some(record) = app.record(&format!("/s/{site}")).await? else {
         return Ok(not_found(method));
     };
+    let password = legacy::field(&record.value, 4)
+        .map(|settings| legacy::text(settings, 2))
+        .unwrap_or("");
+    let auth = site_auth::SiteAuth {
+        key: &app.site_auth_key,
+        host: &host,
+        site,
+        password,
+    };
+    let protected = !password.is_empty();
+    let unlock = method == Method::POST && path == site_auth::UNLOCK;
     let live = pinned.is_none();
-    let result = site_response(
-        app, uri, method, headers, body, &host, &path, site, pinned, record,
-    )
-    .await;
+    let mut response = if unlock {
+        // Never forward a password to a deployed form, even if protection
+        // was removed or another tab signed in while the form was open.
+        auth.unlock(&app.public_origin(&host), headers, body).await
+    } else if protected && !auth.authorized(headers) {
+        auth.prompt(method, uri)
+    } else {
+        site_response(
+            app, uri, method, headers, body, &host, &path, site, pinned, record,
+        )
+        .await?
+    };
+    if protected || unlock {
+        // Apply after site-defined headers, including on redirects and ranges.
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
     if live
         && app.writable
         && let Some(analytics) = &app.analytics
-        && let Ok(response) = &result
     {
         analytics.log(
             site,
             &host,
             &path,
             headers,
-            response,
+            &response,
             method == Method::HEAD,
         );
     }
-    result
+    Ok(response)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -257,17 +279,6 @@ async fn site_response(
     pinned: Option<Hash>,
     record: super::Row,
 ) -> Result<Response> {
-    let password = legacy::field(&record.value, 4)
-        .map(|settings| legacy::text(settings, 2))
-        .unwrap_or("");
-    if !password.is_empty() && !authorized(headers, password) {
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Basic")],
-        )
-            .into_response());
-    }
-
     if let Some(hash) = &pinned {
         let hash = hex::encode(hash);
         if let Some((offered, rest)) = uri
@@ -472,29 +483,6 @@ fn asset_content_type(name: &str, status: StatusCode) -> String {
     } else {
         mime.to_string()
     }
-}
-
-fn authorized(headers: &HeaderMap, password: &str) -> bool {
-    let Some((scheme, value)) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split_once(' '))
-    else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return false;
-    }
-    STANDARD
-        .decode(value)
-        .ok()
-        .and_then(|bytes| {
-            bytes
-                .iter()
-                .position(|&b| b == b':')
-                .map(|i| bool::from(bytes[i + 1..].ct_eq(password.as_bytes())))
-        })
-        .unwrap_or_default()
 }
 
 pub(super) fn site_redirect(
