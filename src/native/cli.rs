@@ -16,6 +16,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use futures_util::{Stream, TryStreamExt};
+use object_store::{GetOptions, ObjectStore};
 use serde_json::json;
 
 use super::{Native, Row, missing_parts, now};
@@ -476,32 +477,47 @@ async fn dispatch(app: &Native, action: &str, request: &Value) -> Result<Value> 
             let bytes = app.bytes(id, "b", &hash).await?.context("Missing bundle")?;
             Ok(success([(5, Value::Bytes(bytes.to_vec()))]))
         }
-        "dl/parts" => {
-            let parts = legacy::field(request, 6)
-                .and_then(Value::as_array)
-                .context("Missing part hashes")?;
-            let mut seen = HashSet::new();
-            let mut result = Vec::new();
-            let mut size = 0;
-            for hash in parts {
-                let hash: Hash = hash
-                    .as_bytes()
-                    .and_then(|b| b.as_slice().try_into().ok())
-                    .context("Invalid part hash")?;
-                if !seen.insert(hash) {
-                    continue;
-                }
-                let bytes = app.bytes(id, "p", &hash).await?.context("Missing part")?;
-                size += bytes.len();
-                result.push(Value::Bytes(bytes.to_vec()));
-                if size > MAX_CLI_BODY {
-                    break;
-                }
-            }
-            Ok(success([(5, Value::Array(result))]))
-        }
+        "dl/parts" => download_parts(app.objects.as_ref(), id, request).await,
         _ => bail!("Unknown xmit/0 method"),
     }
+}
+
+async fn download_parts(store: &dyn ObjectStore, site: u64, request: &Value) -> Result<Value> {
+    let hashes = legacy::field(request, 6)
+        .and_then(Value::as_array)
+        .context("Missing part hashes")?;
+    // Field 7 is an optional uncompressed byte budget. The manifest contains
+    // only hashes, so the client cannot determine batch sizes in advance.
+    let mut remaining = match legacy::id(request, 7) {
+        0 => MAX_CLI_BODY as u64,
+        limit => limit.min(MAX_CLI_BODY as u64),
+    };
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for hash in hashes {
+        let hash: Hash = hash
+            .as_bytes()
+            .and_then(|b| b.as_slice().try_into().ok())
+            .context("Invalid part hash")?;
+        if !seen.insert(hash) {
+            continue;
+        }
+        let path = super::object(site, "p", &hash);
+        let part = super::get_object(store, &path, GetOptions::default())
+            .await?
+            .context("Missing part")?;
+        // Check the GET metadata before buffering the body. Always return the
+        // first part, even if it alone exceeds the requested budget.
+        if !result.is_empty() && part.meta.size > remaining {
+            break;
+        }
+        remaining = remaining.saturating_sub(part.meta.size);
+        result.push(Value::Bytes(part.bytes().await?.to_vec()));
+        if remaining == 0 {
+            break;
+        }
+    }
+    Ok(success([(5, Value::Array(result))]))
 }
 
 fn success<const N: usize>(fields: [(u64, Value); N]) -> Value {
@@ -643,4 +659,44 @@ async fn finalize(app: &Native, key: &Key, site: &Site, hash: &Hash) -> Result<O
         )
     };
     Ok(Some(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use object_store::{ObjectStoreExt, memory::InMemory};
+
+    use super::*;
+    use crate::native::object;
+
+    #[tokio::test]
+    async fn download_budget_returns_whole_distinct_parts_in_order() -> Result<()> {
+        let store = InMemory::new();
+        let mut hashes = Vec::new();
+        for data in ["one", "two", "three"] {
+            let hash = *blake3::hash(data.as_bytes()).as_bytes();
+            store.put(&object(42, "p", &hash), data.into()).await?;
+            hashes.push(Value::Bytes(hash.to_vec()));
+        }
+        hashes.insert(1, hashes[0].clone());
+
+        for (limit, expected) in [
+            (None, vec!["one", "two", "three"]),
+            (Some(1u64), vec!["one"]),
+            (Some(5), vec!["one"]),
+            (Some(6), vec!["one", "two"]),
+            (Some(7), vec!["one", "two"]),
+        ] {
+            let mut request = legacy::object([(6, Value::Array(hashes.clone()))]);
+            if let Some(limit) = limit {
+                legacy::insert_field(&mut request, 7, limit.into())?;
+            }
+            let response = download_parts(&store, 42, &request).await?;
+            let parts = expected
+                .into_iter()
+                .map(|s| Value::Bytes(s.as_bytes().to_vec()))
+                .collect();
+            assert_eq!(response, success([(5, Value::Array(parts))]));
+        }
+        Ok(())
+    }
 }

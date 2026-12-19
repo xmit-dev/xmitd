@@ -90,6 +90,12 @@ browser upload paths check up to eight distinct parts at a time per request.
 The browser stores identical file contents once per batch. A launch selects
 the live upload.
 
+The [CLI download endpoint](src/native/cli.rs) returns distinct parts in
+request order and compresses the entire response with the request's codec.
+On `dl/parts`, optional CBOR field 7 limits the total uncompressed file bytes
+in a response. A larger first file travels alone. Clients request the
+remaining hashes in subsequent batches.
+
 The [HTTP response code](src/native/content.rs) streams hosted files from
 Garage. Single byte ranges use storage range reads. For `HEAD`, the edge
 reads object metadata for an uncompressed file or at most 27 bytes to decode
