@@ -85,11 +85,21 @@ and origin, and reads only the records needed for the requested view.
 Publishing checks the affected versions and updates site, upload, launch
 and domain indexes in one mutation.
 
-Garage stores immutable manifests and file parts by hash. Edits and uploads
-create a new upload from the selected base. A launch selects the live
-upload. Found pages use signed ownership changes and immutable content
-blobs. The FastDNS HTTPS API and authoritative DNS share the same Flower
-record. ClickHouse stores request analytics and SMTP delivers form mail.
+Garage stores immutable manifests and file parts by hash. The CLI and
+browser upload paths check up to eight distinct parts at a time per request.
+The browser stores identical file contents once per batch. A launch selects
+the live upload.
+
+The [HTTP response code](src/native/content.rs) streams hosted files from
+Garage. Single byte ranges use storage range reads. For `HEAD`, the edge
+reads object metadata for an uncompressed file or at most 27 bytes to decode
+the CBOR header of a gzip or Brotli variant. Each encoding has its own ETag.
+A matching ETag for the uncompressed file can be checked directly against
+the manifest.
+
+Found pages use signed ownership changes and immutable content blobs.
+The FastDNS HTTPS API and authoritative DNS share the same Flower record.
+ClickHouse stores request analytics and SMTP delivers form mail.
 
 ## Operations
 

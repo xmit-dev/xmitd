@@ -171,7 +171,20 @@ impl Analytics {
             response_size: if head {
                 0
             } else {
-                response.body().size_hint().exact().unwrap_or(0)
+                response
+                    .body()
+                    .size_hint()
+                    .exact()
+                    .or_else(|| {
+                        response
+                            .headers()
+                            .get(header::CONTENT_LENGTH)?
+                            .to_str()
+                            .ok()?
+                            .parse()
+                            .ok()
+                    })
+                    .unwrap_or(0)
             },
         };
         if self.events.try_send(e).is_err() {

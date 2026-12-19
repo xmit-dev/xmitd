@@ -1,23 +1,24 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use ciborium::Value;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::TryStreamExt;
+use object_store::GetOptions;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-use super::{Native, Row, admin, cli, now};
+use super::{Native, Row, admin, cli, get_object, missing_parts, now, object};
 use crate::{
     ApiError, MAX_EDIT_FILES, Save, Selection, Site, Upload,
-    bundle::{Hash, Node, components},
+    bundle::{Node, components},
     fingerprint, legacy, parse_file_hash, read_edits, response_headers,
 };
 
@@ -152,6 +153,7 @@ async fn file(
     State(app): State<Native>,
     Path(site): Path<u64>,
     Query(selection): Query<Selection>,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let path = components(&selection.path, false).map_err(ApiError::bad)?;
@@ -160,24 +162,30 @@ async fn file(
     let Some(Node::File(hash)) = root.get(path.iter()) else {
         return Err(unavailable());
     };
-    let bytes = app
-        .bytes(site, "p", hash)
+    let options = GetOptions::default().with_head(method == Method::HEAD);
+    let part = get_object(app.objects.as_ref(), &object(site, "p", hash), options)
         .await
         .map_err(ApiError::backend)?
         .ok_or_else(unavailable)?;
-    if selection.text && bytes.len() > 1 << 20 {
+    let size = part.meta.size;
+    if selection.text && size > 1 << 20 {
         return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let name = utf8_percent_encode(path.last().unwrap(), NON_ALPHANUMERIC);
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_LENGTH, &size.to_string()),
             (
                 header::CONTENT_DISPOSITION,
                 &format!("attachment; filename*=UTF-8''{name}"),
             ),
         ],
-        Body::from(bytes),
+        if method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from_stream(part.into_stream())
+        },
     )
         .into_response())
 }
@@ -197,24 +205,12 @@ async fn missing(
         .iter()
         .map(|hash| parse_file_hash(hash.as_bytes()))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    let missing = missing_hashes(&app, site, hashes).await?;
-    Ok(Json(missing.into_iter().map(hex::encode).collect()))
-}
-
-async fn missing_hashes(
-    app: &Native,
-    site: u64,
-    hashes: BTreeSet<Hash>,
-) -> Result<Vec<Hash>, ApiError> {
-    stream::iter(hashes)
-        .map(|hash| async move {
-            Ok::<_, anyhow::Error>((!app.has_part(site, &hash).await?).then_some(hash))
-        })
-        .buffered(8)
-        .try_filter_map(|hash| async move { Ok(hash) })
+    let missing = missing_parts(app.objects.as_ref(), site, hashes)
+        .map_ok(hex::encode)
         .try_collect()
         .await
-        .map_err(ApiError::backend)
+        .map_err(ApiError::backend)?;
+    Ok(Json(missing))
 }
 
 async fn save(
@@ -291,16 +287,21 @@ async fn save_files(
 
         let mut node = root(&app, site, &state, save.upload).await?;
         if written.is_none() {
-            let supplied: BTreeSet<_> = edits
+            let supplied: BTreeMap<_, _> = edits
                 .values()
-                .filter_map(|file| file.contents.as_ref().map(|_| file.hash))
+                .filter_map(|file| file.contents.as_ref().map(|bytes| (file.hash, bytes)))
                 .collect();
             let references = edits
                 .values()
-                .filter_map(|file| (!supplied.contains(&file.hash)).then_some(file.hash))
+                .filter_map(|file| (!supplied.contains_key(&file.hash)).then_some(file.hash))
                 .collect();
             // The storage fence above keeps verified parts available through commit.
-            if !missing_hashes(&app, site, references).await?.is_empty() {
+            if std::pin::pin!(missing_parts(app.objects.as_ref(), site, references))
+                .try_next()
+                .await
+                .map_err(ApiError::backend)?
+                .is_some()
+            {
                 return Err(ApiError(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "Upload the missing file contents",
@@ -318,7 +319,7 @@ async fn save_files(
                 return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
             }
             let hash = *blake3::hash(&manifest).as_bytes();
-            for contents in edits.values().filter_map(|file| file.contents.as_ref()) {
+            for contents in supplied.into_values() {
                 cli::store_part(&app, site, contents.clone())
                     .await
                     .map_err(ApiError::backend)?;

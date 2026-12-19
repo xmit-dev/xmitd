@@ -22,7 +22,11 @@ use regex::Regex;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
-use super::{Native, Row, now};
+use super::{
+    Native, Row,
+    content::{self, Content},
+    now, object,
+};
 use crate::{
     bundle::{Hash, Node},
     legacy,
@@ -121,7 +125,9 @@ async fn response(
     if super::preview::is_retired(&host, &app.hostname) {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let path = percent_decode_str(uri.path()).decode_utf8()?;
+    let Ok(path) = percent_decode_str(uri.path()).decode_utf8() else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
     if let Some(token) = path.strip_prefix("/.well-known/acme-challenge/") {
         if token == "xmit" {
             return Ok(app.hostname.clone().into_response());
@@ -375,35 +381,29 @@ async fn site_response(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
 
-    let range_requested = headers.get(header::RANGE).is_some();
-    let accept = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
     let mut selected = None;
-    for (encoding, kind) in [("br", "B"), ("gzip", "z")] {
-        if range_requested || !accept_encoding(accept, encoding) {
-            continue;
+    for encoding in content::encodings(method, headers) {
+        if encoding == "identity" {
+            selected = Some((
+                encoding,
+                Content::Stored(app.objects.as_ref(), object(site, "p", &hash)),
+            ));
+            break;
         }
-        if let Some(bytes) = app.bytes(site, kind, &hash).await?
-            && let Ok(value) = legacy::decode(&bytes)
-            && !legacy::field(&value, 1)
-                .and_then(Value::as_bool)
-                .unwrap_or_default()
-            && let Some(data) = legacy::field(&value, 2).and_then(Value::as_bytes)
+        let kind = if encoding == "br" { "B" } else { "z" };
+        if let Some(data) = Content::compressed(
+            app.objects.as_ref(),
+            &object(site, kind, &hash),
+            method == Method::HEAD,
+        )
+        .await?
         {
-            selected = Some((encoding, bytes::Bytes::copy_from_slice(data)));
+            selected = Some((encoding, data));
             break;
         }
     }
-    let (encoding, data) = match selected {
-        Some(pair) => pair,
-        None => (
-            "identity",
-            app.bytes(site, "p", &hash)
-                .await?
-                .context("Active deployment part unavailable")?,
-        ),
+    let Some((encoding, data)) = selected else {
+        return Ok(content::not_acceptable());
     };
     let tag = format!("\"{}-{}\"", encoding, URL_SAFE_NO_PAD.encode(hash));
     let mut response_headers = HeaderMap::new();
@@ -444,15 +444,7 @@ async fn site_response(
     }
     custom_headers(&mut response_headers, &cfg, path);
 
-    content_response(
-        method,
-        headers,
-        response_headers,
-        code,
-        data,
-        &tag,
-        modified,
-    )
+    data.respond(method, headers, response_headers, code).await
 }
 
 fn asset_content_type(name: &str, status: StatusCode) -> String {
@@ -467,71 +459,6 @@ fn asset_content_type(name: &str, status: StatusCode) -> String {
     } else {
         mime.to_string()
     }
-}
-
-pub(super) fn content_response(
-    method: &Method,
-    headers: &HeaderMap,
-    mut response_headers: HeaderMap,
-    mut code: StatusCode,
-    data: bytes::Bytes,
-    tag: &str,
-    modified: Option<std::time::SystemTime>,
-) -> Result<Response> {
-    let not_modified = if let Some(tags) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    {
-        tags.split(',')
-            .any(|t| t.trim() == "*" || t.trim().trim_start_matches("W/") == tag)
-    } else {
-        modified
-            .zip(
-                headers
-                    .get(header::IF_MODIFIED_SINCE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| httpdate::parse_http_date(s).ok()),
-            )
-            .is_some_and(|(modified, since)| modified <= since)
-    };
-    if code == StatusCode::OK && not_modified {
-        return Ok((StatusCode::NOT_MODIFIED, response_headers).into_response());
-    }
-
-    let length = data.len();
-    let response_data = if code == StatusCode::OK
-        && let Some(range) = headers.get(header::RANGE)
-        && headers
-            .get(header::IF_RANGE)
-            .is_none_or(|range| range.to_str().ok() == Some(tag))
-    {
-        if let Some((start, end)) = one_range(range.to_str().unwrap_or(""), length) {
-            code = StatusCode::PARTIAL_CONTENT;
-            response_headers.insert(
-                header::CONTENT_RANGE,
-                HeaderValue::from_str(&format!("bytes {start}-{end}/{length}"))?,
-            );
-            data.slice(start..=end)
-        } else {
-            response_headers.insert(
-                header::CONTENT_RANGE,
-                HeaderValue::from_str(&format!("bytes */{length}"))?,
-            );
-            return Ok((StatusCode::RANGE_NOT_SATISFIABLE, response_headers).into_response());
-        }
-    } else {
-        data
-    };
-    response_headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&response_data.len().to_string())?,
-    );
-    let body = if method == Method::HEAD {
-        Body::empty()
-    } else {
-        Body::from(response_data)
-    };
-    Ok((code, response_headers, body).into_response())
 }
 
 fn authorized(headers: &HeaderMap, password: &str) -> bool {
@@ -754,35 +681,6 @@ fn custom_headers(headers: &mut HeaderMap, cfg: &Config, path: &str) {
             }
         }
     }
-}
-
-pub(super) fn accept_encoding(accept: &str, encoding: &str) -> bool {
-    accept.split(',').any(|entry| {
-        let mut parts = entry.trim().split(';');
-        parts.next() == Some(encoding)
-            && !parts.any(|part| {
-                part.trim()
-                    .strip_prefix("q=")
-                    .and_then(|q| q.parse::<f32>().ok())
-                    .is_some_and(|q| q <= 0.0)
-            })
-    })
-}
-
-fn one_range(range: &str, size: usize) -> Option<(usize, usize)> {
-    let last = size.checked_sub(1)?;
-    let (left, right) = range.strip_prefix("bytes=")?.split_once('-')?;
-    if left.is_empty() {
-        let count: usize = right.parse().ok()?;
-        return (count > 0).then_some((size.saturating_sub(count), last));
-    }
-    let start = left.parse().ok()?;
-    let end = if right.is_empty() {
-        last
-    } else {
-        right.parse::<usize>().ok()?.min(last)
-    };
-    (start <= end).then_some((start, end))
 }
 
 #[cfg(test)]

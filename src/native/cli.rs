@@ -15,9 +15,10 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use futures_util::{Stream, TryStreamExt};
 use serde_json::json;
 
-use super::{Native, Row, now};
+use super::{Native, Row, missing_parts, now};
 use crate::{
     bundle::{Hash, Node},
     legacy,
@@ -343,16 +344,18 @@ pub(super) async fn store_part(app: &Native, site: u64, bytes: Bytes) -> Result<
     app.store(site, "p", &hash, bytes).await
 }
 
-async fn missing(app: &Native, site: u64, node: &Node) -> Result<Value> {
+fn missing(app: &Native, site: u64, node: &Node) -> impl Stream<Item = Result<Hash>> {
     let mut hashes = BTreeSet::new();
     node.hashes(&mut hashes);
-    let mut missing = Vec::new();
-    for hash in hashes {
-        if !app.has_part(site, &hash).await? {
-            missing.push(Value::Bytes(hash.to_vec()));
-        }
-    }
-    Ok(Value::Array(missing))
+    missing_parts(app.objects.as_ref(), site, hashes)
+}
+
+async fn missing_list(app: &Native, site: u64, node: &Node) -> Result<Value> {
+    missing(app, site, node)
+        .map_ok(|hash| Value::Bytes(hash.to_vec()))
+        .try_collect()
+        .await
+        .map(Value::Array)
 }
 
 async fn dispatch(app: &Native, action: &str, request: &Value) -> Result<Value> {
@@ -407,7 +410,7 @@ async fn dispatch(app: &Native, action: &str, request: &Value) -> Result<Value> 
             if let Some((_, node)) = app.manifest(id, &hash).await? {
                 Ok(success([
                     (5, true.into()),
-                    (6, missing(app, id, &node).await?),
+                    (6, missing_list(app, id, &node).await?),
                 ]))
             } else {
                 Ok(success([]))
@@ -419,7 +422,7 @@ async fn dispatch(app: &Native, action: &str, request: &Value) -> Result<Value> 
                 .context("Missing bundle")?;
             let node = Node::decode(bytes).map_err(anyhow::Error::msg)?;
             let hash = *blake3::hash(bytes).as_bytes();
-            let missing = missing(app, id, &node).await?;
+            let missing = missing_list(app, id, &node).await?;
             app.store(id, "b", &hash, Bytes::copy_from_slice(bytes))
                 .await?;
             Ok(success([(5, Value::Bytes(hash.to_vec())), (6, missing)]))
@@ -438,10 +441,10 @@ async fn dispatch(app: &Native, action: &str, request: &Value) -> Result<Value> 
             let hash = legacy::hash(request, 6).context("Invalid bundle hash")?;
             let (_, node) = app.manifest(id, &hash).await?.context("Missing bundle")?;
             ensure!(
-                missing(app, id, &node)
+                std::pin::pin!(missing(app, id, &node))
+                    .try_next()
                     .await?
-                    .as_array()
-                    .is_some_and(Vec::is_empty),
+                    .is_none(),
                 "Upload has missing parts"
             );
             for _ in 0..RETRIES {

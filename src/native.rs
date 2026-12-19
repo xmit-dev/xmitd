@@ -4,6 +4,7 @@ mod analytics;
 mod auth;
 pub(super) mod certificates;
 mod cli;
+mod content;
 mod dns;
 mod edge;
 pub(super) mod fastdns;
@@ -28,6 +29,7 @@ mod transaction;
 mod zeropw;
 
 use std::{
+    collections::BTreeSet,
     env,
     net::SocketAddr,
     path::Path,
@@ -39,9 +41,10 @@ use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::DefaultBodyLimit};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
+use futures_util::{Stream, StreamExt, TryStreamExt, future, stream};
 use object_store::{
-    ObjectStore, ObjectStoreExt, aws::AmazonS3Builder, local::LocalFileSystem,
-    path::Path as ObjectPath,
+    GetOptions, GetResult, ObjectStore, ObjectStoreExt, aws::AmazonS3Builder,
+    local::LocalFileSystem, path::Path as ObjectPath,
 };
 use tokio::{
     net::TcpListener,
@@ -130,10 +133,10 @@ impl Native {
     }
 
     async fn bytes(&self, site: u64, kind: &str, hash: &Hash) -> Result<Option<bytes::Bytes>> {
-        match self.objects.get(&object(site, kind, hash)).await {
-            Ok(value) => Ok(Some(value.bytes().await?)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error.into()),
+        let path = object(site, kind, hash);
+        match get_object(self.objects.as_ref(), &path, GetOptions::default()).await? {
+            Some(value) => Ok(Some(value.bytes().await?)),
+            None => Ok(None),
         }
     }
 
@@ -142,14 +145,6 @@ impl Native {
             .put(&object(site, kind, hash), value.into())
             .await?;
         Ok(())
-    }
-
-    async fn has_part(&self, site: u64, hash: &Hash) -> Result<bool> {
-        match self.objects.head(&object(site, "p", hash)).await {
-            Ok(_) => Ok(true),
-            Err(object_store::Error::NotFound { .. }) => Ok(false),
-            Err(error) => Err(error.into()),
-        }
     }
 
     async fn manifest(&self, site: u64, hash: &Hash) -> Result<Option<(bytes::Bytes, Node)>> {
@@ -208,6 +203,36 @@ fn guard<'a>(key: &'a str, row: Option<&'a Row>) -> Guard<'a> {
 
 fn object(site: u64, kind: &str, hash: &Hash) -> ObjectPath {
     ObjectPath::from(format!("{site}/{kind}/{}", URL_SAFE_NO_PAD.encode(hash)))
+}
+
+async fn get_object(
+    store: &dyn ObjectStore,
+    path: &ObjectPath,
+    options: GetOptions,
+) -> Result<Option<GetResult>> {
+    match store.get_opts(path, options).await {
+        Ok(value) => Ok(Some(value)),
+        Err(object_store::Error::NotFound { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Keep storage concurrency bounded and preserve hash order in both upload protocols.
+fn missing_parts(
+    store: &dyn ObjectStore,
+    site: u64,
+    hashes: BTreeSet<Hash>,
+) -> impl Stream<Item = Result<Hash>> + '_ {
+    stream::iter(hashes)
+        .map(move |hash| async move {
+            match store.head(&object(site, "p", &hash)).await {
+                Ok(_) => Ok(None),
+                Err(object_store::Error::NotFound { .. }) => Ok(Some(hash)),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .buffered(8)
+        .try_filter_map(future::ok)
 }
 
 fn now() -> u64 {
@@ -415,4 +440,28 @@ fn object_store() -> Result<Arc<dyn ObjectStore>> {
             .with_virtual_hosted_style_request(false)
             .build()?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use object_store::memory::InMemory;
+
+    #[tokio::test]
+    async fn missing_parts_are_ordered_and_scoped_to_the_site() -> Result<()> {
+        let store = InMemory::new();
+        // Cover more than one batch. Only a raw part in this site is sufficient.
+        for (site, kind, id) in [(1, "p", 8), (1, "p", 1), (2, "p", 3), (1, "z", 4)] {
+            store
+                .put(&object(site, kind, &[id; 32]), "data".into())
+                .await?;
+        }
+        let hashes = (0..12).rev().map(|n| [n; 32]).collect();
+        let missing: Vec<_> = missing_parts(&store, 1, hashes)
+            .map_ok(|hash| hash[0])
+            .try_collect()
+            .await?;
+        assert_eq!(missing, [0, 2, 3, 4, 5, 6, 7, 9, 10, 11]);
+        Ok(())
+    }
 }

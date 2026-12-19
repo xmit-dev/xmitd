@@ -10,7 +10,11 @@ use object_store::{ObjectStoreExt, path::Path};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::BTreeMap;
 
-use super::{Native, public};
+use super::{
+    Native,
+    content::{self, Content},
+    public,
+};
 use crate::legacy;
 
 // Go net/url.PathEscape for a single segment. The spelling is part of the stored key.
@@ -238,15 +242,14 @@ async fn render(
             Bytes::copy_from_slice(data),
         )
     };
-    let accept = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
+    let mut choices = content::encodings(method, headers);
+    let Some(encoding) = choices.next() else {
+        return Ok(Some(content::not_acceptable()));
+    };
     out.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     let mut data = data;
-    if let Some(encoding) = ["br", "gzip"]
-        .into_iter()
-        .find(|e| public::accept_encoding(accept, e))
+    let identity_allowed = encoding == "identity" || choices.any(|choice| choice == "identity");
+    if encoding != "identity"
         && let Ok(slot) = app.slots.clone().try_acquire_owned()
     {
         let input = data.clone();
@@ -271,10 +274,12 @@ async fn render(
             Ok(dst)
         })
         .await??;
-        if compressed.len() < data.len() {
+        if compressed.len() < data.len() || !identity_allowed {
             out.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
             data = compressed.into();
         }
+    } else if !identity_allowed {
+        return Ok(Some(StatusCode::SERVICE_UNAVAILABLE.into_response()));
     }
     let tag = format!(
         "\"{}\"",
@@ -284,15 +289,11 @@ async fn render(
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     out.insert(header::ETAG, HeaderValue::from_str(&tag)?);
     out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    Ok(Some(public::content_response(
-        method,
-        headers,
-        out,
-        StatusCode::OK,
-        data,
-        &tag,
-        None,
-    )?))
+    Ok(Some(
+        Content::Buffered(data)
+            .respond(method, headers, out, StatusCode::OK)
+            .await?,
+    ))
 }
 
 pub(super) async fn page(

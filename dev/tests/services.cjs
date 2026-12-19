@@ -23,7 +23,7 @@ function call(path, method = "GET", body = null, opt = {}) {
         const data = [];
         res.on("data", (v) => data.push(v));
         res.on("end", () =>
-          ok({ status: res.statusCode, body: Buffer.concat(data) }),
+          ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(data) }),
         );
       },
     );
@@ -77,7 +77,48 @@ async function checkIncrementalUpload() {
     ["hash", "new-name.txt", hash],
   ])));
   assert.equal((await expect(call(`${files}/file?upload=${next.upload}&path=new-name.txt`))).toString(), "abc");
-  console.log("Verified first upload, hash-only reuse, and retry with the same operation");
+  const text = "Streaming test content. ".repeat(48000);
+  const { upload } = JSON.parse(await expect(save(next.upload, randomUUID(), [
+    ["file", "large.txt", text],
+    ["file", "duplicate.txt", text],
+  ])));
+  const download = files + "/file?upload=" + upload + "&path=large.txt";
+  await expect(call(download + "&text=true"), 413);
+  const head = await call(download, "HEAD");
+  assert.equal(head.status, 200);
+  assert.equal(Number(head.headers["content-length"]), text.length);
+  assert.equal(head.body.length, 0);
+  assert.equal((await expect(call(download))).toString(), text);
+  await expect(call(files + "/launch/" + upload, "POST"), 204);
+  await checkDelivery(domain, text);
+  console.log("Verified incremental uploads, duplicate files, retries and streamed downloads");
+}
+async function checkDelivery(host, text) {
+  const { brotliDecompressSync, gunzipSync } = require("node:zlib");
+  const asset = (headers, method = "GET") =>
+    call("/duplicate.txt", method, null, { host, headers });
+  for (const [accept, encoding, decompress] of [
+    ["gzip, br", "br", brotliDecompressSync],
+    ["br;q=0.1, gzip", "gzip", gunzipSync],
+  ]) {
+    const headers = { "Accept-Encoding": accept };
+    const get = await asset(headers);
+    assert.equal(get.status, 200);
+    assert.equal(get.headers["content-encoding"], encoding);
+    assert.equal(decompress(get.body).toString(), text);
+    const head = await asset(headers, "HEAD");
+    assert.equal(head.status, 200);
+    assert.equal(Number(head.headers["content-length"]), get.body.length);
+    assert.equal(head.headers.etag, get.headers.etag);
+    assert.equal(head.body.length, 0);
+    await expect(asset({ ...headers, "If-None-Match": get.headers.etag }), 304);
+  }
+  const range = await asset({ "Accept-Encoding": "gzip", Range: "bytes=8099-8300" });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers["content-range"], "bytes 8099-8300/" + text.length);
+  assert.equal(range.body.toString(), text.slice(8099, 8301));
+  await expect(asset({ "Accept-Encoding": "*;q=0" }), 406);
+  await expect(call("/%ff", "GET", null, { host }), 400);
 }
 async function checkHistory() {
   const domain = `history-${Date.now()}.xmit.localhost`;
