@@ -12,7 +12,7 @@ use hickory_proto::{
     rr::{
         DNSClass, Name, RData, Record, RecordType,
         rdata::{
-            A, AAAA, CAA, HTTPS, NS, SOA, SVCB, TXT,
+            A, AAAA, CAA, HTTPS, MX, NS, SOA, SVCB, TXT,
             svcb::{Alpn, SvcParamKey, SvcParamValue},
         },
     },
@@ -267,12 +267,18 @@ impl Zone {
                 .iter()
                 .map(|server| Ok(RData::NS(NS(Name::from_ascii(server)?))))
                 .collect::<Result<_>>()?,
+            RecordType::MX if query == "preview.xmit.co." => {
+                vec![RData::MX(MX::new(10, Name::from_ascii("cc.me.")?))]
+            }
             RecordType::TXT => match query.as_str() {
+                "_psl.preview.xmit.co." => vec![RData::TXT(TXT::try_new(std::iter::once(
+                    b"https://github.com/publicsuffix/list/pull/3805".as_slice(),
+                ))?)],
                 "_psl.xmit.co." => vec![RData::TXT(TXT::try_new(std::iter::once(
                     b"https://github.com/publicsuffix/list/pull/1899".as_slice(),
                 ))?)],
                 "xmit.co." => vec![RData::TXT(TXT::try_new(std::iter::once(
-                    b"v=spf1 include:_spf.xmit.dev ~all".as_slice(),
+                    b"v=spf1 redirect=cc.me".as_slice(),
                 ))?)],
                 _ if query == self.fast => vec![RData::TXT(TXT::try_new(std::iter::once(
                     b"xmit=15".as_slice(),

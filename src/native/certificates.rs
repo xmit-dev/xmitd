@@ -463,6 +463,9 @@ async fn renew_certificates(
         BTreeSet::from([name.to_ascii_lowercase()])
     } else {
         let mut names: BTreeSet<_> = wildcards.keys().cloned().collect();
+        if platform == "xmit.co" {
+            names.insert(preview::REPORTING_HOST.to_owned());
+        }
         let mut cursor = None;
         loop {
             let page = catalog.keys(cursor.as_deref()).await?;
@@ -503,7 +506,13 @@ async fn renew_certificates(
         for (name, pair) in page.iter().zip(rows.as_chunks::<2>().0) {
             let dns_target = wildcards.get(name);
             let dns01 = dns_target.is_some();
-            if !dns01 && (preview::is_retired(name, platform) || preview::in_zone(name, platform)) {
+            // The operator's reporting site has its own HTTP-01 order. Customer
+            // uploads are covered only by the wildcard and never get orders here.
+            let reporting = platform == "xmit.co" && name == preview::REPORTING_HOST;
+            if !dns01
+                && !reporting
+                && (preview::is_retired(name, platform) || preview::in_zone(name, platform))
+            {
                 continue;
             }
             let domain = pair[0].as_ref();
@@ -519,14 +528,14 @@ async fn renew_certificates(
             {
                 bail!("Domain mapping changed during certificate provisioning");
             }
-            if !dns01 && domain.is_none() && cert.is_none() {
+            if !dns01 && !reporting && domain.is_none() && cert.is_none() {
                 if page.len() == 1 && candidates.len() == 1 {
                     bail!("No domain or certificate record for {name}");
                 }
                 continue;
             }
             let mut names = vec![name.clone()];
-            if !dns01 && !found && !name.starts_with("www.") {
+            if !dns01 && !reporting && !found && !name.starts_with("www.") {
                 names.push(format!("www.{name}"));
             }
             let status = value.as_ref().and_then(|row| legacy::field(row, 5));
@@ -1048,27 +1057,36 @@ impl ResolvesServerCert for Resolver {
     }
 }
 
+fn certificate_keys(platform: &str, name: &str) -> Vec<String> {
+    if preview::in_zone(name, platform) {
+        if name == preview::REPORTING_HOST {
+            return vec![certificate_key(name)];
+        }
+        if preview::parse(name, platform).is_some() {
+            return vec![certificate_key(&wildcard(platform))];
+        }
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    if let Some(pattern) = hosting_wildcard(name, platform) {
+        keys.push(certificate_key(pattern));
+    }
+    keys.push(certificate_key(name));
+    if let Some(apex) = name.strip_prefix("www.") {
+        keys.push(certificate_key(apex));
+    }
+    keys
+}
+
 async fn lookup_identity(
     catalog: &Catalog,
     platform: &str,
     name: &str,
 ) -> Result<Option<Identity>> {
-    let keys = if preview::in_zone(name, platform) {
-        if preview::parse(name, platform).is_none() {
-            return Ok(None);
-        }
-        vec![certificate_key(&wildcard(platform))]
-    } else {
-        let mut keys = Vec::new();
-        if let Some(pattern) = hosting_wildcard(name, platform) {
-            keys.push(certificate_key(pattern));
-        }
-        keys.push(certificate_key(name));
-        if let Some(apex) = name.strip_prefix("www.") {
-            keys.push(certificate_key(apex));
-        }
-        keys
-    };
+    let keys = certificate_keys(platform, name);
+    if keys.is_empty() {
+        return Ok(None);
+    }
     for row in catalog.records(&keys).await?.into_iter().flatten() {
         if let Ok(pair) = Pair::decode(&row)
             && let Ok(identity) = pair.identity(&[name.to_owned()])
@@ -1082,8 +1100,23 @@ async fn lookup_identity(
 #[cfg(test)]
 mod tests {
     use super::{
-        HttpChallengeFailure, Url, challenge_redirect, hosting_wildcard, wildcard_targets,
+        HttpChallengeFailure, Url, certificate_keys, challenge_redirect, hosting_wildcard,
+        wildcard_targets,
     };
+
+    #[test]
+    fn preview_reporting_uses_an_exact_certificate() {
+        assert_eq!(
+            certificate_keys("xmit.co", "preview.xmit.co"),
+            ["/c/preview.xmit.co"]
+        );
+        assert_eq!(
+            certificate_keys("xmit.co", "42-1.preview.xmit.co"),
+            ["/c/*.preview.xmit.co"]
+        );
+        assert!(certificate_keys("xmit.co", "www.preview.xmit.co").is_empty());
+        assert!(certificate_keys("xmit.co", "0-0.preview.xmit.co").is_empty());
+    }
 
     #[test]
     fn challenge_redirects_stay_on_the_token_path_and_order_hosts() {

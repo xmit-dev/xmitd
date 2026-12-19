@@ -173,6 +173,9 @@ async fn response(
             .unwrap_or_else(IntoResponse::into_response));
     }
     let (site, pinned) = if super::preview::in_zone(&host, &app.hostname) {
+        if host == super::preview::REPORTING_HOST {
+            return Ok(super::preview::reporting_page(method, &path));
+        }
         let Some((site, upload)) = super::preview::parse(&host, &app.hostname) else {
             return Ok(StatusCode::NOT_FOUND.into_response());
         };

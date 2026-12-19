@@ -1,3 +1,42 @@
+use axum::{
+    body::Body,
+    http::{Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+
+pub(super) const REPORTING_HOST: &str = "preview.xmit.co";
+
+pub(super) fn reporting_page(method: &Method, path: &str) -> Response {
+    let (content_type, text) = match path {
+        "/" | "/abuse" | "/abuse/" => (
+            "text/html; charset=utf-8",
+            include_str!("preview-abuse.html"),
+        ),
+        "/.well-known/security.txt" => (
+            "text/plain; charset=utf-8",
+            "Contact: mailto:contact@ipsomachina.com\n\
+             Expires: 2027-12-01T00:00:00Z\n\
+             Canonical: https://preview.xmit.co/.well-known/security.txt\n",
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET, HEAD")],
+        )
+            .into_response();
+    }
+    let mut response = ([(header::CONTENT_TYPE, content_type)], text).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, text.len().into());
+    if method == Method::HEAD {
+        *response.body_mut() = Body::empty();
+    }
+    response
+}
+
 pub(super) fn hostname(site: u64, upload: u64, platform: &str) -> String {
     format!("{site}-{upload}.preview.{platform}")
 }
@@ -37,7 +76,44 @@ fn preview_ids(site: &str, upload: &str) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_retired, parse};
+    use super::*;
+
+    #[tokio::test]
+    async fn reporting_has_public_contacts_and_supports_head() {
+        for (path, contact) in [
+            ("/", "href=\"/abuse\">Report abuse</a>"),
+            ("/abuse", "mailto:abuse@preview.xmit.co"),
+            (
+                "/.well-known/security.txt",
+                "Contact: mailto:contact@ipsomachina.com",
+            ),
+        ] {
+            let get = reporting_page(&Method::GET, path);
+            assert_eq!(get.status(), StatusCode::OK);
+            let head = reporting_page(&Method::HEAD, path);
+            assert_eq!(get.headers(), head.headers());
+            let body = axum::body::to_bytes(get.into_body(), 8192).await.unwrap();
+            assert!(std::str::from_utf8(&body).unwrap().contains(contact));
+            assert_eq!(
+                head.headers()[header::CONTENT_LENGTH],
+                body.len().to_string()
+            );
+            assert!(
+                axum::body::to_bytes(head.into_body(), 0)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            reporting_page(&Method::POST, "/").status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            reporting_page(&Method::GET, "/unknown").status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 
     #[test]
     fn platform_preview_names() {
