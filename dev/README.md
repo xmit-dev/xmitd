@@ -8,7 +8,7 @@ nix develop --command process-compose
 
 If you're already in that shell, run `process-compose`. Set `XMIT_CO_DIR` or `FOUND_AS_DIR` to an absolute path for a frontend checkout that lives elsewhere. The first
 start fetches dependencies and builds xmitd, Flower and both frontends.
-Watch the `web` process for readiness.
+Watch the `xmitd` process for readiness.
 
 | URL | What it opens |
 | --- | --- |
@@ -37,7 +37,7 @@ XMIT_URL=http://xmit.localhost:18080 xmit download demo.xmit.localhost@1 ./demo-
 ```
 
 Process Compose runs Flower for the catalog, Rust xmitd for HTTP and DNS,
-ClickHouse for analytics, Caddy for the two built frontends, and Mailpit for SMTP. The demo data
+ClickHouse for analytics, and Mailpit for SMTP. The local fixture serves both built frontends on port 18080. The demo data
 is seeded directly into Flower. Site objects are written to local disk. Click **Support** or **Analytics** in the demo workspace to exercise their scoped APIs.
 
 The local services bind to loopback. To query DNS directly:
@@ -52,7 +52,7 @@ persist in the ignored `.preview/` directory. Set `XMIT_PREVIEW_DATA_DIR`
 to an absolute path before starting the stack to use separate demo data.
 
 For plain `process-compose` outside Nix, install Process Compose,
-Rust with `wasm32-unknown-unknown`, Git, Node.js, Bun, Caddy, curl,
+Rust with `wasm32-unknown-unknown`, Git, Node.js, Bun, curl,
 pnpm, ClickHouse, Mailpit, OpenSSL, and the usual Rust C build tools. The preview builds
 Flower from its pinned revision.
 

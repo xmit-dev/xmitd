@@ -181,3 +181,71 @@ async fn seed(session_key: &str, session: &[u8]) -> Result<()> {
     );
     Ok(())
 }
+
+/// Only the local fixture serves the two frontend build directories from disk.
+pub(super) fn frontend(routes: axum::Router) -> Result<axum::Router> {
+    use axum::{
+        extract::Request,
+        http::{Method, StatusCode, header},
+        middleware::{self, Next},
+        response::IntoResponse,
+    };
+    use tower::ServiceExt;
+    use tower_http::services::{ServeDir, ServeFile};
+
+    let admin = std::path::PathBuf::from(env::var("XMIT_PREVIEW_STATIC")?);
+    let found = std::path::PathBuf::from(env::var("XMIT_PREVIEW_FOUND")?);
+    let admin = ServeDir::new(&admin).fallback(ServeFile::new(admin.join("index.html")));
+    let found = ServeDir::new(&found).fallback(ServeFile::new(found.join("index.html")));
+    let cookie = format!(
+        "xmit={}; Path=/; Secure; HttpOnly; SameSite=Strict",
+        env::var("XMIT_PREVIEW_SESSION")?
+    );
+    Ok(routes.layer(middleware::from_fn(
+        move |mut request: Request, next: Next| {
+            let admin = admin.clone();
+            let found = found.clone();
+            let cookie = cookie.clone();
+            async move {
+                let path = request.uri().path();
+                let host = super::public::hostname(request.headers());
+                if host == Some("xmit.localhost") && path == "/demo" {
+                    return (
+                        StatusCode::SEE_OTHER,
+                        [
+                            (header::SET_COOKIE, cookie.as_str()),
+                            (header::LOCATION, "/admin"),
+                            (header::CACHE_CONTROL, "no-store"),
+                        ],
+                    )
+                        .into_response();
+                }
+                let api = path.starts_with("/.well-known/")
+                    || (path == "/indieauth"
+                        && matches!(*request.method(), Method::POST | Method::OPTIONS))
+                    || path == "/indieauth/token";
+                match host {
+                    Some("xmit.localhost")
+                        if !api && !path.starts_with("/api/") && !path.starts_with("/recover/") =>
+                    {
+                        return admin.oneshot(request).await.unwrap().into_response();
+                    }
+                    Some("be.found.xmit.localhost")
+                        if !api && !matches!(path, "/api" | "/indieauth/resolve") =>
+                    {
+                        return found.oneshot(request).await.unwrap().into_response();
+                    }
+                    Some("127.0.0.1" | "localhost") if path == "/healthz" => {}
+                    Some(host) if host == "xmit.localhost" || host.ends_with(".xmit.localhost") => {
+                    }
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                }
+                request.headers_mut().insert(
+                    "x-real-ip",
+                    axum::http::HeaderValue::from_static("127.0.0.1"),
+                );
+                next.run(request).await
+            }
+        },
+    )))
+}

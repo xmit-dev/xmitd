@@ -2,17 +2,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     net::SocketAddr,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use axum::{
-    Router,
-    extract::{Path, Query, State},
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::http::{StatusCode, header};
 use ciborium::Value;
 use futures_util::{StreamExt, stream};
 use hickory_proto::rr::{Name, RData, RecordType};
@@ -22,11 +18,10 @@ use instant_acme::{
 };
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
-    server::ParsedCertificate,
+    server::{ClientHello, ParsedCertificate, ResolvesServerCert},
     sign::CertifiedKey,
 };
-use serde::{Deserialize, Serialize};
-use subtle::ConstantTimeEq;
+use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 use url::{Host, Url};
 use x509_parser::prelude::{FromDer, X509Certificate};
@@ -144,6 +139,10 @@ impl Pair {
     }
 
     fn expires(&self, domains: &[String]) -> Result<u64> {
+        Ok(self.identity(domains)?.expires)
+    }
+
+    fn identity(&self, domains: &[String]) -> Result<Identity> {
         let certs = CertificateDer::pem_slice_iter(&self.chain).collect::<Result<Vec<_>, _>>()?;
         let cert = certs.first().context("Empty certificate chain")?;
         let (_, leaf) = X509Certificate::from_der(cert.as_ref())
@@ -162,18 +161,13 @@ impl Pair {
             rustls::client::verify_server_name(&parsed, &name)?;
         }
         let key = PrivateKeyDer::from_pem_slice(&self.key)?;
-        CertifiedKey::from_der(certs, key, &rustls::crypto::aws_lc_rs::default_provider())?
-            .keys_match()?;
-        Ok(expiry)
-    }
-
-    fn pem(self) -> Vec<u8> {
-        let mut data = self.chain;
-        if !data.ends_with(b"\n") {
-            data.push(b'\n');
-        }
-        data.extend(self.key);
-        data
+        let key =
+            CertifiedKey::from_der(certs, key, &rustls::crypto::aws_lc_rs::default_provider())?;
+        key.keys_match()?;
+        Ok(Identity {
+            key: Arc::new(key),
+            expires: expiry,
+        })
     }
 }
 
@@ -380,7 +374,7 @@ pub(super) async fn require_for_launch(app: &Native, name: &str, site: u64) -> R
     if matches!(
         tokio::time::timeout(
             LOOKUP_TIMEOUT,
-            lookup_pair(&app.catalog, &app.hostname, name)
+            lookup_identity(&app.catalog, &app.hostname, name)
         )
         .await,
         Ok(Ok(Some(_)))
@@ -414,7 +408,7 @@ async fn provision_launch_certificate(
     let name = &request.name;
     let lock_key = format!("{ACME_PREFIX}lock/{name}");
     while !request.completion.is_closed() {
-        if lookup_pair(catalog, platform, name).await?.is_some() {
+        if lookup_identity(catalog, platform, name).await?.is_some() {
             return Ok(());
         }
         if !lock_is_active(catalog.get(&lock_key).await?.as_ref())? {
@@ -423,7 +417,7 @@ async fn provision_launch_certificate(
                 site: request.site,
             };
             renew_certificates(catalog, platform, renewal, true, false).await?;
-            if lookup_pair(catalog, platform, name).await?.is_some() {
+            if lookup_identity(catalog, platform, name).await?.is_some() {
                 return Ok(());
             }
         }
@@ -962,87 +956,103 @@ async fn await_dns(target: &Name, expected: &str) -> Result<()> {
     bail!("TXT challenge did not propagate at {target}")
 }
 
-#[derive(Clone)]
-struct CertLookup {
-    token: String,
-    catalog: Catalog,
+#[derive(Clone, Debug)]
+struct Identity {
+    key: Arc<CertifiedKey>,
+    expires: u64,
+}
+
+struct Lookup {
+    name: String,
+    reply: std::sync::mpsc::SyncSender<Option<Identity>>,
+}
+
+#[derive(Debug)]
+pub(super) struct Resolver {
     platform: String,
+    cache: Mutex<lru::LruCache<String, Identity>>,
+    requests: mpsc::Sender<Lookup>,
 }
 
-#[derive(Deserialize)]
-struct CertificateQuery {
-    server_name: String,
-}
-
-pub async fn serve() -> Result<()> {
-    let bind: SocketAddr = env::var("XMIT_CERTIFICATE_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:18096".into())
-        .parse()?;
-    ensure!(
-        bind.ip().is_loopback(),
-        "Certificate lookup must bind to loopback"
-    );
-    let token = env::var("XMIT_CERTIFICATE_TOKEN")?;
-    ensure!(
-        token.len() >= 32
-            && token
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
-        "Invalid certificate lookup token"
-    );
-    let catalog = Catalog::from_env()?;
-    let state = CertLookup {
-        token,
-        catalog,
-        platform: platform()?,
-    };
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    axum::serve(
-        listener,
-        Router::new()
-            .route("/{token}", get(lookup))
-            .with_state(state),
-    )
-    .await?;
-    Ok(())
-}
-
-async fn lookup(
-    State(state): State<CertLookup>,
-    Path(token): Path<String>,
-    Query(query): Query<CertificateQuery>,
-) -> Response {
-    if !bool::from(state.token.as_bytes().ct_eq(token.as_bytes())) {
-        return StatusCode::NOT_FOUND.into_response();
+impl Resolver {
+    pub(super) fn new(platform: String) -> Result<Self> {
+        // rustls calls resolve synchronously, including under Quinn's endpoint lock.
+        // Keep catalog I/O on an independent reactor, with a bounded queue and deadline.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let catalog = Catalog::from_env()?;
+        let (requests, queue) = mpsc::channel::<Lookup>(32);
+        let zone = platform.clone();
+        std::thread::Builder::new()
+            .name("xmitd-certs".into())
+            .spawn(move || {
+                let requests = stream::unfold(queue, |mut queue| async move {
+                    queue.recv().await.map(|request| (request, queue))
+                });
+                runtime.block_on(requests.for_each_concurrent(16, |request| {
+                    let (catalog, zone) = (&catalog, &zone);
+                    async move {
+                        let lookup = lookup_identity(catalog, zone, &request.name);
+                        let result = match tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await {
+                            Ok(Ok(identity)) => identity,
+                            Ok(Err(err)) => {
+                                eprintln!("xmitd certificate lookup: {err:#}");
+                                None
+                            }
+                            Err(_) => None,
+                        };
+                        let _ = request.reply.send(result);
+                    }
+                }));
+            })?;
+        Ok(Self {
+            platform,
+            cache: Mutex::new(lru::LruCache::new(NonZeroUsize::new(4096).unwrap())),
+            requests,
+        })
     }
-    let name = query.server_name.to_ascii_lowercase();
-    if !hostname(&name) || preview::is_retired(&name, &state.platform) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let result = tokio::time::timeout(
-        LOOKUP_TIMEOUT,
-        lookup_pair(&state.catalog, &state.platform, &name),
-    )
-    .await;
-    match result {
-        Ok(Ok(Some(pair))) => (
-            [
-                (header::CONTENT_TYPE, "application/x-pem-file"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            pair.pem(),
-        )
-            .into_response(),
-        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
-        Ok(Err(error)) => {
-            eprintln!("Certificate lookup for {name}: {error}");
-            StatusCode::BAD_GATEWAY.into_response()
+
+    fn for_name(&self, name: &str) -> Option<Arc<CertifiedKey>> {
+        let name = name.to_ascii_lowercase();
+        if !hostname(&name) || preview::is_retired(&name, &self.platform) {
+            return None;
         }
-        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+        let time = now();
+        if let Some(identity) = self.cache.lock().ok()?.get(&name)
+            && identity.expires > time
+        {
+            return Some(identity.key.clone());
+        }
+        let (reply, result) = std::sync::mpsc::sync_channel(1);
+        self.requests
+            .try_send(Lookup {
+                name: name.clone(),
+                reply,
+            })
+            .ok()?;
+        let mut identity =
+            tokio::task::block_in_place(|| result.recv_timeout(LOOKUP_TIMEOUT)).ok()??;
+        // Bound staleness after renewal or replacement. Never cache misses: a
+        // newly issued certificate must be usable as soon as the launch returns.
+        identity.expires = identity.expires.min(time + 300);
+        let key = identity.key.clone();
+        self.cache.lock().ok()?.put(name, identity);
+        Some(key)
     }
 }
 
-async fn lookup_pair(catalog: &Catalog, platform: &str, name: &str) -> Result<Option<Pair>> {
+impl ResolvesServerCert for Resolver {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.for_name(hello.server_name()?)
+    }
+}
+
+async fn lookup_identity(
+    catalog: &Catalog,
+    platform: &str,
+    name: &str,
+) -> Result<Option<Identity>> {
     let keys = if preview::in_zone(name, platform) {
         if preview::parse(name, platform).is_none() {
             return Ok(None);
@@ -1061,9 +1071,9 @@ async fn lookup_pair(catalog: &Catalog, platform: &str, name: &str) -> Result<Op
     };
     for row in catalog.records(&keys).await?.into_iter().flatten() {
         if let Ok(pair) = Pair::decode(&row)
-            && pair.expires(&[name.to_owned()]).is_ok()
+            && let Ok(identity) = pair.identity(&[name.to_owned()])
         {
-            return Ok(Some(pair));
+            return Ok(Some(identity));
         }
     }
     Ok(None)

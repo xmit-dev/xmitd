@@ -1,31 +1,116 @@
 # xmitd
 
-The root Cargo package builds the Rust web gateway, authoritative DNS server and maintenance commands. The adjacent xmit.co project builds the browser admin. The adjacent found.as project builds its signed page editor. All three run in the [local Process Compose stack](dev/README.md).
+The Rust package builds one binary. On each production host (i0, i1 and i2),
+`xmitd edge` handles web traffic and `xmitd dns` answers authoritative DNS
+queries. Both use the local Flower member. The three members replicate the
+catalog over WireGuard.
 
 ```mermaid
 flowchart LR
-  Browser --> Caddy
-  CLI --> Caddy
-  Caddy -->|HTTP| Gateway[Rust gateway]
-  Caddy -->|TLS lookup| Certs[Rust certificate service]
-  Resolver --> DNS[Rust authoritative DNS]
-  Gateway --> Flower
-  DNS --> Flower
-  Certs --> Flower
-  Gateway --> Garage
-  Gateway --> ClickHouse
-  Gateway --> SMTP
-  Workers[Renewal and maintenance] --> Flower
-  Workers --> Garage
+  Client[Browser or CLI] -->|HTTP, HTTPS or HTTP/3| Edge
+  Resolver[DNS resolver] -->|UDP or TCP 53| DNS
+  subgraph Host[One production host]
+    Edge[xmitd edge] -->|SNI| TLS[In-process certificate resolver]
+    TLS -->|Cache miss| Flower[Local Flower member]
+    Edge -->|Requests| Flower
+    DNS[xmitd dns] --> Flower
+    Edge --> ClickHouse
+  end
+  Flower <-->|Raft over WireGuard| Peers[Other Flower members]
+  Edge -->|Manifests and file parts| Garage
+  Edge -->|Form mail| SMTP
+  Jobs[Maintenance on i0] --> Flower
+  Jobs --> Garage
   Flower -->|Encrypted backups| Garage
 ```
 
-Each edge has a Caddy listener, a loopback Rust HTTP gateway, a certificate resolver, an authoritative DNS process and a Flower member. The three Flower members replicate the catalog over WireGuard. Caddy terminates HTTPS and HTTP/3 and forwards requests with the original Host. Rust uses the Host to select the publishing API, admin, uploaded site, found.as issuer, 0pw or FastDNS.
+## From the socket to the site
 
-The `catalog` Wasm guest stores typed domain records in 42 Flower collections. The gateway uses scoped reads and atomic, version-guarded writes. See the [catalog schema](catalog/SCHEMA.md) for the natural keys and field types. A publishing transaction verifies the affected versions before updating the site, upload, launch and domain indexes together. The gateway authenticates clients and enforces membership and origin checks. Browser pages request the team, site, directory, conversation or analytics view they display.
+The fleet inventory in the adjacent `sys` repository assigns each host a
+primary IPv4 for xmitd, a separate Kubernetes ingress IP and a third IPv4 for
+ident.me, tnedi.me or srv.us. [The edge](src/native/edge.rs) binds directly to
+`XMIT_EDGE_IP`. Kubernetes ingress and its TLS configuration are independent.
 
-Garage stores immutable manifests and file parts by hash. Browser edits and uploads create a new upload from the selected base. Launching changes the live selection. A preview URL encodes the site and upload IDs, for example `42-17.preview.xmit.co`. A wildcard certificate covers these single-label names. Found pages use signed ownership changes and immutable content blobs. Both the FastDNS HTTPS API and authoritative DNS read the same Flower record. ClickHouse holds request analytics. SMTP delivers published form submissions.
+| Listener | Behavior |
+| --- | --- |
+| TCP 80 | Serve ACME HTTP-01 challenges. Otherwise send a 308 to HTTPS with the original path and query. Retired preview hosts return 404. |
+| TCP 443 | rustls negotiates HTTP/1.1 or HTTP/2. Hyper serves the connection. |
+| UDP 443 | Quinn terminates QUIC and streams HTTP/3 requests and responses. |
+| TCP and UDP 53 | [Authoritative DNS](src/native/dns.rs) serves platform, preview, ACME and FastDNS records. |
 
-The production certificate job also renews `*.xmit.dev` and `*.madethis.site` with DNS-01. Their registrar CNAMEs point the challenge queries to `15.xmit.co.` and `xmit.co.`, respectively. Authoritative DNS serves each temporary TXT value alongside the existing records. The edges select the hosting wildcard for a single-label subdomain and retain hostname-specific certificate lookup for apexes and deeper aliases.
+The web transports share [one Axum router](src/native.rs). The edge rejects
+conflicting `Host` and `:authority` values, passes the path and raw query to
+the router, and sets `X-Real-IP` from the connection peer. HTTPS responses
+advertise HTTP/3 through `Alt-Svc`. The hostname selects the publishing API,
+admin, hosted site, found.as issuer, 0pw or FastDNS.
 
-The Rust jobs renew certificates, expire temporary data, prune retained history and collect unreferenced objects. Writers pin an object scope before uploading, and the collector verifies the scope version before deletion. The [migration and rollback runbook](MIGRATION.md) describes the live database, snapshots, journal and maintenance policy.
+[Site redirects](src/native/public.rs) resolve relative targets against the
+request path, then append the original nonempty query after any target
+parameters and before the fragment. Repeated keys and percent escapes survive.
+For example, a rule mapping `/superman/hello` to `/hello` sends
+`/superman/hello?utm_source=test` to `/hello?utm_source=test`.
+
+With `XMIT_DNS_CHECK_EDGES=1`, DNS probes the publication protocol over
+HTTPS on each configured edge. It advertises the healthy pool and keeps the
+last known pool if every probe fails.
+
+## Certificates
+
+TCP and QUIC share a [rustls resolver](src/native/certificates.rs) inside
+the gateway. The TLS handshake supplies the hostname through SNI. On a
+cache miss the resolver reads the chain and private key through the regular
+[Flower catalog client](src/catalog.rs) over loopback HTTP. There is no
+separate certificate endpoint. A worker handles catalog I/O on a dedicated
+thread. The handshake waits up to three seconds for a result.
+
+The resolver checks the leaf's validity period, the requested name and the
+private key match. It caches up to 4,096 successful lookups per edge for five
+minutes at most, capped by certificate expiry. Misses are retried on the next
+handshake. Issuance and renewal run separately from handshakes.
+
+- A preview such as `42-17.preview.xmit.co` selects `*.preview.xmit.co` and
+  pins site 42 to upload 17. Dotted preview names are retired.
+- Single-label hosts under `xmit.dev` and `madethis.site` try their hosting
+  wildcard first. Ordinary lookups try the exact hostname, then the apex
+  for a `www.` name if the certificate also covers that name.
+- Wildcards use DNS-01. The hosting zones delegate their challenge records
+  to `15.xmit.co.` and `xmit.co.` respectively. The DNS process serves the
+  temporary TXT values. HTTP-01 orders use tokens served by the web router.
+
+## Publishing and storage
+
+The [catalog Wasm guest](catalog/SCHEMA.md) stores typed records in 42
+Flower collections. The gateway authenticates clients, checks membership
+and origin, and reads only the records needed for the requested view.
+Publishing checks the affected versions and updates site, upload, launch
+and domain indexes in one mutation.
+
+Garage stores immutable manifests and file parts by hash. Edits and uploads
+create a new upload from the selected base. A launch selects the live
+upload. Found pages use signed ownership changes and immutable content
+blobs. The FastDNS HTTPS API and authoritative DNS share the same Flower
+record. ClickHouse stores request analytics and SMTP delivers form mail.
+
+## Operations
+
+Build with `nix build` or `cargo build --locked --release -p xmitd`.
+The adjacent `sys` repository defines the production units and rollout
+checks. They use `FLOWER_ENDPOINT`, `FLOWER_ADMIN_TOKEN` and
+`XMIT_CATALOG_DB` to select and authenticate to the catalog. A fresh
+catalog needs `xmitd migrate-schema apply` before the gateway starts.
+
+On i0, systemd runs the monitor and schedules certificate renewal, history
+pruning and object collection reports. Writers pin an object scope before
+uploading. The collector checks its version before deletion.
+
+Use `xmitd certificate-import DOMAIN FULLCHAIN.pem PRIVATEKEY.pem` to
+validate and install an operator-supplied certificate. For account recovery,
+`xmitd recovery-link USER_ID` issues a short-lived sign-in link. Treat the
+link as a credential.
+
+## Local development
+
+The [local Process Compose stack](dev/README.md) runs `xmitd native` on
+loopback HTTP with the same router. It builds the xmit.co admin and found.as
+editor from sibling checkouts, seeds a local Flower catalog, stores objects
+on disk and sends form mail to Mailpit.

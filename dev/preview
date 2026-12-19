@@ -11,7 +11,7 @@ flower_revision=02eef992bc7d285e9a2655a7ab7c751e66418f80
 
 export FLOWER_ENDPOINT=http://127.0.0.1:18400
 export XMIT_CATALOG_DB=xmit_preview
-export XMIT_NATIVE_ADDR=127.0.0.1:18095
+export XMIT_NATIVE_ADDR=127.0.0.1:18080
 export XMIT_NATIVE_ORIGIN=http://xmit.localhost:18080
 export XMIT_NATIVE_WRITE=1
 export XMIT_STORAGE_DIRECTORY="$state/objects"
@@ -61,7 +61,7 @@ build-frontend)
     bun install --frozen-lockfile
     bun run build --outDir "$state/web" --emptyOutDir
     cd "${FOUND_AS_DIR:-$root/../found.as}"
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
     VITE_FOUND_ORIGIN=http://found.xmit.localhost:18080 VITE_FOUND_EDITOR_ORIGIN=http://be.found.xmit.localhost:18080 pnpm exec vite build --outDir "$state/found-web" --emptyOutDir
     ;;
 flower)
@@ -85,6 +85,10 @@ xmitd|dns)
     if [ "$1" = dns ]; then
         exec "$xmitd" dns
     fi
+    export XMIT_PREVIEW_SESSION="$(cat "$state/session")"
+    export XMIT_PREVIEW_FOUND="$state/found-web"
+    export XMIT_PREVIEW_STATIC="$state/web"
+    printf '%s\n' 'Demo workspace: http://xmit.localhost:18080/demo'
     exec "$xmitd" native
     ;;
 clickhouse)
@@ -108,16 +112,6 @@ analytics-schema)
     ;;
 mailpit)
     exec mailpit --listen 127.0.0.1:18025 --smtp 127.0.0.1:11025 --database "$state/mailpit.db"
-    ;;
-web)
-    export XMIT_PREVIEW_SESSION="$(cat "$state/session")"
-    export XMIT_PREVIEW_FOUND="$state/found-web"
-    export XMIT_PREVIEW_STATIC="$state/web"
-    export XMIT_PREVIEW_CADDY_DATA="$state/caddy"
-    export XDG_DATA_HOME="$state/caddy-data"
-    export XDG_CONFIG_HOME="$state/caddy-config"
-    printf '%s\n' 'Demo workspace: http://xmit.localhost:18080/demo'
-    exec caddy run --config dev/Caddyfile --adapter caddyfile
     ;;
 *)
     printf '%s\n' "Unknown preview process: ${1:-}" >&2

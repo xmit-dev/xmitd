@@ -557,7 +557,12 @@ fn authorized(headers: &HeaderMap, password: &str) -> bool {
         .unwrap_or_default()
 }
 
-fn site_redirect(path: &str, query: Option<&str>, code: StatusCode, target: &str) -> Response {
+pub(super) fn site_redirect(
+    path: &str,
+    query: Option<&str>,
+    code: StatusCode,
+    target: &str,
+) -> Response {
     if target.starts_with("//") || url::Url::parse(target).is_ok() {
         return redirect_with_query(code, target, query);
     }

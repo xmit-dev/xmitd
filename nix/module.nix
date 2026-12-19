@@ -49,7 +49,7 @@ in
     };
     writable = mkEnableOption "writes to the authoritative Flower catalog";
     serveDNS = mkEnableOption "the Rust authoritative DNS service";
-    serveCertificates = mkEnableOption "loopback certificate lookup for the TLS ingress";
+    serveEdge = mkEnableOption "direct HTTP, HTTPS and HTTP/3 on XMIT_EDGE_IP";
     renewCertificates = mkEnableOption "production certificate renewal from the Flower catalog";
     prune = mkEnableOption "periodic catalog retention and expiration cleanup";
     collect = mkEnableOption "periodic object collection after the storage cutover";
@@ -83,7 +83,14 @@ in
       message = "xmitdNative maintenance writers require the authoritative Flower catalog.";
     }];
 
-    systemd.services.xmitd-native = native "native";
+    systemd.services.xmitd-native = if cfg.serveEdge then
+      lib.recursiveUpdate (native "edge") {
+        serviceConfig = {
+          AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+          CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
+        };
+      }
+    else native "native";
     systemd.services.xmitd-native-dns = mkIf cfg.serveDNS (
       let service = native "dns"; in service // {
         serviceConfig = service.serviceConfig // {
@@ -92,7 +99,6 @@ in
         };
       }
     );
-    systemd.services.xmitd-native-certificates = mkIf cfg.serveCertificates (native "certificates-serve");
     systemd.services.xmitd-native-renew = mkIf cfg.renewCertificates (timer "certificates");
     systemd.services.xmitd-native-prune = mkIf cfg.prune (timer "prune");
     systemd.services.xmitd-native-gc = mkIf cfg.collect (timer "gc");

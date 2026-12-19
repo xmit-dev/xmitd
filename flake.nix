@@ -59,7 +59,6 @@
           packages = with previewPkgs; [
             rustToolchain
             bun
-            caddy
             clickhouse
             cmake
             curl

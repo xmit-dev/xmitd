@@ -5,6 +5,7 @@ mod auth;
 pub(super) mod certificates;
 mod cli;
 mod dns;
+mod edge;
 pub(super) mod fastdns;
 mod files;
 mod forms;
@@ -255,7 +256,7 @@ async fn route_host(
     }
 }
 
-pub async fn serve() -> Result<()> {
+pub async fn serve(direct: bool) -> Result<()> {
     let catalog = Catalog::from_env()?;
     ensure!(
         catalog.ready().await?,
@@ -346,14 +347,34 @@ pub async fn serve() -> Result<()> {
             state.clone(),
             route_host,
         ))
-        .with_state(state);
+        .with_state(state.clone());
+    if direct {
+        ensure!(
+            !state.local_http(),
+            "Direct serving requires an HTTPS origin"
+        );
+        let ip = env::var("XMIT_EDGE_IP")
+            .context("Set XMIT_EDGE_IP to the dedicated IP")?
+            .parse()?;
+        return edge::serve(ip, state.hostname, routes).await;
+    }
     let addr: SocketAddr = env::var("XMIT_NATIVE_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8095".into())
         .parse()?;
     ensure!(
         addr.ip().is_loopback(),
-        "Terminate TLS at the ingress and bind native xmitd to loopback"
+        "Bind native xmitd to loopback or use the edge command for public HTTP and HTTPS"
     );
+    #[cfg(feature = "preview-fixture")]
+    let routes = if env::var_os("XMIT_PREVIEW_STATIC").is_some() {
+        ensure!(
+            state.origin == "http://xmit.localhost:18080",
+            "Local demo only"
+        );
+        preview_fixture::frontend(routes)?
+    } else {
+        routes
+    };
     let listener = TcpListener::bind(addr).await?;
     eprintln!("xmitd native listening on {}", listener.local_addr()?);
     axum::serve(listener, routes).await?;

@@ -200,10 +200,10 @@ async fn main() -> anyhow::Result<()> {
     match env::args().nth(1).as_deref() {
         #[cfg(feature = "preview-fixture")]
         Some("preview-fixture") => return native::preview_fixture::run().await,
-        None | Some("native") => return native::serve().await,
+        None | Some("native") => return native::serve(false).await,
+        Some("edge") => return native::serve(true).await,
         Some("dns") => return native::serve_dns().await,
         Some("recovery-link") => return native::recovery_link().await,
-        Some("certificates-serve") => return native::certificates::serve().await,
         Some("certificates") => {
             let mut apply = false;
             let mut staging = false;
