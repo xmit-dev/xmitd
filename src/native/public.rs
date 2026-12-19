@@ -92,6 +92,16 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         })
 }
 
+pub(super) fn not_found(method: &Method) -> Response {
+    const TEXT: &str = "404 Not Found\n";
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_LENGTH, HeaderValue::from(TEXT.len()))],
+        if method == Method::HEAD { "" } else { TEXT },
+    )
+        .into_response()
+}
+
 pub async fn serve(State(app): State<Native>, request: Request) -> Response {
     if request.method() == Method::POST
         && request.uri().path() == "/api"
@@ -123,7 +133,7 @@ async fn response(
         return Ok(StatusCode::BAD_REQUEST.into_response());
     };
     if super::preview::is_retired(&host, &app.hostname) {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(not_found(method));
     }
     let Ok(path) = percent_decode_str(uri.path()).decode_utf8() else {
         return Ok(StatusCode::BAD_REQUEST.into_response());
@@ -138,7 +148,7 @@ async fn response(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         {
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            return Ok(not_found(method));
         }
         if let Some(row) = app
             .record(&super::certificates::http_record(&host, token))
@@ -157,7 +167,7 @@ async fn response(
         let response = app.catalog.get(&format!("/A/{host}/{token}")).await?;
         return Ok(match response {
             Some(row) => ([(header::CONTENT_TYPE, "text/plain")], row.bytes()?).into_response(),
-            None => StatusCode::NOT_FOUND.into_response(),
+            None => not_found(method),
         });
     }
 
@@ -177,10 +187,10 @@ async fn response(
             return Ok(super::preview::reporting_page(method, &path));
         }
         let Some((site, upload)) = super::preview::parse(&host, &app.hostname) else {
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            return Ok(not_found(method));
         };
         let Some(row) = app.record(&format!("/s/{site}/u/{upload}")).await? else {
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            return Ok(not_found(method));
         };
         let hash = legacy::hash(&row.value, 2).context("Preview upload has no bundle hash")?;
         (site, Some(hash))
@@ -193,7 +203,7 @@ async fn response(
                     uri.query(),
                 )
             } else {
-                StatusCode::NOT_FOUND.into_response()
+                not_found(method)
             });
         };
         if !legacy::text(&domain.value, 6).is_empty() {
@@ -210,7 +220,7 @@ async fn response(
         (legacy::id(&domain.value, 3), legacy::hash(&domain.value, 4))
     };
     let Some(record) = app.record(&format!("/s/{site}")).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(not_found(method));
     };
     let live = pinned.is_none();
     let result = site_response(
@@ -381,7 +391,7 @@ async fn site_response(
         }
     });
     let Some((hash, name, at)) = result else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(not_found(method));
     };
 
     let mut selected = None;

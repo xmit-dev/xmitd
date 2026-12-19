@@ -42,6 +42,32 @@ const MAX_CONNECTIONS: usize = 8192;
 // Quinn otherwise drops the receive half with a non-HTTP/3 error code.
 struct Upload(h3::server::RequestStream<h3_quinn::RecvStream, Bytes>);
 
+impl Upload {
+    fn into_stream(
+        self,
+        remaining: Option<u64>,
+    ) -> impl futures_util::Stream<Item = Result<Bytes>> {
+        stream::try_unfold((self, remaining), |(mut recv, remaining)| async move {
+            let chunk = recv
+                .0
+                .recv_data()
+                .await?
+                .map(|mut buf| buf.copy_to_bytes(buf.remaining()));
+            let Some(bytes) = chunk else {
+                ensure!(remaining.unwrap_or(0) == 0, "Incomplete HTTP/3 body");
+                return Ok::<_, anyhow::Error>(None);
+            };
+            let remaining = remaining
+                .map(|n| {
+                    n.checked_sub(bytes.len() as u64)
+                        .ok_or_else(|| anyhow::anyhow!("HTTP/3 body exceeds Content-Length"))
+                })
+                .transpose()?;
+            Ok(Some((bytes, (recv, remaining))))
+        })
+    }
+}
+
 impl Drop for Upload {
     fn drop(&mut self) {
         self.0.stop_sending(h3::error::Code::H3_NO_ERROR);
@@ -211,30 +237,25 @@ impl Edge {
             .get(header::CONTENT_LENGTH)
             .map(|length| -> Result<u64> { Ok(length.to_str()?.parse()?) })
             .transpose()?;
-        let data = stream::try_unfold(
-            (Upload(recv), remaining),
-            |(mut recv, remaining)| async move {
-                let chunk = recv
-                    .0
-                    .recv_data()
-                    .await?
-                    .map(|mut buf| buf.copy_to_bytes(buf.remaining()));
-                let Some(bytes) = chunk else {
-                    ensure!(remaining.unwrap_or(0) == 0, "Incomplete HTTP/3 body");
-                    return Ok::<_, anyhow::Error>(None);
-                };
-                let remaining = remaining
-                    .map(|n| {
-                        n.checked_sub(bytes.len() as u64)
-                            .ok_or_else(|| anyhow::anyhow!("HTTP/3 body exceeds Content-Length"))
-                    })
-                    .transpose()?;
-                Ok(Some((bytes, (recv, remaining))))
-            },
-        );
-        let response = self
-            .handle(request.map(|_| Body::from_stream(data)), peer, true)
-            .await;
+        // Leave the receive half available until the handler actually polls the
+        // body. A GET without Content-Length can still carry request data.
+        let upload = Upload(recv);
+        let mut unread = None;
+        let body = if matches!(*request.method(), Method::GET | Method::HEAD)
+            && remaining.unwrap_or(0) == 0
+        {
+            let slot = Arc::new(std::sync::Mutex::new(Some(upload)));
+            unread = Some(slot.clone());
+            Body::from_stream(
+                stream::once(
+                    async move { slot.lock().unwrap().take().unwrap().into_stream(remaining) },
+                )
+                .flatten(),
+            )
+        } else {
+            Body::from_stream(upload.into_stream(remaining))
+        };
+        let response = self.handle(request.map(|_| body), peer, true).await;
         let (mut parts, body) = response.into_parts();
         parts
             .headers
@@ -268,6 +289,13 @@ impl Edge {
             }
         }
         send.finish().await?;
+        // Observe the client's FIN before dropping an unused receive half.
+        // Respond first, even if FIN is late. Never drain an unexpected upload.
+        if let Some(slot) = unread.and_then(Arc::into_inner)
+            && let Some(mut recv) = slot.into_inner().unwrap()
+        {
+            let _ = timeout(HEADERS, recv.0.recv_data()).await;
+        }
         Ok(())
     }
 
@@ -277,7 +305,7 @@ impl Edge {
         };
         if !secure {
             if preview::is_retired(&host, &self.platform) {
-                return StatusCode::NOT_FOUND.into_response();
+                return public::not_found(request.method());
             }
             if !request
                 .uri()
@@ -291,6 +319,11 @@ impl Edge {
             }
         }
         let mut response = self.routes.clone().oneshot(request).await.unwrap();
+        // Axum infers zero from the empty 304 body. A length here would have
+        // to describe the corresponding 200 representation (RFC 9110 §8.6).
+        if response.status() == StatusCode::NOT_MODIFIED {
+            response.headers_mut().remove(header::CONTENT_LENGTH);
+        }
         if secure {
             let headers = response.headers_mut();
             for (name, value) in [
@@ -354,9 +387,52 @@ fn normalize(request: &mut Request, peer: IpAddr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::Version;
+    use crate::native::content::Content;
+    use axum::http::{HeaderMap, Version};
     use axum::routing::any;
-    use std::net::Ipv4Addr;
+    use std::{net::Ipv4Addr, sync::LazyLock};
+
+    const ETAG: &str = "\"gzip-asset\"";
+    const FEED_CASES: [(Method, bool); 4] = [
+        (Method::GET, false),
+        (Method::HEAD, false),
+        (Method::GET, true),
+        (Method::HEAD, true),
+    ];
+
+    static GZIP_FEED: LazyLock<Bytes> = LazyLock::new(|| {
+        use flate2::{Compression, read::GzEncoder};
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        GzEncoder::new(&b"<feed/>"[..], Compression::default())
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes.into()
+    });
+
+    fn check_feed(
+        method: Method,
+        cached: bool,
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) {
+        assert_eq!(headers[header::ETAG], ETAG);
+        assert_eq!(headers[header::VARY], "Accept-Encoding");
+        if cached {
+            assert_eq!(status, 304);
+            assert!(!headers.contains_key(header::CONTENT_LENGTH));
+        } else {
+            assert_eq!(status, 200);
+            assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
+            assert_eq!(headers[header::CONTENT_LENGTH], GZIP_FEED.len().to_string());
+        }
+        if cached || method == Method::HEAD {
+            assert!(body.is_empty());
+        } else {
+            assert_eq!(body, GZIP_FEED.as_ref());
+        }
+    }
 
     fn fixture() -> Edge {
         Edge {
@@ -368,7 +444,21 @@ mod tests {
                 if request.uri().path() == "/.well-known/acme-challenge/xmit" {
                     return "xmit.test".into_response();
                 }
-                if request.method() == Method::POST {
+                if request.uri().path() == "/feed.xml" {
+                    let out = HeaderMap::from_iter([
+                        (header::ETAG, HeaderValue::from_static(ETAG)),
+                        (header::CONTENT_ENCODING, HeaderValue::from_static("gzip")),
+                        (header::VARY, HeaderValue::from_static("Accept-Encoding")),
+                    ]);
+                    return Content::Compressed(
+                        GZIP_FEED.len() as u64,
+                        Body::from(GZIP_FEED.clone()),
+                    )
+                    .respond(request.method(), request.headers(), out, StatusCode::OK)
+                    .await
+                    .unwrap();
+                }
+                if request.uri().path() == "/echo" {
                     return Response::new(request.into_body());
                 }
                 let mut response = public::site_redirect(
@@ -462,6 +552,7 @@ mod tests {
             "https://site.test:{}/superman/hello?utm_source=test",
             addr.port()
         );
+        let feed = format!("https://site.test:{}/feed.xml", addr.port());
         for version in [Version::HTTP_11, Version::HTTP_2] {
             let client = reqwest::Client::builder()
                 .no_proxy()
@@ -473,13 +564,27 @@ mod tests {
             } else {
                 client
             };
-            let response = client.build()?.head(&url).send().await?;
+            let client = client.build()?;
+            let response = client.head(&url).send().await?;
             assert_eq!(response.version(), version);
             assert_eq!(response.status(), 301);
             assert_eq!(
                 response.headers()[header::LOCATION],
                 "/hello?utm_source=test"
             );
+            for (method, cached) in FEED_CASES {
+                let mut request = client
+                    .request(method.clone(), &feed)
+                    .header(header::ACCEPT_ENCODING, "gzip");
+                if cached {
+                    request = request.header(header::IF_NONE_MATCH, ETAG);
+                }
+                let response = request.send().await?;
+                assert_eq!(response.version(), version);
+                let status = response.status();
+                let headers = response.headers().clone();
+                check_feed(method, cached, status, &headers, &response.bytes().await?);
+            }
         }
 
         let mut roots = rustls::RootCertStore::empty();
@@ -493,13 +598,16 @@ mod tests {
         let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse()?)?;
         endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
         let connection = endpoint.connect(addr, "site.test")?.await?;
-        let (mut driver, mut client) =
-            h3::client::new(h3_quinn::Connection::new(connection)).await?;
+        // A GREASE stream can independently elicit STOP_SENDING.
+        let (mut driver, mut client) = h3::client::builder()
+            .send_grease(false)
+            .build::<_, _, Bytes>(h3_quinn::Connection::new(connection.clone()))
+            .await?;
         tokio::spawn(async move { driver.wait_idle().await });
         let mut get = client
             .send_request(Request::builder().uri(&url).body(())?)
             .await?;
-        get.finish().await?;
+        // A late request FIN must not hold up an early response.
         let response = get.recv_response().await?;
         assert_eq!(response.status(), 301);
         assert_eq!(
@@ -507,17 +615,54 @@ mod tests {
             "/hello?utm_source=test"
         );
         assert!(get.recv_data().await?.is_none());
+        get.finish().await?;
+        for (method, cached) in FEED_CASES {
+            let mut request = Request::builder()
+                .method(method.clone())
+                .uri(&feed)
+                .header(header::ACCEPT_ENCODING, "gzip");
+            if cached {
+                request = request.header(header::IF_NONE_MATCH, ETAG);
+            }
+            let mut stream = client.send_request(request.body(())?).await?;
+            stream.finish().await?;
+            let response = stream.recv_response().await?;
+            let mut bytes = Vec::new();
+            while let Some(mut buf) = stream.recv_data().await? {
+                bytes.extend_from_slice(&buf.copy_to_bytes(buf.remaining()));
+            }
+            check_feed(
+                method,
+                cached,
+                response.status(),
+                response.headers(),
+                &bytes,
+            );
+        }
+        assert_eq!(connection.stats().frame_rx.stop_sending, 0);
+        // A body without a declared length still streams to a handler that reads it.
+        let echo = format!("https://site.test:{}/echo", addr.port());
+        for method in [Method::GET, Method::POST] {
+            let mut stream = client
+                .send_request(Request::builder().method(method).uri(&echo).body(())?)
+                .await?;
+            stream.send_data(Bytes::from_static(b"body")).await?;
+            stream.finish().await?;
+            assert_eq!(stream.recv_response().await?.status(), 200);
+            let mut bytes = Vec::new();
+            while let Some(mut buf) = stream.recv_data().await? {
+                bytes.extend_from_slice(&buf.copy_to_bytes(buf.remaining()));
+            }
+            assert_eq!(bytes, b"body");
+        }
+        assert_eq!(connection.stats().frame_rx.stop_sending, 0);
+        // An early redirect can still tell the client to stop a real upload.
         let mut post = client
             .send_request(Request::builder().method("POST").uri(&url).body(())?)
             .await?;
-        post.send_data(Bytes::from_static(b"body")).await?;
-        post.finish().await?;
-        assert_eq!(post.recv_response().await?.status(), 200);
-        let mut bytes = Vec::new();
-        while let Some(mut buf) = post.recv_data().await? {
-            bytes.extend_from_slice(&buf.copy_to_bytes(buf.remaining()));
-        }
-        assert_eq!(bytes, b"body");
+        assert_eq!(post.recv_response().await?.status(), 301);
+        assert!(post.recv_data().await?.is_none());
+        assert_eq!(connection.stats().frame_rx.stop_sending, 1);
         task.abort();
         Ok(())
     }

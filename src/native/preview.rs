@@ -18,7 +18,7 @@ pub(super) fn reporting_page(method: &Method, path: &str) -> Response {
              Expires: 2027-12-01T00:00:00Z\n\
              Canonical: https://preview.xmit.co/.well-known/security.txt\n",
         ),
-        _ => return StatusCode::NOT_FOUND.into_response(),
+        _ => return super::public::not_found(method),
     };
     if !matches!(*method, Method::GET | Method::HEAD) {
         return (
@@ -109,9 +109,31 @@ mod tests {
             reporting_page(&Method::POST, "/").status(),
             StatusCode::METHOD_NOT_ALLOWED
         );
+    }
+
+    #[tokio::test]
+    async fn missing_pages_are_displayable_text() {
+        let get = reporting_page(&Method::GET, "/unknown");
+        let head = reporting_page(&Method::HEAD, "/unknown");
+        assert_eq!(get.status(), StatusCode::NOT_FOUND);
+        assert_eq!(head.status(), get.status());
+        assert_eq!(head.headers(), get.headers());
         assert_eq!(
-            reporting_page(&Method::GET, "/unknown").status(),
-            StatusCode::NOT_FOUND
+            get.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert!(!get.headers().contains_key(header::CONTENT_DISPOSITION));
+        let body = axum::body::to_bytes(get.into_body(), 1024).await.unwrap();
+        assert_eq!(body, "404 Not Found\n");
+        assert_eq!(
+            head.headers()[header::CONTENT_LENGTH],
+            body.len().to_string()
+        );
+        assert!(
+            axum::body::to_bytes(head.into_body(), 0)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

@@ -119,6 +119,11 @@ async function checkDelivery(host, text) {
   assert.equal(range.body.toString(), text.slice(8099, 8301));
   await expect(asset({ "Accept-Encoding": "*;q=0" }), 406);
   await expect(call("/%ff", "GET", null, { host }), 400);
+  const missing = await call("/missing", "GET", null, { host });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(missing.headers["content-disposition"], undefined);
+  assert.equal(missing.body.toString(), "404 Not Found\n");
 }
 async function checkHistory() {
   const domain = `history-${Date.now()}.xmit.localhost`;

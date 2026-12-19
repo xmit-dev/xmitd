@@ -332,7 +332,7 @@ pub(super) async fn page(
     if let Some(page) = custom {
         let sub = name.strip_prefix(&format!("{page}/")).unwrap_or(name);
         if sub.contains('/') || (!name.is_empty() && sub.is_empty()) {
-            return Ok(StatusCode::NOT_FOUND.into_response());
+            return Ok(public::not_found(method));
         }
         return Ok(render(
             app,
@@ -343,7 +343,7 @@ pub(super) async fn page(
             headers,
         )
         .await?
-        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()));
+        .unwrap_or_else(|| public::not_found(method)));
     }
     if let Some(result) = render(app, name, None, uri, method, headers).await? {
         return Ok(result);
