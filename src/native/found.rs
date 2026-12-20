@@ -17,6 +17,11 @@ use super::{
 };
 use crate::legacy;
 
+// Published HTML can be embedded on other origins, including when served
+// through a custom domain. The editor and issuer never set this extension.
+#[derive(Clone, Copy)]
+pub(super) struct PublishedPage;
+
 // Go net/url.PathEscape for a single segment. The spelling is part of the stored key.
 fn escape(name: &str) -> String {
     const SEGMENT: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
@@ -281,19 +286,34 @@ async fn render(
     } else if !identity_allowed {
         return Ok(Some(StatusCode::SERVICE_UNAVAILABLE.into_response()));
     }
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime)?);
+    Ok(Some(respond(method, headers, out, data, is_html).await?))
+}
+
+pub(super) async fn respond(
+    method: &Method,
+    headers: &HeaderMap,
+    mut out: HeaderMap,
+    data: Bytes,
+    is_html: bool,
+) -> Result<Response> {
+    // A 304 would retain the old cached X-Frame-Options header. Give pages
+    // distinct validators so existing clients fetch the new headers once.
+    let prefix = if is_html { "page-" } else { "" };
     let tag = format!(
-        "\"{}\"",
+        "\"{prefix}{}\"",
         URL_SAFE_NO_PAD.encode(blake3::hash(&data).as_bytes())
     );
-    out.insert(header::CONTENT_TYPE, HeaderValue::from_str(mime)?);
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     out.insert(header::ETAG, HeaderValue::from_str(&tag)?);
     out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    Ok(Some(
-        Content::Buffered(data)
-            .respond(method, headers, out, StatusCode::OK)
-            .await?,
-    ))
+    let mut response = Content::Buffered(data)
+        .respond(method, headers, out, StatusCode::OK)
+        .await?;
+    if is_html {
+        response.extensions_mut().insert(PublishedPage);
+    }
+    Ok(response)
 }
 
 pub(super) async fn page(

@@ -32,7 +32,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
-use super::{certificates, preview, public};
+use super::{certificates, found::PublishedPage, preview, public};
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const HEADERS: Duration = Duration::from_secs(20);
@@ -325,13 +325,18 @@ impl Edge {
             response.headers_mut().remove(header::CONTENT_LENGTH);
         }
         if secure {
+            if response.extensions().get::<PublishedPage>().is_none() {
+                response
+                    .headers_mut()
+                    .entry(header::X_FRAME_OPTIONS)
+                    .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+            }
             let headers = response.headers_mut();
             for (name, value) in [
                 (
                     header::STRICT_TRANSPORT_SECURITY,
                     "max-age=31536000; includeSubDomains; preload",
                 ),
-                (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (header::REFERRER_POLICY, "no-referrer"),
             ] {
@@ -387,7 +392,7 @@ fn normalize(request: &mut Request, peer: IpAddr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::content::Content;
+    use crate::native::{content::Content, found};
     use axum::http::{HeaderMap, Version};
     use axum::routing::any;
     use std::{net::Ipv4Addr, sync::LazyLock};
@@ -444,6 +449,17 @@ mod tests {
                 if request.uri().path() == "/.well-known/acme-challenge/xmit" {
                     return "xmit.test".into_response();
                 }
+                if matches!(request.uri().path(), "/page" | "/asset") {
+                    return found::respond(
+                        request.method(),
+                        request.headers(),
+                        HeaderMap::new(),
+                        Bytes::from_static(b"example"),
+                        request.uri().path() == "/page",
+                    )
+                    .await
+                    .unwrap();
+                }
                 if request.uri().path() == "/feed.xml" {
                     let out = HeaderMap::from_iter([
                         (header::ETAG, HeaderValue::from_static(ETAG)),
@@ -498,6 +514,41 @@ mod tests {
                     format!("https://site.test{path}")
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_published_found_pages_skip_default_frame_options() {
+        let edge = fixture();
+        let get = |path: &str, tag: Option<&HeaderValue>| {
+            let mut request = Request::builder()
+                .uri(path)
+                .header(header::HOST, "site.test");
+            if let Some(tag) = tag {
+                request = request.header(header::IF_NONE_MATCH, tag);
+            }
+            edge.handle(
+                request.body(Body::empty()).unwrap(),
+                Ipv4Addr::LOCALHOST.into(),
+                true,
+            )
+        };
+        let ordinary = get("/echo", None).await;
+        assert_eq!(ordinary.headers()[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        let asset = get("/asset", None).await;
+        assert_eq!(asset.headers()[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+
+        // The same bytes used to have the asset's unprefixed ETag.
+        let page = get("/page", Some(&asset.headers()[header::ETAG])).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let cached = get("/page", Some(&page.headers()[header::ETAG])).await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        for response in [page, cached] {
+            let headers = response.headers();
+            assert!(!headers.contains_key(header::X_FRAME_OPTIONS));
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+            assert!(headers.contains_key(header::STRICT_TRANSPORT_SECURITY));
         }
     }
 
