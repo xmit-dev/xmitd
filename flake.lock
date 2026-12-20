@@ -21,17 +21,17 @@
     "flower-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796778825,
-        "narHash": "sha256-mQCu3Sjf68gXPY0ZNN+Liw5uUmC+7kCTVkcf1HlcSDA=",
+        "lastModified": 1797776176,
+        "narHash": "sha256-rMzP3cY5WUfSu7IK3vEteHmHEjrEFLDhslHaidY65zU=",
         "owner": "ipsomachina",
         "repo": "flower",
-        "rev": "02eef992bc7d285e9a2655a7ab7c751e66418f80",
+        "rev": "37f277024773516c77ba53eed184735073e016fa",
         "type": "github"
       },
       "original": {
         "owner": "ipsomachina",
         "repo": "flower",
-        "rev": "02eef992bc7d285e9a2655a7ab7c751e66418f80",
+        "rev": "37f277024773516c77ba53eed184735073e016fa",
         "type": "github"
       }
     },

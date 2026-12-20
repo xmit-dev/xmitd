@@ -227,16 +227,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "constant_time_eq",
- "cpufeatures 0.3.2",
-]
-
-[[package]]
-name = "block-buffer"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
-dependencies = [
- "generic-array",
+ "cpufeatures",
 ]
 
 [[package]]
@@ -312,7 +303,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.2",
+ "cpufeatures",
  "rand_core",
 ]
 
@@ -375,6 +366,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -404,15 +401,6 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
-name = "cpufeatures"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "cpufeatures"
@@ -549,7 +537,6 @@ version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer 0.10.4",
  "crypto-common 0.1.7",
 ]
 
@@ -559,7 +546,8 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.2",
+ "block-buffer",
+ "const-oid",
  "crypto-common 0.2.2",
 ]
 
@@ -669,9 +657,9 @@ dependencies = [
 [[package]]
 name = "flower-protocol"
 version = "0.0.20261105"
-source = "git+https://github.com/ipsomachina/flower?rev=02eef992bc7d285e9a2655a7ab7c751e66418f80#02eef992bc7d285e9a2655a7ab7c751e66418f80"
+source = "git+https://github.com/ipsomachina/flower?rev=37f277024773516c77ba53eed184735073e016fa#37f277024773516c77ba53eed184735073e016fa"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flower-sdk",
  "serde",
  "serde_json",
@@ -681,7 +669,7 @@ dependencies = [
 [[package]]
 name = "flower-sdk"
 version = "0.0.20261105"
-source = "git+https://github.com/ipsomachina/flower?rev=02eef992bc7d285e9a2655a7ab7c751e66418f80#02eef992bc7d285e9a2655a7ab7c751e66418f80"
+source = "git+https://github.com/ipsomachina/flower?rev=37f277024773516c77ba53eed184735073e016fa#37f277024773516c77ba53eed184735073e016fa"
 dependencies = [
  "flower-sdk-macros",
 ]
@@ -689,11 +677,11 @@ dependencies = [
 [[package]]
 name = "flower-sdk-macros"
 version = "0.0.20261105"
-source = "git+https://github.com/ipsomachina/flower?rev=02eef992bc7d285e9a2655a7ab7c751e66418f80#02eef992bc7d285e9a2655a7ab7c751e66418f80"
+source = "git+https://github.com/ipsomachina/flower?rev=37f277024773516c77ba53eed184735073e016fa#37f277024773516c77ba53eed184735073e016fa"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2271,13 +2259,13 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.10.9"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
+ "cpufeatures",
+ "digest 0.11.3",
 ]
 
 [[package]]

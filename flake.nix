@@ -6,7 +6,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     flower-src = {
-      url = "github:ipsomachina/flower/02eef992bc7d285e9a2655a7ab7c751e66418f80";
+      url = "github:ipsomachina/flower/37f277024773516c77ba53eed184735073e016fa";
       flake = false;
     };
     flake-utils.url = "github:numtide/flake-utils";
