@@ -46,7 +46,8 @@ async function checkIncrementalUpload() {
     call("/api/web/account/teams/1/sites", "POST", JSON.stringify({ domain })),
     201,
   );
-  const files = `/api/web/files/${JSON.parse(created).id}`;
+  const { id } = JSON.parse(created);
+  const files = `/api/web/files/${id}`;
   const hash = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
   const missing = () => json(`${files}/missing`, "POST", JSON.stringify([hash]));
   assert.deepEqual(await missing(), [hash]);
@@ -54,7 +55,7 @@ async function checkIncrementalUpload() {
     headers: { Cookie: "" },
   }), 401);
 
-  function save(upload, operation, edits) {
+  function save(upload, operation, edits, replace = false) {
     const boundary = randomUUID();
     const body = edits.flatMap(([field, filename, contents]) => [
       "--" + boundary,
@@ -62,7 +63,8 @@ async function checkIncrementalUpload() {
       "",
       contents,
     ]).concat(["--" + boundary + "--", ""]).join("\r\n");
-    return call(`${files}/upload?upload=${upload}&operation=${operation}`, "POST", body, {
+    const query = `upload=${upload}&operation=${operation}` + (replace ? "&replace=true" : "");
+    return call(`${files}/upload?${query}`, "POST", body, {
       type: "multipart/form-data; boundary=" + boundary,
     });
   }
@@ -92,6 +94,37 @@ async function checkIncrementalUpload() {
   await expect(call(files + "/launch/" + upload, "POST"), 204);
   await checkDelivery(domain, text);
   console.log("Verified incremental uploads, duplicate files, retries and streamed downloads");
+
+  const replacement = randomUUID();
+  const entries = [
+    ["file", "index.html", "New home"],
+    ...Array.from({ length: 125 }, (_, i) => ["hash", `files%2F${i}.txt`, hash]),
+  ];
+  await expect(save(upload, replacement, entries), 400);
+  await expect(save(upload, replacement, references, true), 400);
+  await expect(save(0, operation, references, true), 409);
+  await expect(save(0, replacement, [["hash", "absent", "0".repeat(64)]], true), 422);
+  assert.equal((await json(files)).latest, upload);
+  const result = await expect(save(0, replacement, entries, true));
+  assert.deepEqual(await expect(save(0, replacement, entries, true)), result);
+  const version = JSON.parse(result).upload;
+  assert.equal((await json(files + "/directory?upload=" + version + "&path=files")).length, 125);
+  await expect(call(files + "/file?upload=" + version + "&path=duplicate.txt"), 404);
+  assert.equal((await expect(call(download))).toString(), text);
+  assert.equal((await expect(call("/", "GET", null, { host: domain }))).toString(), "abc");
+  await expect(call(files + "/launch/" + version, "POST"), 204);
+  assert.equal((await expect(call("/", "GET", null, { host: domain }))).toString(), "New home");
+  assert.equal((await expect(call("/files/124.txt", "GET", null, { host: domain }))).toString(), "abc");
+  // The live hostname falls back to recent launches for ten minutes. A
+  // pinned preview serves only the new manifest, even during that window.
+  const { bundle } = await json(files + "/preview/" + version);
+  const preview = {
+    host: `${id}-${version}.preview.xmit.localhost`,
+    headers: { Cookie: "bundle=" + bundle },
+  };
+  assert.equal((await expect(call("/", "GET", null, preview))).toString(), "New home");
+  await expect(call("/duplicate.txt", "GET", null, preview), 404);
+  console.log("Verified whole-site replacements, reused contents, history and explicit launch");
 }
 async function checkDelivery(host, text) {
   const { brotliDecompressSync, gunzipSync } = require("node:zlib");

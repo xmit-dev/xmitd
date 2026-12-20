@@ -50,6 +50,8 @@ struct Save {
     operation: Uuid,
     #[serde(default)]
     create: bool,
+    #[serde(default)]
+    replace: bool,
 }
 
 #[derive(Debug)]
@@ -104,9 +106,13 @@ fn parse_file_hash(value: &[u8]) -> Result<Hash, ApiError> {
     Ok(hash)
 }
 
-async fn read_edits(mut body: Multipart) -> Result<BTreeMap<String, FileEdit>, ApiError> {
+async fn read_edits(
+    mut body: Multipart,
+    replace: bool,
+) -> Result<BTreeMap<String, FileEdit>, ApiError> {
     let mut files = BTreeMap::new();
     let mut total = 0;
+    let mut path_bytes = 0;
     while let Some(mut field) = body.next_field().await.map_err(multipart_error)? {
         let reference = match field.name() {
             Some("file") => false,
@@ -121,18 +127,32 @@ async fn read_edits(mut body: Multipart) -> Result<BTreeMap<String, FileEdit>, A
             .map_err(|_| ApiError::bad("Invalid UTF-8 file path"))?
             .into_owned();
         let components = components(&path, false).map_err(ApiError::bad)?;
-        if components.len() > 15 || files.len() == MAX_EDIT_FILES || files.contains_key(&path) {
+        if files.contains_key(&path) {
+            return Err(ApiError::bad("Use distinct file paths"));
+        }
+        if replace {
+            // Bound the file list by bytes even if every file is empty.
+            path_bytes += path.len() + size_of::<Hash>();
+            if path_bytes > MAX_MANIFEST {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "The site file list is too large",
+                ));
+            }
+        } else if components.len() > 15 || files.len() == MAX_EDIT_FILES {
             return Err(ApiError::bad(
                 "Use distinct file paths, at most 15 levels deep and 100 files per upload",
             ));
         }
         let mut contents = Vec::new();
-        let limit = if reference { 64 } else { MAX_FILE };
         while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
             if !reference {
                 total += chunk.len();
             }
-            if contents.len() + chunk.len() > limit || total > MAX_EDIT_BYTES {
+            let size = contents.len() + chunk.len();
+            // Replacements use the router's 256 MiB multipart body limit.
+            if (reference && size > 64) || (!replace && (size > MAX_FILE || total > MAX_EDIT_BYTES))
+            {
                 return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
             }
             contents.extend_from_slice(&chunk);
@@ -163,11 +183,15 @@ fn multipart_error(error: axum::extract::multipart::MultipartError) -> ApiError 
     ApiError::bad("Invalid multipart upload")
 }
 
-fn fingerprint(base: u64, create: bool, files: &BTreeMap<String, FileEdit>) -> String {
+fn fingerprint(save: &Save, files: &BTreeMap<String, FileEdit>) -> String {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"xmit-files-edit-v1");
-    hash.update(&base.to_be_bytes());
-    hash.update(&[u8::from(create)]);
+    if save.replace {
+        hash.update(b"xmit-files-replace-v1");
+    } else {
+        hash.update(b"xmit-files-edit-v1");
+        hash.update(&save.upload.to_be_bytes());
+        hash.update(&[u8::from(save.create)]);
+    }
     for (path, file) in files {
         hash.update(&(path.len() as u64).to_be_bytes());
         hash.update(path.as_bytes());

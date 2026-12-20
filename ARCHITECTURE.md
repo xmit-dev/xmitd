@@ -101,6 +101,15 @@ browser upload paths check up to eight distinct parts at a time per request.
 The browser stores identical file contents once per batch. A launch selects
 the live upload.
 
+The publish page unpacks ZIPs in the browser, checks distinct hashes in
+batches of 100 and sends missing contents plus references in one multipart
+request. With `upload=0&replace=true`, the file service builds a fresh
+manifest, so omitted paths disappear from that version. A pinned preview
+uses only that manifest. Live sites can still serve missing assets from
+recent launches for ten minutes after a switch. Replacements use
+the 256 MiB request and 16 MiB manifest limits. Editor changes still build
+on their selected upload and accept up to 100 files and 32 MiB per edit.
+
 The [CLI download endpoint](src/native/cli.rs) returns distinct parts in
 request order and compresses the entire response with the request's codec.
 On `dl/parts`, optional CBOR field 7 limits the total uncompressed file bytes

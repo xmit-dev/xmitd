@@ -11,7 +11,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use ciborium::Value;
-use futures_util::TryStreamExt;
+use futures_util::{TryStreamExt, stream};
 use object_store::GetOptions;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
@@ -250,16 +250,21 @@ async fn save_files(
     if save.operation.get_version_num() != 4 {
         return Err(ApiError::bad("Invalid edit operation"));
     }
+    if save.replace && (save.upload != 0 || save.create) {
+        return Err(ApiError::bad(
+            "A site replacement must start from an empty upload",
+        ));
+    }
     let mut state = access(&app, site, &headers).await?;
     let _slot = app
         .slots
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "File uploads are busy"))?;
-    let edits = read_edits(body).await?;
+    let edits = read_edits(body, save.replace).await?;
     super::gc::protect(&app.catalog, site)
         .await
         .map_err(ApiError::backend)?;
-    let fingerprint = fingerprint(save.upload, save.create, &edits);
+    let fingerprint = fingerprint(&save, &edits);
     let receipt_key = format!("/files-receipts/{site}/{}/{}", state.actor, save.operation);
     let mut written = None;
     for _ in 0..16 {
@@ -285,7 +290,11 @@ async fn save_files(
             }));
         }
 
-        let mut node = root(&app, site, &state, save.upload).await?;
+        let mut node = if save.replace {
+            Node::Empty
+        } else {
+            root(&app, site, &state, save.upload).await?
+        };
         if written.is_none() {
             let supplied: BTreeMap<_, _> = edits
                 .values()
@@ -319,11 +328,12 @@ async fn save_files(
                 return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
             }
             let hash = *blake3::hash(&manifest).as_bytes();
-            for contents in supplied.into_values() {
-                cli::store_part(&app, site, contents.clone())
-                    .await
-                    .map_err(ApiError::backend)?;
-            }
+            stream::iter(supplied.into_values().map(Ok))
+                .try_for_each_concurrent(4, |contents| {
+                    cli::store_part(&app, site, contents.clone())
+                })
+                .await
+                .map_err(ApiError::backend)?;
             app.store(site, "b", &hash, manifest.into())
                 .await
                 .map_err(ApiError::backend)?;
