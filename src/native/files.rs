@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware,
@@ -17,8 +17,8 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{Native, Row, admin, cli, get_object, missing_parts, now, object};
 use crate::{
-    ApiError, MAX_EDIT_FILES, Save, Selection, Site, Upload,
-    bundle::{Node, components},
+    ApiError, FileEdit, MAX_EDIT_FILES, Save, Selection, Site, Upload,
+    bundle::{Hash, Node, components},
     fingerprint, legacy, parse_file_hash, read_edits, response_headers,
 };
 
@@ -35,6 +35,7 @@ pub fn routes() -> Router<Native> {
             "/api/web/files/{site}/missing",
             post(missing).layer(DefaultBodyLimit::max(8 * 1024)),
         )
+        .route("/api/web/files/{site}/parts", post(parts))
         .route("/api/web/files/{site}/upload", post(save))
         .route(
             "/api/web/files/{site}/upload/{upload}",
@@ -213,6 +214,53 @@ async fn missing(
     Ok(Json(missing))
 }
 
+// Large imports can send missing contents in bounded batches. These writes
+// have no effect on history or the live site until the final manifest commits.
+async fn parts(
+    State(app): State<Native>,
+    Path(site): Path<u64>,
+    headers: HeaderMap,
+    body: Multipart,
+) -> Result<StatusCode, ApiError> {
+    admin::authorize_write(&app, &headers)?;
+    access(&app, site, &headers).await?;
+    let _slot = app
+        .slots
+        .try_acquire()
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "File uploads are busy"))?;
+    tokio::time::timeout(super::gc::WRITE_TIMEOUT, async {
+        let files = read_edits(body, true).await?;
+        if files.values().any(|file| file.contents.is_none()) {
+            return Err(ApiError::bad("Expected file contents"));
+        }
+        super::gc::protect(&app.catalog, site)
+            .await
+            .map_err(ApiError::backend)?;
+        store_parts(&app, site, supplied_parts(&files)).await?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "File upload timed out"))?
+}
+
+fn supplied_parts(files: &BTreeMap<String, FileEdit>) -> BTreeMap<Hash, &Bytes> {
+    files
+        .values()
+        .filter_map(|file| file.contents.as_ref().map(|bytes| (file.hash, bytes)))
+        .collect()
+}
+
+async fn store_parts(
+    app: &Native,
+    site: u64,
+    supplied: BTreeMap<Hash, &Bytes>,
+) -> Result<(), ApiError> {
+    stream::iter(supplied.into_values().map(Ok))
+        .try_for_each_concurrent(4, |contents| cli::store_part(app, site, contents.clone()))
+        .await
+        .map_err(ApiError::backend)
+}
+
 async fn save(
     State(app): State<Native>,
     Path(site): Path<u64>,
@@ -296,10 +344,7 @@ async fn save_files(
             root(&app, site, &state, save.upload).await?
         };
         if written.is_none() {
-            let supplied: BTreeMap<_, _> = edits
-                .values()
-                .filter_map(|file| file.contents.as_ref().map(|bytes| (file.hash, bytes)))
-                .collect();
+            let supplied = supplied_parts(&edits);
             let references = edits
                 .values()
                 .filter_map(|file| (!supplied.contains_key(&file.hash)).then_some(file.hash))
@@ -328,12 +373,7 @@ async fn save_files(
                 return Err(ApiError::status(StatusCode::PAYLOAD_TOO_LARGE));
             }
             let hash = *blake3::hash(&manifest).as_bytes();
-            stream::iter(supplied.into_values().map(Ok))
-                .try_for_each_concurrent(4, |contents| {
-                    cli::store_part(&app, site, contents.clone())
-                })
-                .await
-                .map_err(ApiError::backend)?;
+            store_parts(&app, site, supplied).await?;
             app.store(site, "b", &hash, manifest.into())
                 .await
                 .map_err(ApiError::backend)?;

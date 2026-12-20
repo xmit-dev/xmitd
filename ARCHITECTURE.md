@@ -102,12 +102,13 @@ The browser stores identical file contents once per batch. A launch selects
 the live upload.
 
 The publish page unpacks ZIPs in the browser, checks distinct hashes in
-batches of 100 and sends missing contents plus references in one multipart
-request. With `upload=0&replace=true`, the file service builds a fresh
+batches of 100 and sends only missing contents. Large imports stage batches
+of file contents through `/parts` without creating uploads. One final
+multipart request with `upload=0&replace=true` builds a fresh
 manifest, so omitted paths disappear from that version. A pinned preview
 uses only that manifest. Live sites can still serve missing assets from
-recent launches for ten minutes after a switch. Replacements use
-the 256 MiB request and 16 MiB manifest limits. Editor changes still build
+recent launches for ten minutes after a switch. Each request is limited to
+256 MiB and the manifest to 16 MiB. Editor changes still build
 on their selected upload and accept up to 100 files and 32 MiB per edit.
 
 The [CLI download endpoint](src/native/cli.rs) returns distinct parts in

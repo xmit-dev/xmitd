@@ -55,7 +55,7 @@ async function checkIncrementalUpload() {
     headers: { Cookie: "" },
   }), 401);
 
-  function save(upload, operation, edits, replace = false) {
+  function multipart(path, edits, headers) {
     const boundary = randomUUID();
     const body = edits.flatMap(([field, filename, contents]) => [
       "--" + boundary,
@@ -63,15 +63,29 @@ async function checkIncrementalUpload() {
       "",
       contents,
     ]).concat(["--" + boundary + "--", ""]).join("\r\n");
-    const query = `upload=${upload}&operation=${operation}` + (replace ? "&replace=true" : "");
-    return call(`${files}/upload?${query}`, "POST", body, {
+    return call(path, "POST", body, {
       type: "multipart/form-data; boundary=" + boundary,
+      headers,
     });
+  }
+
+  function save(upload, operation, edits, replace = false) {
+    const query = `upload=${upload}&operation=${operation}` + (replace ? "&replace=true" : "");
+    return multipart(`${files}/upload?${query}`, edits);
   }
 
   const operation = randomUUID();
   const references = [["hash", "index.html", hash], ["hash", "copy.txt", hash]];
   await expect(save(0, operation, references), 422);
+  const parts = files + "/parts";
+  const batch = [["file", "abc.txt", "abc"]];
+  await expect(multipart(parts, batch, { Cookie: "" }), 401);
+  await expect(multipart(parts, batch, { Origin: "https://other.invalid" }), 403);
+  await expect(multipart(parts, references), 400);
+  await expect(multipart(parts, batch), 204);
+  assert.deepEqual(await missing(), []);
+  assert.equal((await json(files)).latest, "0");
+  assert.deepEqual((await json(files + "/history/uploads")).entries, []);
   const first = await expect(save(0, operation, [["file", "index.html", "abc"], references[1]]));
   assert.deepEqual(await missing(), []);
   assert.deepEqual(await expect(save(0, operation, references)), first);
