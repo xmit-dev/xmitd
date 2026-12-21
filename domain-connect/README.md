@@ -5,6 +5,37 @@ xmit never needs their DNS credentials. Keep manual setup available for
 unsupported providers and domains with incompatible records. A redirect back
 to xmit does not establish ownership. DNS propagation can take time after approval.
 
+## Check provider support
+
+The [provider list](../src/native/domain_connect.rs) pins each DNS discovery
+endpoint, template API and consent URL. A provider can publish these on three
+different paths. Verify all three against a zone it hosts before adding it.
+The domain's `_domainconnect` TXT record selects a known endpoint. xmit never
+fetches an arbitrary URL from DNS or follows redirects.
+
+Run this read-only check from the xmitd checkout to see what the providers
+currently advertise. It sends no customer domains or signed requests.
+
+```sh
+cargo test -p xmitd provider_template_status -- --ignored --nocapture
+```
+
+HTTP 200 means the API lists the service. Some providers return an empty
+body. A 404, redirect or network failure leaves that service unavailable.
+For each real setup, xmit also checks the zone settings and requires an
+approved consent URL. Even if listed, the apex service stays disabled unless
+the provider supports hostless root aliases. Test consent and the resulting
+DNS records separately.
+
+Without a matching Domain Connect record, a consistent set of authoritative
+nameservers can select manual instructions for [Name.com](https://www.name.com/support/articles/115010493967-adding-an-aname-alias-record),
+[Namecheap](https://www.namecheap.com/support/knowledgebase/article.aspx/10128/2237/how-to-create-an-alias-record/)
+or [Gandi LiveDNS](https://docs.gandi.net/en/domain_names/faq/record_types/alias_record.html).
+These hints never enable signing. For Gandi, a DS record at the parent
+selects the `www` alternative because a root ALIAS breaks DNSSEC.
+
+## Templates
+
 [xmit.co.hosting.json](xmit.co.hosting.json) handles subdomains. The `host`
 parameter is relative to the authoritative zone. For team 42 and
 `blog.example.com`, the `site` and `www` groups point `blog` and `www.blog` at

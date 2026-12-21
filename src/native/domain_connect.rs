@@ -9,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use hickory_proto::rr::{Name, RData, Record, RecordType};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
@@ -31,6 +32,7 @@ static SLOTS: Semaphore = Semaphore::const_new(24);
 static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
     reqwest::Client::builder()
         .no_proxy()
+        .user_agent("xmit (+https://xmit.co)")
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
@@ -53,6 +55,8 @@ struct Setup {
     zone: String,
     registration: Registration,
     provider: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dnssec: Option<bool>,
     can_connect: bool,
     verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,83 +106,102 @@ fn custom_domain(app: &Native, input: &str) -> Result<String, ApiError> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Provider {
-    Cloudflare,
-    GoDaddy,
-    Ionos,
-    NameSilo,
-    Vercel,
-    Simply,
+struct Provider {
+    name: &'static str,
+    discovery: &'static str,
+    api: &'static str,
+    sync: &'static str,
 }
 
+const IONOS_API: &str = "https://api.domainconnect.ionos.com";
+const VERCEL_API: &str = "https://vercel.com/api/domain-connect";
+
+// Only these fixed URLs can receive a zone name or a signed request. Some
+// providers publish settings, template checks and consent on different paths.
+const PROVIDERS: &[Provider] = &[
+    Provider::new(
+        "Cloudflare",
+        "https://api.cloudflare.com/client/v4/dns/domainconnect",
+    )
+    .with_sync(domain_signing::CLOUDFLARE_SYNC),
+    Provider::new("Danego DNS", "https://dns.danego.nl/domainconnect"),
+    Provider::new("Digiserv", "https://digiserv.cloud/api/domainconnect")
+        .with_sync("https://digiserv.cloud/domainconnect"),
+    Provider::new("Domain Chief", "https://domain.chief.app/api/domainconnect")
+        .with_sync("https://domain.chief.app/domainconnect"),
+    Provider::new("DomainFactory", "https://dc.ispgateway.de"),
+    Provider::new(
+        "EuroDNS",
+        "https://pg.eurodns.com/panel-gateway/domain-connect",
+    )
+    .with_sync("https://my.eurodns.com/domain-connect"),
+    Provider::new("FENO", "https://api.feno.no/domainconnect")
+        .with_sync("https://feno.no/domainconnect"),
+    Provider::new("FireStorm", "https://domainconnect.firestorm.ch"),
+    Provider::new("Glauca Digital", "https://dns.glauca.digital/connect/api")
+        .discovered_at("https://dns.glauca.digital/connect")
+        .with_sync("https://dns.glauca.digital/connect/sync"),
+    Provider::new("GoDaddy", "https://domainconnect.api.godaddy.com")
+        .with_sync("https://dcc.godaddy.com/manage"),
+    Provider::new("Host Europe", "https://domainconnect.hosteurope.de")
+        .with_sync("https://kis.hosteurope.de"),
+    Provider::new("IONOS", IONOS_API).with_sync("https://domainconnect.ionos.com/sync"),
+    Provider::new("NameSilo", "https://www.namesilo.com/domainconnect"),
+    Provider::new(
+        "Secure Server",
+        "https://domainconnect.api.secureserver.net",
+    )
+    .with_sync("https://dcc.secureserver.net/manage"),
+    Provider::new("Simply.com", "https://domainconnect.simply.com"),
+    Provider::new("Vercel", VERCEL_API)
+        .discovered_at("https://domainconnect.vercel.com")
+        .with_sync(domain_signing::VERCEL_SYNC),
+    Provider::new("Webnames.ca", "https://www.webnames.ca/domainconnect"),
+    Provider::new(
+        "WordPress.com",
+        "https://public-api.wordpress.com/rest/v1.3/domain-connect",
+    )
+    .with_sync("https://public-api.wordpress.com/rest/v1.3/domain-connect/authorize"),
+];
+
 impl Provider {
+    const fn new(name: &'static str, api: &'static str) -> Self {
+        Self {
+            name,
+            discovery: api,
+            api,
+            sync: api,
+        }
+    }
+
+    const fn discovered_at(mut self, url: &'static str) -> Self {
+        self.discovery = url;
+        self
+    }
+
+    const fn with_sync(mut self, url: &'static str) -> Self {
+        self.sync = url;
+        self
+    }
+
     fn from_txt(value: &str) -> Option<Self> {
-        // Never fetch a URL supplied by a user-controlled DNS record.
-        match value.trim_end_matches('/') {
-            "api.cloudflare.com/client/v4/dns/domainconnect" => Some(Self::Cloudflare),
-            "domainconnect.api.godaddy.com" => Some(Self::GoDaddy),
-            "api.domainconnect.ionos.com" => Some(Self::Ionos),
-            "www.namesilo.com/domainconnect" => Some(Self::NameSilo),
-            "domainconnect.vercel.com" | "vercel.com/api/domain-connect" => Some(Self::Vercel),
-            "domainconnect.simply.com" => Some(Self::Simply),
-            _ => None,
-        }
+        // DNS supplies a host and optional case-sensitive path, never a URL.
+        let value = value.trim_end_matches('/');
+        let (host, path) = value.split_once('/').unwrap_or((value, ""));
+        let matches = |url: &str| {
+            let Some(base) = url.strip_prefix("https://") else {
+                return false;
+            };
+            let (expected, prefix) = base.split_once('/').unwrap_or((base, ""));
+            expected.eq_ignore_ascii_case(host) && prefix == path
+        };
+        PROVIDERS
+            .iter()
+            .copied()
+            .find(|p| matches(p.discovery) || (p.api == VERCEL_API && matches(VERCEL_API)))
     }
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Cloudflare => "Cloudflare",
-            Self::GoDaddy => "GoDaddy",
-            Self::Ionos => "IONOS",
-            Self::NameSilo => "NameSilo",
-            Self::Vercel => "Vercel",
-            Self::Simply => "Simply.com",
-        }
-    }
-
-    fn api(self) -> &'static str {
-        match self {
-            Self::Cloudflare => "https://api.cloudflare.com/client/v4/dns/domainconnect",
-            Self::GoDaddy => "https://domainconnect.api.godaddy.com",
-            Self::Ionos => "https://api.domainconnect.ionos.com",
-            Self::NameSilo => "https://www.namesilo.com/domainconnect",
-            Self::Vercel => "https://vercel.com/api/domain-connect",
-            Self::Simply => "https://domainconnect.simply.com",
-        }
-    }
-
-    fn trusts(self, sync: &str) -> bool {
-        match self {
-            Self::Cloudflare => sync == domain_signing::CLOUDFLARE_SYNC,
-            Self::GoDaddy => sync == "https://dcc.godaddy.com/manage",
-            Self::Ionos => ["com", "ca", "co.uk", "de", "fr", "es", "it", "mx", "at"]
-                .iter()
-                .any(|market| sync == format!("https://domainconnect.ionos.{market}/sync")),
-            Self::Vercel => sync == domain_signing::VERCEL_SYNC,
-            Self::Simply => sync == "https://domainconnect.simply.com",
-            Self::NameSilo => false,
-        }
-    }
-
-    fn service(self, apex: bool, wildcard: bool) -> Option<Service> {
-        // NameSilo advertises discovery, but its consent endpoint is unverified.
-        if self == Self::NameSilo {
-            return None;
-        }
-        if wildcard {
-            // A wildcard only creates a child record, even at the zone root.
-            return Some(Service::Wildcard);
-        }
-        match (self, apex) {
-            (_, false) => Some(Service::Hosting),
-            // Both providers document converting a root CNAME into an alias.
-            // Each must also onboard the template before we offer it.
-            (Self::Cloudflare | Self::Vercel, true) => Some(Service::Apex),
-            _ => None,
-        }
-    }
-
-    async fn supported_url(self, zone: &str, service: Service) -> Option<String> {
+    fn consent_url(self, settings: &[u8]) -> Option<String> {
         #[derive(Deserialize)]
         struct Settings {
             #[serde(rename = "urlSyncUX")]
@@ -186,22 +209,47 @@ impl Provider {
             #[serde(rename = "urlAPI")]
             api: String,
         }
-        let service = service.id();
-        let client = CLIENT.as_ref()?;
-        let base = self.api();
-        let status = client
-            .get(format!(
-                "{base}/v2/domainTemplates/providers/xmit.co/services/{service}"
-            ))
-            .send()
-            .await
-            .ok()?
-            .status();
-        if status != StatusCode::OK {
+        let settings: Settings = serde_json::from_slice(settings).ok()?;
+        if settings.api.trim_end_matches('/') != self.api {
             return None;
         }
-        let mut response = client
-            .get(format!("{base}/v2/{zone}/settings"))
+        let sync = settings.sync.trim_end_matches('/');
+        let regional = self.api == IONOS_API
+            && ["ca", "co.uk", "de", "fr", "es", "it", "mx", "at"]
+                .iter()
+                .any(|market| sync == format!("https://domainconnect.ionos.{market}/sync"));
+        (sync == self.sync || regional).then(|| sync.to_owned())
+    }
+
+    fn service(self, apex: bool, wildcard: bool) -> Option<Service> {
+        if wildcard {
+            // A wildcard only creates a child record, even at the zone root.
+            Some(Service::Wildcard)
+        } else if !apex {
+            Some(Service::Hosting)
+        } else {
+            // A template listing alone does not establish root alias support.
+            domain_signing::supports_apex(self.sync).then_some(Service::Apex)
+        }
+    }
+
+    async fn template_status(self, service: Service) -> Option<StatusCode> {
+        let url = format!(
+            "{}/v2/domainTemplates/providers/xmit.co/services/{}",
+            self.api,
+            service.id()
+        );
+        Some(CLIENT.as_ref()?.get(url).send().await.ok()?.status())
+    }
+
+    async fn supported_url(self, zone: &str, service: Service) -> Option<String> {
+        // NameSilo and Webnames.ca can return 200 without a response body.
+        if self.template_status(service).await? != StatusCode::OK {
+            return None;
+        }
+        let mut response = CLIENT
+            .as_ref()?
+            .get(format!("{}/v2/{zone}/settings", self.discovery))
             .send()
             .await
             .ok()?;
@@ -215,12 +263,7 @@ impl Provider {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let settings: Settings = serde_json::from_slice(&bytes).ok()?;
-        let sync = settings.sync.trim_end_matches('/');
-        if settings.api.trim_end_matches('/') != base || !self.trusts(sync) {
-            return None;
-        }
-        Some(sync.to_owned())
+        self.consent_url(&bytes)
     }
 }
 
@@ -245,28 +288,64 @@ fn advertised_provider(name: &Name, records: &[Record]) -> Option<Provider> {
     // Recursors include the CNAME chain for e.g. GoDaddy and Vercel.
     let mut current = name;
     for _ in 0..=4 {
-        let data = records
-            .iter()
-            .find(|r| r.name == *current && matches!(r.data, RData::TXT(_) | RData::CNAME(_)))?;
-        match &data.data {
-            RData::CNAME(target) => current = &target.0,
-            RData::TXT(txt) => {
-                let value: Vec<u8> = txt
-                    .txt_data
-                    .iter()
-                    .flat_map(|s| s.iter().copied())
-                    .collect();
-                return Provider::from_txt(str::from_utf8(&value).ok()?);
+        let mut alias = None;
+        for record in records.iter().filter(|record| record.name == *current) {
+            match &record.data {
+                RData::CNAME(target) => alias = Some(&target.0),
+                RData::TXT(txt) => {
+                    // Ignore unrelated TXT records at this owner (discovery §7.1).
+                    let value = txt.txt_data.concat();
+                    if let Ok(value) = str::from_utf8(&value)
+                        && let Some(provider) = Provider::from_txt(value)
+                    {
+                        return Some(provider);
+                    }
+                }
+                _ => {}
             }
-            _ => return None,
         }
+        current = alias?;
     }
     None
 }
 
+const GANDI: &str = "Gandi LiveDNS";
+
+// Nameservers can suggest manual instructions, never an API or consent URL.
+// Avoid guessing during mixed delegations and on unrelated hosting products.
+fn manual_provider(records: &[Record]) -> Option<&'static str> {
+    static HOSTS: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
+        [
+            (
+                Regex::new(r"(?i)^ns[1-4]([a-z]{3})?\.name\.com\.$").unwrap(),
+                "Name.com",
+            ),
+            (
+                Regex::new(r"(?i)^(p?dns[12]|freedns[1-5])\.registrar-servers\.com\.$").unwrap(),
+                "Namecheap",
+            ),
+            (
+                Regex::new(r"(?i)^ns-[0-9]{1,3}-[abc]\.gandi\.net\.$").unwrap(),
+                GANDI,
+            ),
+        ]
+    });
+    let mut servers = records.iter().filter_map(|record| match &record.data {
+        RData::NS(ns) => Some(ns.0.to_ascii()),
+        _ => None,
+    });
+    let first = servers.next()?;
+    let (pattern, provider) = HOSTS.iter().find(|(pattern, _)| pattern.is_match(&first))?;
+    servers.all(|ns| pattern.is_match(&ns)).then_some(*provider)
+}
+
 // Walk only down to the actual zone cut. Never offer to change a parent
 // zone when the requested site is inside a separately delegated subdomain.
-async fn delegated_zone<'a>(resolver: SocketAddr, host: &'a str, root: &'a str) -> Option<&'a str> {
+async fn delegated_zone<'a>(
+    resolver: SocketAddr,
+    host: &'a str,
+    root: &'a str,
+) -> Option<(&'a str, Option<&'static str>)> {
     let mut zone = host;
     for _ in 0..=5 {
         let name = Name::from_ascii(format!("{zone}.")).ok()?;
@@ -274,7 +353,7 @@ async fn delegated_zone<'a>(resolver: SocketAddr, host: &'a str, root: &'a str) 
             .await
             .ok()?;
         if ns.iter().any(|record| matches!(record.data, RData::NS(_))) {
-            return Some(zone);
+            return Some((zone, manual_provider(&ns)));
         }
         if zone == root {
             break;
@@ -310,6 +389,7 @@ async fn inspect(
         zone: root.to_owned(),
         registration: Registration::Unknown,
         provider: None,
+        dnssec: None,
         can_connect: false,
         verified: false,
         dns_team: None,
@@ -330,10 +410,21 @@ async fn inspect(
     };
     let discovery = async {
         if let Some(resolver) = app.resolver
-            && let Some(zone) = delegated_zone(resolver, host, root).await
+            && let Some((zone, manual)) = delegated_zone(resolver, host, root).await
         {
             result.zone = zone.to_owned();
             result.registration = Registration::Registered;
+            result.provider = manual;
+            // Gandi's ALIAS synthesizes unsigned answers at the apex. A DS
+            // at the parent is a reason to recommend a subdomain instead.
+            if manual == Some(GANDI)
+                && host == zone
+                && !wildcard
+                && let Ok(owner) = Name::from_ascii(format!("{zone}."))
+                && let Ok(records) = dns::ownership_records(resolver, &owner, RecordType::DS).await
+            {
+                result.dnssec = Some(records.iter().any(|r| r.record_type() == RecordType::DS));
+            }
             let Ok(name) = Name::from_ascii(format!("_domainconnect.{zone}.")) else {
                 return;
             };
@@ -343,7 +434,8 @@ async fn inspect(
             let Some(provider) = advertised_provider(&name, &records) else {
                 return;
             };
-            result.provider = Some(provider.name());
+            result.provider = Some(provider.name);
+            result.dnssec = None;
             if app.origin != "https://xmit.co" || !app.writable || !domain_signing::configured() {
                 return;
             }
@@ -463,7 +555,79 @@ async fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hickory_proto::rr::rdata::{CNAME, TXT};
+    use hickory_proto::rr::rdata::{CNAME, NS, TXT};
+
+    #[test]
+    fn manual_guides_require_consistent_authoritative_nameservers() {
+        let ns = |host: &str| {
+            Record::from_rdata(
+                Name::from_ascii("example.org.").unwrap(),
+                60,
+                RData::NS(NS(Name::from_ascii(host).unwrap())),
+            )
+        };
+        for (host, other, provider) in [
+            ("ns1.name.com.", "ns4cfn.name.com.", "Name.com"),
+            (
+                "dns2.registrar-servers.com.",
+                "DNS1.registrar-servers.com.",
+                "Namecheap",
+            ),
+            (
+                "pdns1.registrar-servers.com.",
+                "pdns2.registrar-servers.com.",
+                "Namecheap",
+            ),
+            (
+                "freedns3.registrar-servers.com.",
+                "freedns5.registrar-servers.com.",
+                "Namecheap",
+            ),
+            ("ns-9-a.gandi.net.", "ns-199-c.gandi.net.", GANDI),
+        ] {
+            assert_eq!(manual_provider(&[ns(host), ns(other)]), Some(provider));
+            assert!(manual_provider(&[ns(host), ns("dns.example.org.")]).is_none());
+            assert!(Provider::from_txt(host.trim_end_matches('.')).is_none());
+        }
+        assert!(manual_provider(&[ns("ns1.name.com."), ns("ns-1-a.gandi.net.")]).is_none());
+        for host in [
+            "ns1.name.com.evil.example.",
+            "ns21.name.com.",
+            "a.dns.gandi.net.",
+            "dns1.namecheaphosting.com.",
+            "edns4.registrar-servers.com.",
+            "notdns1.registrar-servers.com.",
+            "ns-1-a.gandi.net.example.",
+        ] {
+            assert!(manual_provider(&[ns(host)]).is_none());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "queries live Domain Connect template APIs"]
+    async fn provider_template_status() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut checks = tokio::task::JoinSet::new();
+        for &provider in PROVIDERS {
+            checks.spawn(async move {
+                let mut row = format!("{:<18}", provider.name);
+                for service in [Service::Hosting, Service::Wildcard, Service::Apex] {
+                    let status = match provider.template_status(service).await {
+                        Some(status) => status.as_u16().to_string(),
+                        None => "error".to_owned(),
+                    };
+                    row.push_str(&format!("  {}={status}", service.id()));
+                }
+                if provider.service(true, false).is_none() {
+                    row.push_str(" (apex disabled)");
+                }
+                row
+            });
+        }
+        let mut rows = checks.join_all().await;
+        rows.sort();
+        println!("{}", rows.join("\n"));
+    }
 
     #[test]
     fn registration_uses_icann_boundary() {
@@ -478,56 +642,101 @@ mod tests {
         }
     }
 
+    fn settings(api: &str, sync: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"urlAPI": api, "urlSyncUX": sync})).unwrap()
+    }
+
     #[test]
-    fn accepts_only_known_api_and_matching_consent_origins() {
+    fn provider_urls_are_pinned_to_the_discovered_provider() {
         for value in [
             "127.0.0.1",
             "domainconnect.api.godaddy.com@evil.example",
             "vercel.com/api/domain-connect/../",
-            "https://bad.example",
-        ] {
-            assert!(Provider::from_txt(value).is_none());
-        }
-        let cf = Provider::from_txt("api.cloudflare.com/client/v4/dns/domainconnect").unwrap();
-        assert!(cf.trusts("https://dash.cloudflare.com/domainconnect"));
-        assert!(!cf.trusts("https://dash.cloudflare.com.evil.example/domainconnect"));
-        assert!(!cf.trusts("https://vercel.com/domain-connect"));
-    }
-
-    #[test]
-    fn namesilo_is_recognized_without_enabling_unverified_consent() {
-        let provider = Provider::from_txt("www.namesilo.com/domainconnect").unwrap();
-        assert_eq!(provider.name(), "NameSilo");
-        assert!(!provider.trusts(provider.api()));
-        for apex in [true, false] {
-            assert!(provider.service(apex, false).is_none());
-            assert!(provider.service(apex, true).is_none());
-        }
-        for value in [
+            "https://domainconnect.vercel.com",
             "namesilo.com/domainconnect",
             "www.namesilo.com.evil.example/domainconnect",
             "www.namesilo.com/domainconnect/other",
+            "www.namesilo.com/DomainConnect",
+            "dns.glauca.digital/connect?zone=example.org",
         ] {
             assert!(Provider::from_txt(value).is_none());
         }
+        for &p in PROVIDERS {
+            assert_eq!(
+                Provider::from_txt(p.discovery.strip_prefix("https://").unwrap()),
+                Some(p)
+            );
+            assert_eq!(
+                p.consent_url(&settings(p.api, p.sync)).as_deref(),
+                Some(p.sync)
+            );
+            assert!(p.consent_url(b"{}").is_none());
+            assert!(
+                p.consent_url(&settings(p.api, &format!("{}/other", p.sync)))
+                    .is_none()
+            );
+            for other in PROVIDERS.iter().filter(|other| other.name != p.name) {
+                assert!(p.consent_url(&settings(p.api, other.sync)).is_none());
+                assert!(p.consent_url(&settings(other.api, p.sync)).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn provider_specific_settings_and_aliases() {
+        let silo = Provider::from_txt("WWW.NameSilo.com/domainconnect/").unwrap();
+        assert_eq!(silo.name, "NameSilo");
+        let url = "https://www.namesilo.com/domainconnect";
+        assert_eq!(silo.consent_url(&settings(url, url)).as_deref(), Some(url));
+
+        let glauca = Provider::from_txt("dns.glauca.digital/connect").unwrap();
+        let api = "https://dns.glauca.digital/connect/api";
+        let sync = "https://dns.glauca.digital/connect/sync";
+        assert_eq!(glauca.api, api);
+        assert_eq!(
+            glauca.consent_url(&settings(api, sync)).as_deref(),
+            Some(sync)
+        );
+        assert!(
+            glauca
+                .consent_url(&settings(glauca.discovery, sync))
+                .is_none()
+        );
+
+        let vercel = Provider::from_txt("domainconnect.vercel.com").unwrap();
+        assert_eq!(
+            Provider::from_txt("vercel.com/api/domain-connect"),
+            Some(vercel)
+        );
+        assert_eq!(vercel.api, "https://vercel.com/api/domain-connect");
+        assert_eq!(vercel.sync, domain_signing::VERCEL_SYNC);
+
+        let ionos = Provider::from_txt("api.domainconnect.ionos.com").unwrap();
+        let regional = "https://domainconnect.ionos.co.uk/sync";
+        assert_eq!(
+            ionos
+                .consent_url(&settings(IONOS_API, &format!("{regional}/")))
+                .as_deref(),
+            Some(regional)
+        );
+        assert!(
+            ionos
+                .consent_url(&settings(
+                    IONOS_API,
+                    "https://domainconnect.ionos.com.evil.example/sync"
+                ))
+                .is_none()
+        );
+        assert!(silo.consent_url(&settings(url, regional)).is_none());
     }
 
     #[test]
     fn apex_needs_flattening_and_unambiguous_ownership() {
-        assert_eq!(
-            Provider::Cloudflare.service(true, false),
-            Some(Service::Apex)
-        );
-        assert_eq!(Provider::Vercel.service(true, false), Some(Service::Apex));
-        assert!(Provider::Vercel.trusts(domain_signing::VERCEL_SYNC));
-        assert!(!Provider::Vercel.trusts(domain_signing::CLOUDFLARE_SYNC));
-        for provider in [Provider::GoDaddy, Provider::Ionos, Provider::Simply] {
-            assert_eq!(provider.service(true, false), None);
+        for p in PROVIDERS {
+            assert_eq!(p.service(false, false), Some(Service::Hosting));
+            let apex = matches!(p.name, "Cloudflare" | "Vercel");
+            assert_eq!(p.service(true, false), apex.then_some(Service::Apex));
         }
-        assert_eq!(
-            Provider::Vercel.service(false, false),
-            Some(Service::Hosting)
-        );
         let txt = |parts: &[&[u8]]| {
             Record::from_rdata(
                 Name::from_ascii("example.org.").unwrap(),
@@ -547,13 +756,7 @@ mod tests {
 
     #[test]
     fn wildcard_is_independent_of_apex_support_and_parent_ownership() {
-        for provider in [
-            Provider::Cloudflare,
-            Provider::Vercel,
-            Provider::GoDaddy,
-            Provider::Ionos,
-            Provider::Simply,
-        ] {
+        for provider in PROVIDERS {
             for apex in [true, false] {
                 assert_eq!(provider.service(apex, true), Some(Service::Wildcard));
             }
@@ -594,10 +797,17 @@ mod tests {
             ),
         );
         assert!(advertised_provider(&name, std::slice::from_ref(&txt)).is_none());
+        let unrelated = Record::from_rdata(
+            target.clone(),
+            60,
+            RData::TXT(TXT::try_new([b"unrelated=value".as_slice()].into_iter()).unwrap()),
+        );
         let alias = Record::from_rdata(name.clone(), 60, RData::CNAME(CNAME(target)));
         assert_eq!(
-            advertised_provider(&name, &[alias, txt]),
-            Some(Provider::GoDaddy)
+            advertised_provider(&name, &[alias, unrelated, txt])
+                .unwrap()
+                .name,
+            "GoDaddy"
         );
     }
 }

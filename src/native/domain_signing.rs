@@ -19,6 +19,11 @@ const KEY_ZONE: &str = "domainconnect.xmit.co.";
 const SERVICES: &str = "v2/domainTemplates/providers/xmit.co/services";
 pub(super) const CLOUDFLARE_SYNC: &str = "https://dash.cloudflare.com/domainconnect";
 pub(super) const VERCEL_SYNC: &str = "https://vercel.com/domain-connect";
+
+pub(super) fn supports_apex(sync_base: &str) -> bool {
+    matches!(sync_base, CLOUDFLARE_SYNC | VERCEL_SYNC)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Service {
     Hosting,
@@ -144,7 +149,7 @@ fn signed_url(
     let sync_base = sync_base.trim_end_matches('/');
     if service == Service::Apex {
         ensure!(
-            host.is_empty() && matches!(sync_base, CLOUDFLARE_SYNC | VERCEL_SYNC),
+            host.is_empty() && supports_apex(sync_base),
             "Provider does not support apex aliases"
         );
     }
