@@ -137,8 +137,13 @@ mod tests {
     #[tokio::test]
     async fn watch_authenticates_and_stops_on_stream_error() -> Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        // The loopback server uses HTTP, and Nix builds have no system CA bundle.
+        let pair = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let catalog = Catalog {
-            client: reqwest::Client::builder().no_proxy().build()?,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .tls_certs_only([reqwest::Certificate::from_der(pair.cert.der())?])
+                .build()?,
             endpoint: format!("http://{}", listener.local_addr()?).parse()?,
             token: "test-token".into(),
             database: "db".into(),
