@@ -15,6 +15,7 @@ use tokio::sync::Semaphore;
 use super::{
     Native, admin, dns, domain_signing,
     domain_signing::Service,
+    platform,
     registration::{self, Registration},
 };
 use crate::{ApiError, legacy};
@@ -93,7 +94,9 @@ fn custom_domain(app: &Native, input: &str) -> Result<String, ApiError> {
     let host = app
         .publishing_domain(input)
         .map_err(|_| ApiError::bad("Invalid domain"))?;
-    if app.managed_subdomain(&host) || registered_domain(&host).is_none() {
+    if !platform::contains(&host)
+        && (app.managed_subdomain(&host) || registered_domain(&host).is_none())
+    {
         return Err(ApiError::bad("Invalid domain"));
     }
     Ok(host)
@@ -104,6 +107,7 @@ enum Provider {
     Cloudflare,
     GoDaddy,
     Ionos,
+    NameSilo,
     Vercel,
     Simply,
 }
@@ -115,6 +119,7 @@ impl Provider {
             "api.cloudflare.com/client/v4/dns/domainconnect" => Some(Self::Cloudflare),
             "domainconnect.api.godaddy.com" => Some(Self::GoDaddy),
             "api.domainconnect.ionos.com" => Some(Self::Ionos),
+            "www.namesilo.com/domainconnect" => Some(Self::NameSilo),
             "domainconnect.vercel.com" | "vercel.com/api/domain-connect" => Some(Self::Vercel),
             "domainconnect.simply.com" => Some(Self::Simply),
             _ => None,
@@ -126,6 +131,7 @@ impl Provider {
             Self::Cloudflare => "Cloudflare",
             Self::GoDaddy => "GoDaddy",
             Self::Ionos => "IONOS",
+            Self::NameSilo => "NameSilo",
             Self::Vercel => "Vercel",
             Self::Simply => "Simply.com",
         }
@@ -136,6 +142,7 @@ impl Provider {
             Self::Cloudflare => "https://api.cloudflare.com/client/v4/dns/domainconnect",
             Self::GoDaddy => "https://domainconnect.api.godaddy.com",
             Self::Ionos => "https://api.domainconnect.ionos.com",
+            Self::NameSilo => "https://www.namesilo.com/domainconnect",
             Self::Vercel => "https://vercel.com/api/domain-connect",
             Self::Simply => "https://domainconnect.simply.com",
         }
@@ -150,10 +157,15 @@ impl Provider {
                 .any(|market| sync == format!("https://domainconnect.ionos.{market}/sync")),
             Self::Vercel => sync == domain_signing::VERCEL_SYNC,
             Self::Simply => sync == "https://domainconnect.simply.com",
+            Self::NameSilo => false,
         }
     }
 
     fn service(self, apex: bool, wildcard: bool) -> Option<Service> {
+        // NameSilo advertises discovery, but its consent endpoint is unverified.
+        if self == Self::NameSilo {
+            return None;
+        }
         if wildcard {
             // A wildcard only creates a child record, even at the zone root.
             return Some(Service::Wildcard);
@@ -293,6 +305,25 @@ async fn inspect(
     let _slot = SLOTS
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "Try again later"))?;
+    if platform::contains(host) {
+        let verified = if let (false, Some(team)) = (wildcard, team) {
+            platform::owner(app)
+                .await
+                .map_err(ApiError::backend)?
+                .is_some_and(|o| o.team == team)
+        } else {
+            false
+        };
+        return Ok(Setup {
+            domain: platform::ROOT.into(),
+            zone: platform::ROOT.into(),
+            registration: Registration::Registered,
+            provider: None,
+            can_connect: false,
+            verified,
+            consent: None,
+        });
+    }
     let root = registered_domain(host).ok_or(ApiError::bad("Invalid domain"))?;
     let mut result = Setup {
         domain: root.to_owned(),
@@ -480,6 +511,24 @@ mod tests {
         assert!(cf.trusts("https://dash.cloudflare.com/domainconnect"));
         assert!(!cf.trusts("https://dash.cloudflare.com.evil.example/domainconnect"));
         assert!(!cf.trusts("https://vercel.com/domain-connect"));
+    }
+
+    #[test]
+    fn namesilo_is_recognized_without_enabling_unverified_consent() {
+        let provider = Provider::from_txt("www.namesilo.com/domainconnect").unwrap();
+        assert_eq!(provider.name(), "NameSilo");
+        assert!(!provider.trusts(provider.api()));
+        for apex in [true, false] {
+            assert!(provider.service(apex, false).is_none());
+            assert!(provider.service(apex, true).is_none());
+        }
+        for value in [
+            "namesilo.com/domainconnect",
+            "www.namesilo.com.evil.example/domainconnect",
+            "www.namesilo.com/domainconnect/other",
+        ] {
+            assert!(Provider::from_txt(value).is_none());
+        }
     }
 
     #[test]

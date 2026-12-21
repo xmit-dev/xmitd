@@ -69,10 +69,40 @@ struct Domain {
     ldh_name: String,
 }
 
+const AFNIC: &str = "https://rdap.nic.fr/";
+
+// AFNIC serves negative .fr answers as application/json. Require its specific
+// domain error and the queried name, so generic gateway 404s remain unknown.
+fn afnic_missing(domain: &str, body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Error<'a> {
+        error_code: u16,
+        title: &'a str,
+        descriptions: Vec<&'a str>,
+    }
+
+    serde_json::from_slice::<Error>(body).is_ok_and(|error| {
+        error.error_code == 404
+            && error.title == "NOT_FOUND_DOMAIN_NAME_WITH_NAME"
+            && error.descriptions.iter().any(|text| {
+                text.split_ascii_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case(domain))
+            })
+    })
+}
+
 fn classify(status: StatusCode, media: &str, domain: &str, body: &[u8]) -> Registration {
     match status {
         StatusCode::NOT_FOUND if media.eq_ignore_ascii_case("application/rdap+json") => {
             // RFC 7480 section 5.3 permits an empty body (notably for .com).
+            Registration::Unregistered
+        }
+        StatusCode::NOT_FOUND
+            if media.eq_ignore_ascii_case("application/json")
+                && registry(domain) == Some(AFNIC)
+                && afnic_missing(domain, body) =>
+        {
             Registration::Unregistered
         }
         StatusCode::OK
@@ -96,7 +126,7 @@ async fn query(base: &str, domain: &str) -> Option<Registration> {
         .ok()?;
     let status = response.status();
     let mut body = Vec::new();
-    if status == StatusCode::OK {
+    if status == StatusCode::OK || (status == StatusCode::NOT_FOUND && base == AFNIC) {
         while let Some(chunk) = response.chunk().await.ok()? {
             if body.len() + chunk.len() > 256 * 1024 {
                 return None;
@@ -231,6 +261,45 @@ mod tests {
         ] {
             assert_eq!(classify(status, media, domain, body), Unknown);
         }
+    }
+
+    #[test]
+    fn afnic_json_must_report_the_requested_domain_as_missing() {
+        let name = "allocinematique.fr";
+        assert_eq!(registry(name), Some(AFNIC));
+        let body = br#"{"errorCode":404,"title":"NOT_FOUND_DOMAIN_NAME_WITH_NAME","descriptions":["No domain corresponding to allocinematique.fr has been found"]}"#;
+        let classify_json =
+            |status, name, body: &[u8]| classify(status, "application/json", name, body);
+        assert_eq!(
+            classify_json(StatusCode::NOT_FOUND, name, body),
+            Unregistered
+        );
+        assert_eq!(
+            classify_json(StatusCode::NOT_FOUND, "afnic.fr", body),
+            Unknown
+        );
+        assert_eq!(
+            classify_json(
+                StatusCode::NOT_FOUND,
+                name,
+                br#"{"errorCode":404,"title":"Not Found"}"#
+            ),
+            Unknown
+        );
+        assert_eq!(classify_json(StatusCode::NOT_FOUND, name, b""), Unknown);
+        assert_eq!(
+            classify_json(StatusCode::TOO_MANY_REQUESTS, name, body),
+            Unknown
+        );
+        assert_eq!(
+            classify(StatusCode::NOT_FOUND, "text/html", name, body),
+            Unknown
+        );
+        let other = br#"{"errorCode":404,"title":"NOT_FOUND_DOMAIN_NAME_WITH_NAME","descriptions":["No domain corresponding to example.com has been found"]}"#;
+        assert_eq!(
+            classify_json(StatusCode::NOT_FOUND, "example.com", other),
+            Unknown
+        );
     }
 
     #[test]

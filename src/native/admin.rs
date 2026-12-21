@@ -10,7 +10,7 @@ use axum::{
 use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
-use super::{Native, Row, auth, cli, dns, files, public};
+use super::{Native, Row, auth, cli, dns, files, platform, public};
 use crate::{
     ApiError,
     catalog::{Change, Guard},
@@ -515,9 +515,20 @@ async fn map_domain(
     for _ in 0..RETRIES {
         let access = files::access(&app, id, &headers).await?;
         let existing = app.record(&domain_key).await.map_err(ApiError::backend)?;
+        let mut guards = site_guards(&access, &key).to_vec();
+        guards.push((&domain_key, existing.as_ref()));
+        let owner = if existing.is_none() {
+            platform::claim(&app, &name, Some(legacy::id(&access.site.value, 2))).await?
+        } else {
+            None
+        };
         if let Some(row) = &existing {
             if !owned_by_site(row, id) {
                 return Err(ApiError::conflict("This domain is already mapped"));
+            }
+        } else if let Some(owner) = &owner {
+            if !owner.guard(&mut guards) {
+                continue;
             }
         } else if !app.managed_subdomain(&name) {
             if verified_team.is_none() {
@@ -549,8 +560,6 @@ async fn map_domain(
             legacy::insert_label(&mut updated, 5, name.clone(), legacy::object([]))
                 .map_err(ApiError::backend)?;
         }
-        let mut guards = site_guards(&access, &key).to_vec();
-        guards.push((&domain_key, existing.as_ref()));
         let mut records = vec![(&key[..], encode(&updated)?)];
         if existing.is_none() {
             records.push((

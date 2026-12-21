@@ -11,7 +11,7 @@ use ciborium::Value;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Native, Row, admin, auth, guard, key_requests, now};
+use super::{Native, Row, admin, auth, guard, key_requests, now, platform};
 use crate::{ApiError, catalog::Change, legacy};
 
 pub fn routes() -> Router<Native> {
@@ -86,6 +86,9 @@ async fn domain_status(
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
     {
         return Err(ApiError::bad("Invalid domain"));
+    }
+    if app.reserved_preview(&name) {
+        return Ok("Taken");
     }
     let Some(domain) = app
         .record(&format!("/d/{name}"))
@@ -433,8 +436,7 @@ async fn create_site(
         let (session_key, session, team, _) = admin::team_access(&app, &team_key, &headers).await?;
         if let Some(domain) = app.record(&domain_key).await.map_err(ApiError::backend)? {
             let id = legacy::id(&domain.value, 3);
-            if legacy::field(&domain.value, 3).is_some()
-                && legacy::text(&domain.value, 6).is_empty()
+            if admin::owned_by_site(&domain, id)
                 && legacy::ids(&team.value, 3).any(|site| site == id)
             {
                 return Ok((
@@ -447,7 +449,8 @@ async fn create_site(
             }
             return Err(ApiError::conflict("This domain is already in use"));
         }
-        if !verified {
+        let owner = platform::claim(&app, &name, Some(team_id)).await?;
+        if owner.is_none() && !verified {
             let resolver = app.resolver.ok_or(ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Custom domain verification is unavailable",
@@ -460,10 +463,16 @@ async fn create_site(
             }
             verified = true;
         }
-        if let Some(id) =
-            super::cli::allocate_site(&app, &name, team_id, &team, (&session_key, &session))
-                .await
-                .map_err(ApiError::backend)?
+        if let Some(id) = super::cli::allocate_site(
+            &app,
+            &name,
+            team_id,
+            &team,
+            (&session_key, &session),
+            owner.as_ref(),
+        )
+        .await
+        .map_err(ApiError::backend)?
         {
             return Ok((
                 StatusCode::CREATED,
