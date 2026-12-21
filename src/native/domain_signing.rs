@@ -19,6 +19,23 @@ const KEY_ZONE: &str = "domainconnect.xmit.co.";
 const SERVICES: &str = "v2/domainTemplates/providers/xmit.co/services";
 pub(super) const CLOUDFLARE_SYNC: &str = "https://dash.cloudflare.com/domainconnect";
 pub(super) const VERCEL_SYNC: &str = "https://vercel.com/domain-connect";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Service {
+    Hosting,
+    Apex,
+    Wildcard,
+}
+
+impl Service {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Hosting => "hosting",
+            Self::Apex => "apex",
+            Self::Wildcard => "wildcard",
+        }
+    }
+}
+
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -102,6 +119,7 @@ pub(super) fn public_key_txt(name: &str) -> Option<Vec<String>> {
 
 pub(super) fn apply_url(
     sync_base: &str,
+    service: Service,
     domain: &str,
     host: &str,
     team: u64,
@@ -111,23 +129,27 @@ pub(super) fn apply_url(
         .as_ref()
         .and_then(|keys| keys.signer.as_deref())
         .context("Domain Connect signing is disabled")?;
-    signed_url(signer, sync_base, domain, host, team, return_url)
+    signed_url(signer, sync_base, service, domain, host, team, return_url)
 }
 
 fn signed_url(
     signer: &dyn Signer,
     sync_base: &str,
+    service: Service,
     domain: &str,
     host: &str,
     team: u64,
     return_url: &str,
 ) -> Result<String> {
     let sync_base = sync_base.trim_end_matches('/');
-    let name = if host.is_empty() {
+    if service == Service::Apex {
         ensure!(
-            matches!(sync_base, CLOUDFLARE_SYNC | VERCEL_SYNC),
+            host.is_empty() && matches!(sync_base, CLOUDFLARE_SYNC | VERCEL_SYNC),
             "Provider does not support apex aliases"
         );
+    }
+    let name = if host.is_empty() {
+        ensure!(service != Service::Hosting, "Subdomain required");
         domain.to_owned()
     } else {
         format!("{host}.{domain}")
@@ -143,27 +165,31 @@ fn signed_url(
         "Invalid Domain Connect return URL"
     );
     // Sign the exact RFC 3986 query bytes in lexical order, excluding key and sig.
-    // Omitting both host and groupId applies every group at the zone apex.
     let mut query = format!("domain={domain}");
-    let service = if host.is_empty() {
-        "apex"
-    } else {
+    if service == Service::Hosting {
         let groups = if host == "www" || host.starts_with("www.") {
             "site"
         } else {
             "site,www"
         };
-        query.push_str(&format!(
-            "&groupId={}&host={host}",
-            utf8_percent_encode(groups, QUERY)
-        ));
-        "hosting"
+        query.push_str(&format!("&groupId={}", utf8_percent_encode(groups, QUERY)));
+    }
+    if !host.is_empty() {
+        query.push_str(&format!("&host={host}"));
+    }
+    // Domain Connect signs the query alone. Wildcard consent uses its own
+    // required variable so an ordinary site's query cannot select this scope.
+    let team_key = if service == Service::Wildcard {
+        "wildcardTeam"
+    } else {
+        "team"
     };
     query.push_str(&format!(
-        "&redirect_uri={}&team={team}",
+        "&redirect_uri={}&{team_key}={team}",
         utf8_percent_encode(return_url, QUERY),
     ));
     let signature = STANDARD.encode(signer.sign(query.as_bytes())?);
+    let service = service.id();
     // Cloudflare requires sig last. The provider may use a path prefix.
     Ok(format!(
         "{sync_base}/{SERVICES}/{service}/apply?{query}&key={KEY_LABEL}&sig={}",
@@ -207,7 +233,17 @@ mod tests {
 
         let base = "https://provider.test/domain-connect/";
         let callback = "https://xmit.co/admin/new?domain=blog.example.com&team=42&dns=return";
-        let sign = |host, target| signed_url(signer, base, "example.com", host, 42, target);
+        let sign = |host, target| {
+            signed_url(
+                signer,
+                base,
+                Service::Hosting,
+                "example.com",
+                host,
+                42,
+                target,
+            )
+        };
         for (host, group) in [
             ("blog", "site%2Cwww"),
             ("www", "site"),
@@ -238,10 +274,54 @@ mod tests {
         }
         assert!(sign("www", "https://xmit.co.evil.example/").is_err());
 
+        for host in ["", "blog", "branch.blog"] {
+            let url = signed_url(
+                signer,
+                base,
+                Service::Wildcard,
+                "example.com",
+                host,
+                42,
+                "https://xmit.co/docs#dns",
+            )
+            .unwrap();
+            let (endpoint, query) = url.split_once('?').unwrap();
+            assert_eq!(endpoint, format!("{base}{SERVICES}/wildcard/apply"));
+            let (query, signature) = query.split_once("&key=_dck1&sig=").unwrap();
+            let scope = if host.is_empty() {
+                String::new()
+            } else {
+                format!("&host={host}")
+            };
+            assert_eq!(
+                query,
+                format!(
+                    "domain=example.com{scope}&redirect_uri=https%3A%2F%2Fxmit.co%2Fdocs%23dns&wildcardTeam=42"
+                )
+            );
+            let sig = STANDARD
+                .decode(percent_encoding::percent_decode_str(signature).collect::<Vec<_>>())
+                .unwrap();
+            verifier.verify(query.as_bytes(), &sig).unwrap();
+        }
+        assert!(
+            signed_url(
+                signer,
+                base,
+                Service::Wildcard,
+                "example.com",
+                "*",
+                42,
+                callback
+            )
+            .is_err()
+        );
+        assert!(signed_url(signer, base, Service::Apex, "example.com", "", 42, callback).is_err());
         for sync in [CLOUDFLARE_SYNC, VERCEL_SYNC] {
             let url = signed_url(
                 signer,
                 sync,
+                Service::Apex,
                 "example.com",
                 "",
                 42,
@@ -260,7 +340,9 @@ mod tests {
                 .unwrap();
             verifier.verify(query.as_bytes(), &sig).unwrap();
             for invalid in ["", "com", ".", "example.com.", "example.com&team=7"] {
-                assert!(signed_url(signer, sync, invalid, "", 42, callback).is_err());
+                assert!(
+                    signed_url(signer, sync, Service::Apex, invalid, "", 42, callback).is_err()
+                );
             }
         }
     }

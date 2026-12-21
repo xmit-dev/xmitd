@@ -14,9 +14,10 @@ use tokio::sync::Semaphore;
 
 use super::{
     Native, admin, dns, domain_signing,
+    domain_signing::Service,
     registration::{self, Registration},
 };
-use crate::ApiError;
+use crate::{ApiError, legacy};
 
 pub fn routes() -> Router<Native> {
     Router::new()
@@ -41,6 +42,8 @@ static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
 struct Lookup {
     domain: String,
     team: Option<u64>,
+    #[serde(default)]
+    wildcard: bool,
 }
 
 #[derive(Serialize)]
@@ -53,7 +56,7 @@ struct Setup {
     can_connect: bool,
     verified: bool,
     #[serde(skip)]
-    sync_url: Option<String>,
+    consent: Option<(String, Service)>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +65,8 @@ struct Apply {
     domain: String,
     team: String,
     deploy: Option<String>,
+    #[serde(default)]
+    wildcard: bool,
 }
 
 #[derive(Serialize)]
@@ -148,17 +153,21 @@ impl Provider {
         }
     }
 
-    fn service(self, apex: bool) -> Option<&'static str> {
+    fn service(self, apex: bool, wildcard: bool) -> Option<Service> {
+        if wildcard {
+            // A wildcard only creates a child record, even at the zone root.
+            return Some(Service::Wildcard);
+        }
         match (self, apex) {
-            (_, false) => Some("hosting"),
+            (_, false) => Some(Service::Hosting),
             // Both providers document converting a root CNAME into an alias.
             // Each must also onboard the template before we offer it.
-            (Self::Cloudflare | Self::Vercel, true) => Some("apex"),
+            (Self::Cloudflare | Self::Vercel, true) => Some(Service::Apex),
             _ => None,
         }
     }
 
-    async fn supported_url(self, zone: &str, apex: bool) -> Option<String> {
+    async fn supported_url(self, zone: &str, service: Service) -> Option<String> {
         #[derive(Deserialize)]
         struct Settings {
             #[serde(rename = "urlSyncUX")]
@@ -166,7 +175,7 @@ impl Provider {
             #[serde(rename = "urlAPI")]
             api: String,
         }
-        let service = self.service(apex)?;
+        let service = service.id();
         let client = CLIENT.as_ref()?;
         let base = self.api();
         let status = client
@@ -264,7 +273,23 @@ async fn delegated_zone<'a>(resolver: SocketAddr, host: &'a str, root: &'a str) 
     None
 }
 
-async fn inspect(app: &Native, host: &str, team: Option<u64>) -> Result<Setup, ApiError> {
+// A parent's ownership TXT or CNAME says nothing about the wildcard.
+fn wildcard_matches(records: &[Record], owner: &Name, platform: &str, team: u64) -> bool {
+    let expected = format!("{team}.{platform}.");
+    records.iter().any(|r| {
+        r.name == *owner && matches!(&r.data, RData::CNAME(target) if target.0.to_ascii().eq_ignore_ascii_case(&expected))
+    })
+}
+
+async fn inspect(
+    app: &Native,
+    host: &str,
+    team: Option<u64>,
+    wildcard: bool,
+) -> Result<Setup, ApiError> {
+    if wildcard && host.len() > 251 {
+        return Err(ApiError::bad("Invalid domain"));
+    }
     let _slot = SLOTS
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "Try again later"))?;
@@ -276,10 +301,18 @@ async fn inspect(app: &Native, host: &str, team: Option<u64>) -> Result<Setup, A
         provider: None,
         can_connect: false,
         verified: false,
-        sync_url: None,
+        consent: None,
     };
     let verification = async {
         if let (Some(resolver), Some(team)) = (app.resolver, team) {
+            if wildcard {
+                let Ok(owner) = Name::from_ascii(format!("*.{host}.")) else {
+                    return false;
+                };
+                return dns::ownership_records(resolver, &owner, RecordType::CNAME)
+                    .await
+                    .is_ok_and(|records| wildcard_matches(&records, &owner, &app.hostname, team));
+            }
             return dns::domain_team(host, &app.hostname, resolver).await.ok() == Some(team);
         }
         false
@@ -303,11 +336,13 @@ async fn inspect(app: &Native, host: &str, team: Option<u64>) -> Result<Setup, A
             if app.origin != "https://xmit.co" || !app.writable || !domain_signing::configured() {
                 return;
             }
-            let apex = host == zone;
-            let Some(sync) = provider.supported_url(zone, apex).await else {
+            let Some(service) = provider.service(host == zone, wildcard) else {
                 return;
             };
-            if apex {
+            let Some(sync) = provider.supported_url(zone, service).await else {
+                return;
+            };
+            if service == Service::Apex {
                 let Ok(name) = Name::from_ascii(format!("{zone}.")) else {
                     return;
                 };
@@ -318,7 +353,7 @@ async fn inspect(app: &Native, host: &str, team: Option<u64>) -> Result<Setup, A
                     return;
                 }
             }
-            result.sync_url = Some(sync);
+            result.consent = Some((sync, service));
             result.can_connect = true;
         } else {
             // Missing DNS by itself never means a name is available to buy.
@@ -341,7 +376,9 @@ async fn setup(
     Query(input): Query<Lookup>,
 ) -> Result<Json<Setup>, ApiError> {
     let name = custom_domain(&app, &input.domain)?;
-    Ok(Json(inspect(&app, &name, input.team).await?))
+    Ok(Json(
+        inspect(&app, &name, input.team, input.wildcard).await?,
+    ))
 }
 
 async fn connect(
@@ -354,29 +391,34 @@ async fn connect(
         .team
         .parse::<u64>()
         .map_err(|_| ApiError::bad("Invalid team"))?;
-    admin::team_access(&app, &format!("/t/{team}"), &headers).await?;
+    let (_, _, team_row, _) = admin::team_access(&app, &format!("/t/{team}"), &headers).await?;
     let name = custom_domain(&app, &input.domain)?;
-    if app
-        .record(&format!("/d/{name}"))
+    let mut keys = vec![format!("/d/{name}")];
+    if !name.starts_with("www.") {
+        keys.push(format!("/d/www.{name}"));
+    }
+    for row in app
+        .records(&keys)
         .await
         .map_err(ApiError::backend)?
-        .is_some()
+        .into_iter()
+        .flatten()
     {
-        return Err(ApiError::conflict("This domain is already in use"));
+        // Adding a wildcard below an existing site leaves its records alone.
+        // Only allow this when the site already belongs to this team.
+        let site = legacy::id(&row.value, 3);
+        if !input.wildcard
+            || legacy::field(&row.value, 3).is_none()
+            || !legacy::text(&row.value, 6).is_empty()
+            || !legacy::ids(&team_row.value, 3).any(|id| id == site)
+        {
+            return Err(ApiError::conflict("This domain is already in use"));
+        }
     }
-    // Re-discover when the user clicks. The client cannot choose a provider,
-    // a record target, or a redirect URI.
-    if !name.starts_with("www.")
-        && app
-            .record(&format!("/d/www.{name}"))
-            .await
-            .map_err(ApiError::backend)?
-            .is_some()
-    {
-        return Err(ApiError::conflict("This domain is already in use"));
-    }
-    let setup = inspect(&app, &name, Some(team)).await?;
-    let Some(sync) = setup.sync_url else {
+    // Re-discover when the user clicks. The client cannot choose the provider,
+    // the record target or the redirect URI.
+    let setup = inspect(&app, &name, Some(team), input.wildcard).await?;
+    let Some((sync, service)) = setup.consent else {
         return Err(ApiError::conflict("Automatic DNS setup is unavailable"));
     };
     let host = if name == setup.zone {
@@ -385,17 +427,23 @@ async fn connect(
         name.strip_suffix(&format!(".{}", setup.zone))
             .ok_or(ApiError::bad("Invalid domain"))?
     };
-    let mut callback = url::Url::parse("https://xmit.co/admin/new").unwrap();
+    let mut callback = if input.wildcard {
+        url::Url::parse("https://xmit.co/docs#dns").unwrap()
+    } else {
+        url::Url::parse("https://xmit.co/admin/new").unwrap()
+    };
     callback
         .query_pairs_mut()
         .append_pair("domain", &name)
-        .append_pair("mode", "custom")
         .append_pair("team", &team.to_string())
-        .append_pair("dns", "return");
+        .append_pair("dns", if input.wildcard { "wildcard" } else { "return" });
+    if !input.wildcard {
+        callback.query_pairs_mut().append_pair("mode", "custom");
+    }
     if let Some(method @ ("browser" | "onclebob" | "cli")) = input.deploy.as_deref() {
         callback.query_pairs_mut().append_pair("deploy", method);
     }
-    let url = domain_signing::apply_url(&sync, &setup.zone, host, team, callback.as_str())
+    let url = domain_signing::apply_url(&sync, service, &setup.zone, host, team, callback.as_str())
         .map_err(ApiError::backend)?;
     Ok(Json(Redirect { url }))
 }
@@ -436,14 +484,20 @@ mod tests {
 
     #[test]
     fn apex_needs_flattening_and_unambiguous_ownership() {
-        assert_eq!(Provider::Cloudflare.service(true), Some("apex"));
-        assert_eq!(Provider::Vercel.service(true), Some("apex"));
+        assert_eq!(
+            Provider::Cloudflare.service(true, false),
+            Some(Service::Apex)
+        );
+        assert_eq!(Provider::Vercel.service(true, false), Some(Service::Apex));
         assert!(Provider::Vercel.trusts(domain_signing::VERCEL_SYNC));
         assert!(!Provider::Vercel.trusts(domain_signing::CLOUDFLARE_SYNC));
         for provider in [Provider::GoDaddy, Provider::Ionos, Provider::Simply] {
-            assert_eq!(provider.service(true), None);
+            assert_eq!(provider.service(true, false), None);
         }
-        assert_eq!(Provider::Vercel.service(false), Some("hosting"));
+        assert_eq!(
+            Provider::Vercel.service(false, false),
+            Some(Service::Hosting)
+        );
         let txt = |parts: &[&[u8]]| {
             Record::from_rdata(
                 Name::from_ascii("example.org.").unwrap(),
@@ -458,6 +512,43 @@ mod tests {
         assert!(!compatible_txt(
             &[txt(&[b"xmit=42"]), txt(&[b"xmit=7"])],
             Some(42)
+        ));
+    }
+
+    #[test]
+    fn wildcard_is_independent_of_apex_support_and_parent_ownership() {
+        for provider in [
+            Provider::Cloudflare,
+            Provider::Vercel,
+            Provider::GoDaddy,
+            Provider::Ionos,
+            Provider::Simply,
+        ] {
+            for apex in [true, false] {
+                assert_eq!(provider.service(apex, true), Some(Service::Wildcard));
+            }
+        }
+        let owner = Name::from_ascii("*.blog.example.com.").unwrap();
+        let parent = Name::from_ascii("blog.example.com.").unwrap();
+        let cname = |name| {
+            Record::from_rdata(
+                name,
+                60,
+                RData::CNAME(CNAME(Name::from_ascii("42.xmit.co.").unwrap())),
+            )
+        };
+        assert!(!wildcard_matches(&[cname(parent)], &owner, "xmit.co", 42));
+        assert!(!wildcard_matches(
+            &[cname(owner.clone())],
+            &owner,
+            "xmit.co",
+            7
+        ));
+        assert!(wildcard_matches(
+            &[cname(owner.clone())],
+            &owner,
+            "xmit.co",
+            42
         ));
     }
 

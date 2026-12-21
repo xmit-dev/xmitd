@@ -24,6 +24,21 @@ flag. Confirm during onboarding that the provider accepts the hostless request
 and preserves unrelated TXT records. Resolve conflicting `xmit=` values first,
 as Cloudflare ignores TXT prefix matching.
 
+[xmit.co.wildcard.json](xmit.co.wildcard.json) is a separate opt-in for
+multiple sites on the same team. It changes only the wildcard CNAME. With
+`domain=example.com` and `wildcardTeam=42`, omitting `host` creates
+`*.example.com CNAME 42.xmit.co.` and setting `host=blog` creates
+`*.blog.example.com CNAME 42.xmit.co.`. The wildcard label is fixed in the
+template. The signed query has its own team parameter so an ordinary site
+request cannot be used to configure a wildcard.
+
+The DNS guide requests this service only when the user expands the wildcard
+instructions. Pass the parent name as `domain` and set `wildcard=true` on
+the setup lookup and connect request. Leave the CNAME visible in DNS. The
+wildcard may replace a previous wildcard at that name. Exact records and
+delegations can take precedence. Check each concrete site and its `www`
+alias before publishing. The wildcard does not create sites or certificates.
+
 ## Configure signing and DNS
 
 1. Provision a dedicated RSA key of at least 2048 bits. Keep the private key in
@@ -55,6 +70,8 @@ as Cloudflare ignores TXT prefix matching.
    generic editor requires a host and rejects an unflattened CNAME and TXT
    at the same name. Attach the editor's Markdown links to the template pull
    request and explain that separate tests cover only the record expansions.
+   For wildcard hosting, test `wildcardTeam=42` with no host, `host=blog`
+   and `host=branch.blog`. Expect one CNAME in each case.
 2. After merge, [request onboarding](https://www.domainconnect.org/dns-providers/)
    separately at each DNS provider. For [Cloudflare](https://developers.cloudflare.com/dns/reference/domain-connect/),
    supply the merged template URL, `_dck1.domainconnect.xmit.co`, the
@@ -62,8 +79,9 @@ as Cloudflare ignores TXT prefix matching.
    Cloudflare can restrict the first rollout to a test account. For
    [Vercel](https://vercel.com/docs/domains/domain-connect#onboard-your-template-with-vercel),
    include the template links and a short video showing the in-product flow.
-3. Confirm that the provider advertises `xmit.co/hosting` for a subdomain
-   or `xmit.co/apex` for a root alias. Test approval and cancellation in a
+3. Check each service independently. The provider must advertise
+   `xmit.co/hosting` for a subdomain, `xmit.co/apex` for a root alias or
+   `xmit.co/wildcard` for a wildcard. Test approval and cancellation in a
    disposable zone. Test the combined apex flow and check that the apex resolves,
    the `www` CNAME is visible, the ownership TXT matches, and existing MX and
    unrelated TXT records survive. Verify xmit's ownership check before rolling
