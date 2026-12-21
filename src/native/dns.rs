@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hickory_proto::{
-    op::{Message, MessageType, OpCode, ResponseCode},
+    op::{Edns, Message, MessageType, OpCode, ResponseCode},
     rr::{
         DNSClass, Name, RData, Record, RecordType,
         rdata::{
@@ -329,6 +329,13 @@ impl Zone {
             }
             _ => Vec::new(),
         };
+        if kind == RecordType::TXT
+            && let Some(parts) = super::domain_signing::public_key_txt(&query)
+        {
+            for part in parts {
+                records.push(RData::TXT(TXT::try_new(std::iter::once(part.as_bytes()))?));
+            }
+        }
         if kind == RecordType::TXT && self.acme_txt.contains(name) {
             match self
                 .catalog
@@ -414,6 +421,20 @@ pub(super) async fn ownership_records(
     name: &Name,
     kind: RecordType,
 ) -> Result<Vec<Record>> {
+    Ok(answers(resolver, name, kind)
+        .await?
+        .into_iter()
+        .filter(|record| &record.name == name)
+        .collect())
+}
+
+// Discovery can follow _domainconnect CNAMEs. Ownership checks above deliberately
+// inspect only records for the exact name that was queried.
+pub(super) async fn answers(
+    resolver: SocketAddr,
+    name: &Name,
+    kind: RecordType,
+) -> Result<Vec<Record>> {
     let socket = UdpSocket::bind(if resolver.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -428,11 +449,27 @@ pub(super) async fn ownership_records(
     );
     let mut request = Message::new(id, MessageType::Query, OpCode::Query);
     request.metadata.recursion_desired = true;
+    let mut edns = Edns::new();
+    edns.set_max_payload(1232);
+    request.set_edns(edns);
     request.add_query(hickory_proto::op::Query::query(name.clone(), kind));
-    socket.send(&request.to_vec()?).await?;
+    let query = request.to_vec()?;
+    socket.send(&query).await?;
     let mut bytes = [0; 4096];
     let size = tokio::time::timeout(Duration::from_secs(1), socket.recv(&mut bytes)).await??;
-    let response = Message::from_vec(&bytes[..size])?;
+    let mut response = Message::from_vec(&bytes[..size])?;
+    // Apex TXT answers can be large when the domain also hosts mail.
+    if response.metadata.id == id && response.metadata.truncation {
+        response = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut stream = TcpStream::connect(resolver).await?;
+            stream.write_u16(query.len().try_into()?).await?;
+            stream.write_all(&query).await?;
+            let mut bytes = vec![0; usize::from(stream.read_u16().await?)];
+            stream.read_exact(&mut bytes).await?;
+            Ok::<_, anyhow::Error>(Message::from_vec(&bytes)?)
+        })
+        .await??;
+    }
     ensure!(
         response.metadata.id == id
             && response.metadata.message_type == MessageType::Response
@@ -440,12 +477,12 @@ pub(super) async fn ownership_records(
             && response.queries == request.queries,
         "Invalid DNS ownership response"
     );
-    if response.metadata.response_code != ResponseCode::NoError {
+    if response.metadata.response_code == ResponseCode::NXDomain {
         return Ok(Vec::new());
     }
-    Ok(response
-        .answers
-        .into_iter()
-        .filter(|record| &record.name == name)
-        .collect())
+    ensure!(
+        response.metadata.response_code == ResponseCode::NoError,
+        "DNS lookup failed"
+    );
+    Ok(response.answers)
 }

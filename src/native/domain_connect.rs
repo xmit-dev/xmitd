@@ -1,0 +1,477 @@
+//! Registration and DNS discovery are advisory. Site creation always checks
+//! publishing rights separately, including after a Domain Connect redirect.
+use std::{net::SocketAddr, sync::LazyLock, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{get, post},
+};
+use hickory_proto::rr::{Name, RData, Record, RecordType};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+
+use super::{
+    Native, admin, dns, domain_signing,
+    registration::{self, Registration},
+};
+use crate::ApiError;
+
+pub fn routes() -> Router<Native> {
+    Router::new()
+        .route("/api/web/domain-setup", get(setup))
+        .route("/api/web/domain-connect", post(connect))
+        .layer(DefaultBodyLimit::max(2048))
+        .layer(axum::middleware::from_fn(crate::response_headers))
+}
+
+static SLOTS: Semaphore = Semaphore::const_new(24);
+static CLIENT: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()
+});
+
+#[derive(Deserialize)]
+struct Lookup {
+    domain: String,
+    team: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Setup {
+    domain: String,
+    zone: String,
+    registration: Registration,
+    provider: Option<&'static str>,
+    can_connect: bool,
+    verified: bool,
+    #[serde(skip)]
+    sync_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    domain: String,
+    team: String,
+    deploy: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Redirect {
+    url: String,
+}
+
+// The ICANN boundary is the registration candidate. A private PSL suffix
+// such as github.io is itself a registered domain, not a registry.
+fn registered_domain(mut host: &str) -> Option<&str> {
+    let mut previous = None;
+    loop {
+        match psl::suffix(host.as_bytes())?.typ()? {
+            psl::Type::Icann => return psl::domain_str(host).or(previous),
+            psl::Type::Private => {
+                previous = Some(host);
+                host = host.split_once('.')?.1;
+            }
+        }
+    }
+}
+
+fn custom_domain(app: &Native, input: &str) -> Result<String, ApiError> {
+    let host = app
+        .publishing_domain(input)
+        .map_err(|_| ApiError::bad("Invalid domain"))?;
+    if app.managed_subdomain(&host) || registered_domain(&host).is_none() {
+        return Err(ApiError::bad("Invalid domain"));
+    }
+    Ok(host)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Provider {
+    Cloudflare,
+    GoDaddy,
+    Ionos,
+    Vercel,
+    Simply,
+}
+
+impl Provider {
+    fn from_txt(value: &str) -> Option<Self> {
+        // Never fetch a URL supplied by a user-controlled DNS record.
+        match value.trim_end_matches('/') {
+            "api.cloudflare.com/client/v4/dns/domainconnect" => Some(Self::Cloudflare),
+            "domainconnect.api.godaddy.com" => Some(Self::GoDaddy),
+            "api.domainconnect.ionos.com" => Some(Self::Ionos),
+            "domainconnect.vercel.com" | "vercel.com/api/domain-connect" => Some(Self::Vercel),
+            "domainconnect.simply.com" => Some(Self::Simply),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "Cloudflare",
+            Self::GoDaddy => "GoDaddy",
+            Self::Ionos => "IONOS",
+            Self::Vercel => "Vercel",
+            Self::Simply => "Simply.com",
+        }
+    }
+
+    fn api(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "https://api.cloudflare.com/client/v4/dns/domainconnect",
+            Self::GoDaddy => "https://domainconnect.api.godaddy.com",
+            Self::Ionos => "https://api.domainconnect.ionos.com",
+            Self::Vercel => "https://vercel.com/api/domain-connect",
+            Self::Simply => "https://domainconnect.simply.com",
+        }
+    }
+
+    fn trusts(self, sync: &str) -> bool {
+        match self {
+            Self::Cloudflare => sync == domain_signing::CLOUDFLARE_SYNC,
+            Self::GoDaddy => sync == "https://dcc.godaddy.com/manage",
+            Self::Ionos => ["com", "ca", "co.uk", "de", "fr", "es", "it", "mx", "at"]
+                .iter()
+                .any(|market| sync == format!("https://domainconnect.ionos.{market}/sync")),
+            Self::Vercel => sync == "https://vercel.com/domain-connect",
+            Self::Simply => sync == "https://domainconnect.simply.com",
+        }
+    }
+
+    fn service(self, apex: bool) -> Option<&'static str> {
+        match (self, apex) {
+            (_, false) => Some("hosting"),
+            // Only Cloudflare has the specific flattening and template
+            // semantics required by xmit.co.apex.
+            (Self::Cloudflare, true) => Some("apex"),
+            _ => None,
+        }
+    }
+
+    async fn supported_url(self, zone: &str, apex: bool) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Settings {
+            #[serde(rename = "urlSyncUX")]
+            sync: String,
+            #[serde(rename = "urlAPI")]
+            api: String,
+        }
+        let service = self.service(apex)?;
+        let client = CLIENT.as_ref()?;
+        let base = self.api();
+        let status = client
+            .get(format!(
+                "{base}/v2/domainTemplates/providers/xmit.co/services/{service}"
+            ))
+            .send()
+            .await
+            .ok()?
+            .status();
+        if status != StatusCode::OK {
+            return None;
+        }
+        let mut response = client
+            .get(format!("{base}/v2/{zone}/settings"))
+            .send()
+            .await
+            .ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        let mut bytes = vec![];
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if bytes.len() + chunk.len() > 16384 {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let settings: Settings = serde_json::from_slice(&bytes).ok()?;
+        let sync = settings.sync.trim_end_matches('/');
+        if settings.api.trim_end_matches('/') != base || !self.trusts(sync) {
+            return None;
+        }
+        Some(sync.to_owned())
+    }
+}
+
+// Cloudflare adds TXT values even if the template requests prefix matching.
+// Never add an ambiguous second ownership assertion for another team.
+fn compatible_txt(records: &[Record], team: Option<u64>) -> bool {
+    records.iter().all(|record| {
+        let RData::TXT(txt) = &record.data else {
+            return true;
+        };
+        let value: Vec<u8> = txt
+            .txt_data
+            .iter()
+            .flat_map(|s| s.iter().copied())
+            .collect();
+        !value.starts_with(b"xmit=")
+            || team.is_some_and(|id| value == format!("xmit={id}").as_bytes())
+    })
+}
+
+fn advertised_provider(name: &Name, records: &[Record]) -> Option<Provider> {
+    // Recursors include the CNAME chain for e.g. GoDaddy and Vercel.
+    let mut current = name;
+    for _ in 0..=4 {
+        let data = records
+            .iter()
+            .find(|r| r.name == *current && matches!(r.data, RData::TXT(_) | RData::CNAME(_)))?;
+        match &data.data {
+            RData::CNAME(target) => current = &target.0,
+            RData::TXT(txt) => {
+                let value: Vec<u8> = txt
+                    .txt_data
+                    .iter()
+                    .flat_map(|s| s.iter().copied())
+                    .collect();
+                return Provider::from_txt(str::from_utf8(&value).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+// Walk only down to the actual zone cut. Never offer to change a parent
+// zone when the requested site is inside a separately delegated subdomain.
+async fn delegated_zone<'a>(resolver: SocketAddr, host: &'a str, root: &'a str) -> Option<&'a str> {
+    let mut zone = host;
+    for _ in 0..=5 {
+        let name = Name::from_ascii(format!("{zone}.")).ok()?;
+        let ns = dns::ownership_records(resolver, &name, RecordType::NS)
+            .await
+            .ok()?;
+        if ns.iter().any(|record| matches!(record.data, RData::NS(_))) {
+            return Some(zone);
+        }
+        if zone == root {
+            break;
+        }
+        zone = zone.split_once('.')?.1;
+    }
+    None
+}
+
+async fn inspect(app: &Native, host: &str, team: Option<u64>) -> Result<Setup, ApiError> {
+    let _slot = SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "Try again later"))?;
+    let root = registered_domain(host).ok_or(ApiError::bad("Invalid domain"))?;
+    let mut result = Setup {
+        domain: root.to_owned(),
+        zone: root.to_owned(),
+        registration: Registration::Unknown,
+        provider: None,
+        can_connect: false,
+        verified: false,
+        sync_url: None,
+    };
+    let verification = async {
+        if let (Some(resolver), Some(team)) = (app.resolver, team) {
+            return dns::domain_team(host, &app.hostname, resolver).await.ok() == Some(team);
+        }
+        false
+    };
+    let discovery = async {
+        if let Some(resolver) = app.resolver
+            && let Some(zone) = delegated_zone(resolver, host, root).await
+        {
+            result.zone = zone.to_owned();
+            result.registration = Registration::Registered;
+            let Ok(name) = Name::from_ascii(format!("_domainconnect.{zone}.")) else {
+                return;
+            };
+            let Ok(records) = dns::answers(resolver, &name, RecordType::TXT).await else {
+                return;
+            };
+            let Some(provider) = advertised_provider(&name, &records) else {
+                return;
+            };
+            result.provider = Some(provider.name());
+            if app.origin != "https://xmit.co" || !app.writable || !domain_signing::configured() {
+                return;
+            }
+            let apex = host == zone;
+            let Some(sync) = provider.supported_url(zone, apex).await else {
+                return;
+            };
+            if apex {
+                let Ok(name) = Name::from_ascii(format!("{zone}.")) else {
+                    return;
+                };
+                let Ok(txt) = dns::ownership_records(resolver, &name, RecordType::TXT).await else {
+                    return;
+                };
+                if !compatible_txt(&txt, team) {
+                    return;
+                }
+            }
+            result.sync_url = Some(sync);
+            result.can_connect = true;
+        } else {
+            // Missing DNS by itself never means a name is available to buy.
+            result.registration = registration::lookup(root).await;
+        }
+    };
+    let (verified, _) = tokio::join!(
+        verification,
+        tokio::time::timeout(Duration::from_secs(6), discovery)
+    );
+    result.verified = verified;
+    if verified {
+        result.registration = Registration::Registered;
+    }
+    Ok(result)
+}
+
+async fn setup(
+    State(app): State<Native>,
+    Query(input): Query<Lookup>,
+) -> Result<Json<Setup>, ApiError> {
+    let name = custom_domain(&app, &input.domain)?;
+    Ok(Json(inspect(&app, &name, input.team).await?))
+}
+
+async fn connect(
+    State(app): State<Native>,
+    headers: HeaderMap,
+    Json(input): Json<Apply>,
+) -> Result<Json<Redirect>, ApiError> {
+    admin::authorize_write(&app, &headers)?;
+    let team = input
+        .team
+        .parse::<u64>()
+        .map_err(|_| ApiError::bad("Invalid team"))?;
+    admin::team_access(&app, &format!("/t/{team}"), &headers).await?;
+    let name = custom_domain(&app, &input.domain)?;
+    if app
+        .record(&format!("/d/{name}"))
+        .await
+        .map_err(ApiError::backend)?
+        .is_some()
+    {
+        return Err(ApiError::conflict("This domain is already in use"));
+    }
+    // Re-discover when the user clicks. The client cannot choose a provider,
+    // a record target, or a redirect URI.
+    if !name.starts_with("www.")
+        && app
+            .record(&format!("/d/www.{name}"))
+            .await
+            .map_err(ApiError::backend)?
+            .is_some()
+    {
+        return Err(ApiError::conflict("This domain is already in use"));
+    }
+    let setup = inspect(&app, &name, Some(team)).await?;
+    let Some(sync) = setup.sync_url else {
+        return Err(ApiError::conflict("Automatic DNS setup is unavailable"));
+    };
+    let host = if name == setup.zone {
+        ""
+    } else {
+        name.strip_suffix(&format!(".{}", setup.zone))
+            .ok_or(ApiError::bad("Invalid domain"))?
+    };
+    let mut callback = url::Url::parse("https://xmit.co/admin/new").unwrap();
+    callback
+        .query_pairs_mut()
+        .append_pair("domain", &name)
+        .append_pair("mode", "custom")
+        .append_pair("team", &team.to_string())
+        .append_pair("dns", "return");
+    if let Some(method @ ("browser" | "onclebob" | "cli")) = input.deploy.as_deref() {
+        callback.query_pairs_mut().append_pair("deploy", method);
+    }
+    let url = domain_signing::apply_url(&sync, &setup.zone, host, team, callback.as_str())
+        .map_err(ApiError::backend)?;
+    Ok(Json(Redirect { url }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hickory_proto::rr::rdata::{CNAME, TXT};
+
+    #[test]
+    fn registration_uses_icann_boundary() {
+        assert_eq!(
+            registered_domain("www.blog.example.co.uk"),
+            Some("example.co.uk")
+        );
+        assert_eq!(registered_domain("foo.github.io"), Some("github.io"));
+        assert_eq!(registered_domain("example.com"), Some("example.com"));
+        for invalid in ["com", "co.uk", "test.invalid", "127.0.0.1"] {
+            assert_eq!(registered_domain(invalid), None);
+        }
+    }
+
+    #[test]
+    fn accepts_only_known_api_and_matching_consent_origins() {
+        for value in [
+            "127.0.0.1",
+            "domainconnect.api.godaddy.com@evil.example",
+            "vercel.com/api/domain-connect/../",
+            "https://bad.example",
+        ] {
+            assert!(Provider::from_txt(value).is_none());
+        }
+        let cf = Provider::from_txt("api.cloudflare.com/client/v4/dns/domainconnect").unwrap();
+        assert!(cf.trusts("https://dash.cloudflare.com/domainconnect"));
+        assert!(!cf.trusts("https://dash.cloudflare.com.evil.example/domainconnect"));
+        assert!(!cf.trusts("https://vercel.com/domain-connect"));
+    }
+
+    #[test]
+    fn apex_needs_flattening_and_unambiguous_ownership() {
+        assert_eq!(Provider::Cloudflare.service(true), Some("apex"));
+        assert_eq!(Provider::Vercel.service(true), None);
+        assert_eq!(Provider::Vercel.service(false), Some("hosting"));
+        let txt = |parts: &[&[u8]]| {
+            Record::from_rdata(
+                Name::from_ascii("example.org.").unwrap(),
+                60,
+                RData::TXT(TXT::try_new(parts.iter().copied()).unwrap()),
+            )
+        };
+        let mail = txt(&[b"v=spf1 -all"]);
+        let own = txt(&[b"xmit=", b"42"]);
+        assert!(compatible_txt(&[mail.clone(), own.clone()], Some(42)));
+        assert!(!compatible_txt(&[mail, own], Some(7)));
+        assert!(!compatible_txt(
+            &[txt(&[b"xmit=42"]), txt(&[b"xmit=7"])],
+            Some(42)
+        ));
+    }
+
+    #[test]
+    fn discovery_follows_only_the_requested_alias_chain() {
+        let name = Name::from_ascii("_domainconnect.example.org.").unwrap();
+        let target = Name::from_ascii("_domainconnect.gd.domaincontrol.com.").unwrap();
+        let txt = Record::from_rdata(
+            target.clone(),
+            60,
+            RData::TXT(
+                TXT::try_new([b"domainconnect.api.godaddy.com".as_slice()].into_iter()).unwrap(),
+            ),
+        );
+        assert!(advertised_provider(&name, std::slice::from_ref(&txt)).is_none());
+        let alias = Record::from_rdata(name.clone(), 60, RData::CNAME(CNAME(target)));
+        assert_eq!(
+            advertised_provider(&name, &[alias, txt]),
+            Some(Provider::GoDaddy)
+        );
+    }
+}

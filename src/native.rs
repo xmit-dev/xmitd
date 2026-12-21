@@ -6,6 +6,8 @@ pub(super) mod certificates;
 mod cli;
 mod content;
 mod dns;
+mod domain_connect;
+mod domain_signing;
 mod edge;
 pub(super) mod fastdns;
 mod files;
@@ -23,6 +25,7 @@ mod preview;
 #[cfg(feature = "preview-fixture")]
 pub(super) mod preview_fixture;
 mod public;
+mod registration;
 mod remove;
 mod site_auth;
 mod tickets;
@@ -370,6 +373,7 @@ pub async fn serve(direct: bool) -> Result<()> {
         .merge(cli::routes())
         .merge(auth::routes())
         .merge(account::routes())
+        .merge(domain_connect::routes())
         .merge(tickets::routes())
         .merge(analytics::routes())
         .merge(admin::routes())
