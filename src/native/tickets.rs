@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
 use object_store::{ObjectStoreExt, path::Path as ObjectPath};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn routes() -> Router<Native> {
     Router::new()
@@ -39,7 +40,7 @@ async fn counts(
     headers: HeaderMap,
 ) -> Result<Json<TicketCounts>, ApiError> {
     let (actor, user) = super::account::user(&app, &headers).await?;
-    let mut teams = std::collections::BTreeSet::new();
+    let mut teams = BTreeSet::new();
     let ids: Vec<_> = legacy::ids(&user.value, 3).collect();
     for batch in ids.chunks(128) {
         let keys: Vec<_> = batch.iter().map(|id| format!("/t/{id}")).collect();
@@ -114,6 +115,8 @@ async fn actor(
 struct Ticket {
     id: String,
     team: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    team_name: Option<String>,
     title: String,
     created: u64,
     updated: u64,
@@ -128,6 +131,7 @@ fn ticket(id: u64, v: &Value) -> Ticket {
     Ticket {
         id: id.to_string(),
         team: legacy::id(v, 2).to_string(),
+        team_name: None,
         title: legacy::text(v, 3).into(),
         created: timestamp(v, 4),
         updated: timestamp(v, 5),
@@ -136,6 +140,40 @@ fn ticket(id: u64, v: &Value) -> Ticket {
         author: legacy::id(v, 8).to_string(),
     }
 }
+
+// Helpdesk pages contain at most 64 tickets or 32 messages. Both team and
+// user records store the display name in field 2.
+async fn display_names(
+    app: &Native,
+    prefix: &str,
+    ids: BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    let mut names = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(names);
+    }
+    let keys: Vec<_> = ids.iter().map(|id| format!("{prefix}{id}")).collect();
+    let rows = app.records(&keys).await.map_err(ApiError::backend)?;
+    for (id, row) in ids.into_iter().zip(rows) {
+        if let Some(row) = row {
+            let name = legacy::text(&row.value, 2).trim();
+            if !name.is_empty() {
+                names.insert(id, name.to_owned());
+            }
+        }
+    }
+    Ok(names)
+}
+
+async fn resolve_teams(app: &Native, tickets: &mut [Ticket]) -> Result<(), ApiError> {
+    let ids = tickets.iter().map(|t| t.team.clone()).collect();
+    let names = display_names(app, "/t/", ids).await?;
+    for ticket in tickets {
+        ticket.team_name = names.get(&ticket.team).cloned();
+    }
+    Ok(())
+}
+
 #[derive(Default, Deserialize)]
 struct Page {
     before: Option<u64>,
@@ -224,10 +262,9 @@ async fn helpdesk(
             q.before,
         )
     };
-    Ok(Json(Queue {
-        tickets: load_tickets(&app, &ids, None).await?,
-        next,
-    }))
+    let mut tickets = load_tickets(&app, &ids, None).await?;
+    resolve_teams(&app, &mut tickets).await?;
+    Ok(Json(Queue { tickets, next }))
 }
 
 async fn access(
@@ -246,13 +283,20 @@ async fn detail(
     headers: HeaderMap,
     Path(id): Path<u64>,
 ) -> Result<Json<Ticket>, ApiError> {
-    let (_, v) = access(&app, &headers, id, &mut Mutation::default()).await?;
-    Ok(Json(ticket(id, &v)))
+    let (viewer, v) = access(&app, &headers, id, &mut Mutation::default()).await?;
+    let mut ticket = ticket(id, &v);
+    if viewer.support {
+        resolve_teams(&app, std::slice::from_mut(&mut ticket)).await?;
+    }
+    Ok(Json(ticket))
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Message {
     id: String,
     author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_name: Option<String>,
     support: bool,
     at: u64,
     content: String,
@@ -263,7 +307,7 @@ async fn messages(
     Path(id): Path<u64>,
     Query(q): Query<Page>,
 ) -> Result<Json<Vec<Message>>, ApiError> {
-    let (_, v) = access(&app, &headers, id, &mut Mutation::default()).await?;
+    let (viewer, v) = access(&app, &headers, id, &mut Mutation::default()).await?;
     let last = legacy::id(&v, 7).min(q.after.saturating_add(32));
     if q.after >= last {
         return Ok(Json(vec![]));
@@ -300,12 +344,20 @@ async fn messages(
         output.push(Message {
             id: legacy::id(&row.value, 1).to_string(),
             author: legacy::id(&row.value, 3).to_string(),
+            author_name: None,
             support: legacy::field(&row.value, 4)
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             at: timestamp(&row.value, 6),
             content: legacy::text(&data, 1).into(),
         });
+    }
+    if viewer.support {
+        let ids = output.iter().map(|m| m.author.clone()).collect();
+        let names = display_names(&app, "/u/", ids).await?;
+        for message in &mut output {
+            message.author_name = names.get(&message.author).cloned();
+        }
     }
     Ok(Json(output))
 }

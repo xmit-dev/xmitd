@@ -302,7 +302,8 @@ async function checkHistory() {
   );
   encode = c.encode;
   decode = (b) => c.decode(b, { preferMap: true });
-  assert((await json("/api/web/account")).support);
+  const account = await json("/api/web/account");
+  assert(account.support);
   await checkIncrementalUpload();
   await checkHistory();
   const analyticsSites = "/api/web/analytics/sites";
@@ -315,22 +316,38 @@ async function checkHistory() {
     JSON.stringify({ title: "Fixture", message: "hello" }),
   );
   const path = "/api/web/tickets/" + t.id;
-  assert((await json("/api/web/helpdesk")).tickets.some((v) => v.id === t.id));
+  const team = account.teams.find((v) => v.id === "1");
+  function checkTicket(ticket) {
+    assert(ticket);
+    assert.equal(ticket.id, t.id);
+    assert.equal(ticket.team, team.id);
+    assert.equal(ticket.teamName, team.name || undefined);
+    assert.equal(ticket.author, "1");
+  }
+  function checkMessage(message, content) {
+    assert.equal(message.content, content);
+    assert.equal(message.author, "1");
+    assert.equal(message.authorName, account.name || undefined);
+  }
+  checkTicket(
+    (await json("/api/web/helpdesk")).tickets.find((v) => v.id === t.id),
+  );
+  checkTicket(await json(path));
   await expect(
     call(path + "/messages", "GET", null, { headers: { Cookie: "" } }),
     401,
   );
-  assert.equal((await json(path + "/messages"))[0].content, "hello");
+  checkMessage((await json(path + "/messages"))[0], "hello");
   await json(
     path + "/messages",
     "POST",
     JSON.stringify({ message: "reply", status: 0 }),
   );
-  assert.equal((await json(path + "/messages?after=1"))[0].content, "reply");
+  checkMessage((await json(path + "/messages?after=1"))[0], "reply");
   await json(path, "PATCH", JSON.stringify({ status: 2 }));
   assert(!(await json("/api/web/helpdesk")).tickets.some((v) => v.id === t.id));
-  assert(
-    (await json("/api/web/helpdesk?closed=true")).tickets.some(
+  checkTicket(
+    (await json("/api/web/helpdesk?closed=true")).tickets.find(
       (v) => v.id === t.id,
     ),
   );
