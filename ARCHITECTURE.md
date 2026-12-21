@@ -90,6 +90,13 @@ handshake. Issuance and renewal run separately from handshakes.
 
 ## Publishing and storage
 
+The DNS service publishes `xmit=<team ID>` alongside SPF at `xmit.co.` when
+`XMIT_TEAM` is set. Restart the DNS service after changing this setting.
+Ordinary names under `xmit.co` alias the apex. Preview records, signing keys
+and ACME challenge owners retain their own records. For custom domains,
+site setup and publishing use the same lookup, starting at the requested
+hostname and checking each parent for a team CNAME or `xmit=` TXT record.
+
 The [catalog Wasm guest](catalog/SCHEMA.md) stores typed records in 42
 Flower collections. The gateway authenticates clients, checks membership
 and origin, and reads only the records needed for the requested view.

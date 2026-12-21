@@ -12,7 +12,7 @@ use hickory_proto::{
     rr::{
         DNSClass, Name, RData, Record, RecordType,
         rdata::{
-            A, AAAA, CAA, HTTPS, MX, NS, SOA, SVCB, TXT,
+            A, AAAA, CAA, CNAME, HTTPS, MX, NS, SOA, SVCB, TXT,
             svcb::{Alpn, SvcParamKey, SvcParamValue},
         },
     },
@@ -36,6 +36,7 @@ struct Zone {
     servers: tokio::sync::watch::Receiver<Vec<IpAddr>>,
     fast: String,
     platform: String,
+    team: Option<u64>,
     preview_acme: Option<(Name, Name)>,
     acme_txt: BTreeSet<Name>,
 }
@@ -62,6 +63,11 @@ pub async fn serve() -> Result<()> {
         .host_str()
         .context("Missing XMIT_NATIVE_ORIGIN hostname")?
         .to_owned();
+    let team = env::var("XMIT_TEAM")
+        .ok()
+        .map(|s| s.parse::<u64>())
+        .transpose()
+        .context("XMIT_TEAM must be a numeric publishing team ID")?;
     let acme_txt = super::certificates::wildcard_targets(&platform)?
         .into_values()
         .collect();
@@ -128,6 +134,7 @@ pub async fn serve() -> Result<()> {
         servers: serving,
         fast,
         platform,
+        team,
         preview_acme,
         acme_txt,
     };
@@ -241,7 +248,7 @@ impl Zone {
         if let Some((challenge, target)) = &self.preview_acme
             && name == challenge
         {
-            let alias = hickory_proto::rr::rdata::CNAME(target.clone());
+            let alias = CNAME(target.clone());
             return Ok(vec![Record::from_rdata(
                 name.clone(),
                 TTL,
@@ -253,6 +260,30 @@ impl Zone {
             || query
                 .strip_suffix(&self.fast)
                 .is_some_and(|prefix| prefix.ends_with('.'));
+        if !fast && xmit_alias(&query) && !self.acme_txt.contains(name) {
+            let apex = Name::from_ascii("xmit.co.")?;
+            let mut answer = vec![Record::from_rdata(
+                name.clone(),
+                TTL,
+                RData::CNAME(CNAME(apex.clone())),
+            )];
+            // We serve the target too. Append its RRset under the apex owner,
+            // never under the alias (in particular, don't give it its own NS).
+            if kind != RecordType::CNAME {
+                answer.extend(self.direct_records(&apex, "xmit.co.", kind, false).await?);
+            }
+            return Ok(answer);
+        }
+        self.direct_records(name, &query, kind, fast).await
+    }
+
+    async fn direct_records(
+        &self,
+        name: &Name,
+        query: &str,
+        kind: RecordType,
+        fast: bool,
+    ) -> Result<Vec<Record>> {
         let mut records = match kind {
             RecordType::SOA => vec![RData::SOA(SOA::new(
                 Name::from_ascii(NAMESERVERS[0])?,
@@ -270,16 +301,14 @@ impl Zone {
             RecordType::MX if query == "preview.xmit.co." => {
                 vec![RData::MX(MX::new(10, Name::from_ascii("cc.me.")?))]
             }
-            RecordType::TXT => match query.as_str() {
+            RecordType::TXT => match query {
                 "_psl.preview.xmit.co." => vec![RData::TXT(TXT::try_new(std::iter::once(
                     b"https://github.com/publicsuffix/list/pull/3805".as_slice(),
                 ))?)],
                 "_psl.xmit.co." => vec![RData::TXT(TXT::try_new(std::iter::once(
                     b"https://github.com/publicsuffix/list/pull/1899".as_slice(),
                 ))?)],
-                "xmit.co." => vec![RData::TXT(TXT::try_new(std::iter::once(
-                    b"v=spf1 redirect=cc.me".as_slice(),
-                ))?)],
+                "xmit.co." => apex_txt(self.team)?,
                 _ if query == self.fast => vec![RData::TXT(TXT::try_new(std::iter::once(
                     b"xmit=15".as_slice(),
                 ))?)],
@@ -320,7 +349,7 @@ impl Zone {
                         kind,
                     )
                 } else {
-                    let (_, _, value) = fastdns::record(&self.catalog, &query).await?;
+                    let (_, _, value) = fastdns::record(&self.catalog, query).await?;
                     addresses(
                         fastdns::destinations(&value).filter_map(|ip| ip.parse().ok()),
                         kind,
@@ -330,7 +359,7 @@ impl Zone {
             _ => Vec::new(),
         };
         if kind == RecordType::TXT
-            && let Some(parts) = super::domain_signing::public_key_txt(&query)
+            && let Some(parts) = super::domain_signing::public_key_txt(query)
         {
             for part in parts {
                 records.push(RData::TXT(TXT::try_new(std::iter::once(part.as_bytes()))?));
@@ -359,6 +388,30 @@ impl Zone {
             .map(|record| Record::from_rdata(name.clone(), TTL, record))
             .collect())
     }
+}
+
+fn apex_txt(team: Option<u64>) -> Result<Vec<RData>> {
+    let mut records = vec![RData::TXT(TXT::try_new(
+        [b"v=spf1 redirect=cc.me".as_slice()].into_iter(),
+    )?)];
+    if let Some(id) = team {
+        records.push(RData::TXT(TXT::try_new(
+            [format!("xmit={id}").as_bytes()].into_iter(),
+        )?));
+    }
+    Ok(records)
+}
+
+// Keep preview infrastructure, service records and the signing-key subtree
+// independent of the site's wildcard. ACME TXT owners are checked separately.
+fn xmit_alias(query: &str) -> bool {
+    query.strip_suffix(".xmit.co.").is_some_and(|prefix| {
+        !prefix.is_empty()
+            && !prefix.contains('_')
+            && !matches!(prefix, "preview" | "domainconnect")
+            && !prefix.ends_with(".preview")
+            && !prefix.ends_with(".domainconnect")
+    })
 }
 
 fn addresses(ips: impl Iterator<Item = IpAddr>, kind: RecordType) -> Vec<RData> {
@@ -485,4 +538,106 @@ pub(super) async fn answers(
         "DNS lookup failed"
     );
     Ok(response.answers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apex_preserves_spf_and_uses_the_configured_team() -> Result<()> {
+        let txt = |text: &str| RData::TXT(TXT::try_new([text.as_bytes()].into_iter()).unwrap());
+        let spf = txt("v=spf1 redirect=cc.me");
+        assert_eq!(apex_txt(None)?, [spf.clone()]);
+        assert_eq!(apex_txt(Some(42))?, [spf.clone(), txt("xmit=42")]);
+        assert_eq!(apex_txt(Some(0))?, [spf, txt("xmit=0")]);
+        Ok(())
+    }
+
+    #[test]
+    fn xmit_wildcard_excludes_explicit_owners_and_other_zones() {
+        for name in [
+            "foo.xmit.co.",
+            "www.foo.xmit.co.",
+            "42.xmit.co.",
+            "*.xmit.co.",
+        ] {
+            assert!(xmit_alias(name), "{name}");
+        }
+        for name in [
+            "xmit.co.",
+            "notxmit.co.",
+            "foo.xmit.dev.",
+            "foo.xmit.co.example.org.",
+            "preview.xmit.co.",
+            "5-3.preview.xmit.co.",
+            "_psl.xmit.co.",
+            "_dck1.domainconnect.xmit.co.",
+            "_acme-challenge.preview.xmit.co.",
+        ] {
+            assert!(!xmit_alias(name), "{name}");
+        }
+    }
+
+    async fn lookup(host: &str) -> Result<u64> {
+        let resolver = UdpSocket::bind("127.0.0.1:0").await?;
+        let txt = |text: &str| RData::TXT(TXT::try_new(std::iter::once(text.as_bytes())).unwrap());
+        let records = [
+            ("example.test.", txt("v=spf1 -all")),
+            ("example.test.", txt("xmit=1")),
+            ("mail.example.test.", txt("v=spf1 -all")),
+            ("blog.example.test.", txt("xmit=2")),
+            (
+                "news.example.test.",
+                RData::CNAME(CNAME(Name::from_ascii("3.xmit.co.")?)),
+            ),
+            ("xmit.co.", txt("v=spf1 redirect=cc.me")),
+        ];
+        let result = domain_team(host, "xmit.co", resolver.local_addr()?);
+        tokio::pin!(result);
+        let mut bytes = [0; 4096];
+        loop {
+            let (len, peer) = tokio::select! {
+                team = &mut result => return team,
+                packet = resolver.recv_from(&mut bytes) => packet?,
+            };
+            let mut reply = Message::from_vec(&bytes[..len])?;
+            reply.metadata.message_type = MessageType::Response;
+            let query = &reply.queries[0];
+            for (owner, data) in &records {
+                if query.name.to_ascii() == *owner && query.query_type == data.record_type() {
+                    reply
+                        .answers
+                        .push(Record::from_rdata(query.name.clone(), TTL, data.clone()));
+                }
+            }
+            resolver.send_to(&reply.to_vec()?, peer).await?;
+        }
+    }
+
+    #[tokio::test]
+    async fn nearest_publishing_record_wins_over_the_apex() -> Result<()> {
+        assert_eq!(lookup("blog.example.test").await?, 2);
+        assert_eq!(lookup("news.example.test").await?, 3);
+        assert_eq!(lookup("mail.example.test").await?, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nested_names_inherit_parent_txt_or_cname() -> Result<()> {
+        assert_eq!(lookup("a.b.blog.example.test").await?, 2);
+        assert_eq!(lookup("a.b.news.example.test").await?, 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_publishing_team_without_a_marker() {
+        for host in ["missing.test", "xmit.co", "a.b.xmit.co"] {
+            assert_eq!(
+                lookup(host).await.unwrap_err().to_string(),
+                "No DNS publishing team found for this domain",
+                "{host}"
+            );
+        }
+    }
 }
