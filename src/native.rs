@@ -21,7 +21,6 @@ mod maintenance;
 mod membership;
 mod monitor;
 pub(super) mod operator;
-mod platform;
 mod preview;
 #[cfg(feature = "preview-fixture")]
 pub(super) mod preview_fixture;
@@ -113,14 +112,10 @@ impl Native {
             "Invalid domain"
         );
         ensure!(
-            !self.reserved_preview(&host),
+            !preview::in_zone(&host, &self.hostname) && !preview::is_retired(&host, &self.hostname),
             "Domain is reserved for upload previews"
         );
         Ok(host)
-    }
-
-    fn reserved_preview(&self, host: &str) -> bool {
-        preview::in_zone(host, &self.hostname) || preview::is_retired(host, &self.hostname)
     }
 
     fn managed_subdomain(&self, host: &str) -> bool {

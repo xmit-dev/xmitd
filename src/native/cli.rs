@@ -19,7 +19,7 @@ use futures_util::{Stream, TryStreamExt};
 use object_store::{GetOptions, ObjectStore};
 use serde_json::json;
 
-use super::{Native, Row, missing_parts, now, platform};
+use super::{Native, Row, missing_parts, now};
 use crate::{
     bundle::{Hash, Node},
     legacy,
@@ -215,10 +215,7 @@ async fn resolve_site(app: &Native, key: &Key, request: &Value, create: bool) ->
         }
 
         ensure!(create && app.writable, "Site unavailable");
-        let owner = platform::claim(app, &host, selected)
-            .await
-            .map_err(|e| anyhow!(e.1))?;
-        if owner.is_none() && !platform_subdomain && !verified_custom {
+        if !platform_subdomain && !verified_custom {
             let resolver = app
                 .resolver
                 .context("Custom domain verification requires XMIT_RECURSOR")?;
@@ -230,7 +227,7 @@ async fn resolve_site(app: &Native, key: &Key, request: &Value, create: bool) ->
             selected = Some(owner);
             verified_custom = true;
         }
-        if owner.is_none() && selected.is_none() {
+        if selected.is_none() {
             if key.team {
                 selected = Some(key.owner);
             } else {
@@ -246,29 +243,14 @@ async fn resolve_site(app: &Native, key: &Key, request: &Value, create: bool) ->
                 selected = team_ids.first().copied();
             }
         }
-        let team_id = owner
-            .as_ref()
-            .map(|o| o.team)
-            .or(selected)
-            .context("Select a team")?;
+        let team_id = selected.context("Select a team")?;
         let team_key = format!("/t/{team_id}");
         let team = app.record(&team_key).await?.context("Team unavailable")?;
-        if !permits(key, team_id, &team.value) {
-            bail!(if owner.is_some() {
-                platform::RESTRICTED
-            } else {
-                "API key does not have access to this team"
-            });
-        }
-        allocate_site(
-            app,
-            &host,
-            team_id,
-            &team,
-            (&key.path, &key.row),
-            owner.as_ref(),
-        )
-        .await?;
+        ensure!(
+            permits(key, team_id, &team.value),
+            "API key does not have access to this team"
+        );
+        allocate_site(app, &host, team_id, &team, (&key.path, &key.row)).await?;
     }
     bail!("Site changed during the request. Retry.")
 }
@@ -281,7 +263,6 @@ pub(super) async fn allocate_site(
     team_id: u64,
     team: &Row,
     credential: (&str, &Row),
-    owner: Option<&platform::Owner>,
 ) -> Result<Option<u64>> {
     let counter = app.record("/C/s").await?;
     let id = next(counter.as_ref())?;
@@ -302,24 +283,15 @@ pub(super) async fn allocate_site(
         (5, domains),
     ]);
     let domain = legacy::object([(1, host.into()), (3, id.into())]);
-    let mut guards = vec![
-        (credential.0, Some(credential.1)),
-        ("/C/s", counter.as_ref()),
-        (&site_key, None),
-        (&domain_key, None),
-        (&team_key, Some(team)),
-    ];
-    if platform::contains(host) {
-        let owner = owner
-            .filter(|o| o.team == team_id)
-            .context(platform::RESTRICTED)?;
-        if !owner.guard(&mut guards) {
-            return Ok(None);
-        }
-    }
     let written = app
         .commit(
-            &guards,
+            &[
+                (credential.0, Some(credential.1)),
+                ("/C/s", counter.as_ref()),
+                (&site_key, None),
+                (&domain_key, None),
+                (&team_key, Some(team)),
+            ],
             &[
                 ("/C/s", legacy::encode(&Value::from(id))?),
                 (&site_key, legacy::encode(&site)?),

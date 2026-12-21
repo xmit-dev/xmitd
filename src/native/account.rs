@@ -11,7 +11,7 @@ use ciborium::Value;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Native, Row, admin, auth, guard, key_requests, now, platform};
+use super::{Native, Row, admin, auth, guard, key_requests, now};
 use crate::{ApiError, catalog::Change, legacy};
 
 pub fn routes() -> Router<Native> {
@@ -87,7 +87,9 @@ async fn domain_status(
     {
         return Err(ApiError::bad("Invalid domain"));
     }
-    if app.reserved_preview(&name) {
+    if super::preview::in_zone(&name, &app.hostname)
+        || super::preview::is_retired(&name, &app.hostname)
+    {
         return Ok("Taken");
     }
     let Some(domain) = app
@@ -436,7 +438,8 @@ async fn create_site(
         let (session_key, session, team, _) = admin::team_access(&app, &team_key, &headers).await?;
         if let Some(domain) = app.record(&domain_key).await.map_err(ApiError::backend)? {
             let id = legacy::id(&domain.value, 3);
-            if admin::owned_by_site(&domain, id)
+            if legacy::field(&domain.value, 3).is_some()
+                && legacy::text(&domain.value, 6).is_empty()
                 && legacy::ids(&team.value, 3).any(|site| site == id)
             {
                 return Ok((
@@ -449,8 +452,7 @@ async fn create_site(
             }
             return Err(ApiError::conflict("This domain is already in use"));
         }
-        let owner = platform::claim(&app, &name, Some(team_id)).await?;
-        if owner.is_none() && !verified {
+        if !verified {
             let resolver = app.resolver.ok_or(ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Custom domain verification is unavailable",
@@ -463,16 +465,10 @@ async fn create_site(
             }
             verified = true;
         }
-        if let Some(id) = super::cli::allocate_site(
-            &app,
-            &name,
-            team_id,
-            &team,
-            (&session_key, &session),
-            owner.as_ref(),
-        )
-        .await
-        .map_err(ApiError::backend)?
+        if let Some(id) =
+            super::cli::allocate_site(&app, &name, team_id, &team, (&session_key, &session))
+                .await
+                .map_err(ApiError::backend)?
         {
             return Ok((
                 StatusCode::CREATED,

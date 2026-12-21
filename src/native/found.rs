@@ -735,7 +735,6 @@ async fn domain_operation(
         .to_ascii_lowercase();
     if !domain.contains('.')
         || domain.parse::<std::net::IpAddr>().is_ok()
-        || super::platform::contains(&domain)
         || [
             &app.hostname,
             &app.found,

@@ -15,7 +15,6 @@ use tokio::sync::Semaphore;
 use super::{
     Native, admin, dns, domain_signing,
     domain_signing::Service,
-    platform,
     registration::{self, Registration},
 };
 use crate::{ApiError, legacy};
@@ -56,6 +55,8 @@ struct Setup {
     provider: Option<&'static str>,
     can_connect: bool,
     verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dns_team: Option<String>,
     #[serde(skip)]
     consent: Option<(String, Service)>,
 }
@@ -94,9 +95,7 @@ fn custom_domain(app: &Native, input: &str) -> Result<String, ApiError> {
     let host = app
         .publishing_domain(input)
         .map_err(|_| ApiError::bad("Invalid domain"))?;
-    if !platform::contains(&host)
-        && (app.managed_subdomain(&host) || registered_domain(&host).is_none())
-    {
+    if app.managed_subdomain(&host) || registered_domain(&host).is_none() {
         return Err(ApiError::bad("Invalid domain"));
     }
     Ok(host)
@@ -305,25 +304,6 @@ async fn inspect(
     let _slot = SLOTS
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS, "Try again later"))?;
-    if platform::contains(host) {
-        let verified = if let (false, Some(team)) = (wildcard, team) {
-            platform::owner(app)
-                .await
-                .map_err(ApiError::backend)?
-                .is_some_and(|o| o.team == team)
-        } else {
-            false
-        };
-        return Ok(Setup {
-            domain: platform::ROOT.into(),
-            zone: platform::ROOT.into(),
-            registration: Registration::Registered,
-            provider: None,
-            can_connect: false,
-            verified,
-            consent: None,
-        });
-    }
     let root = registered_domain(host).ok_or(ApiError::bad("Invalid domain"))?;
     let mut result = Setup {
         domain: root.to_owned(),
@@ -332,21 +312,21 @@ async fn inspect(
         provider: None,
         can_connect: false,
         verified: false,
+        dns_team: None,
         consent: None,
     };
     let verification = async {
-        if let (Some(resolver), Some(team)) = (app.resolver, team) {
-            if wildcard {
-                let Ok(owner) = Name::from_ascii(format!("*.{host}.")) else {
-                    return false;
-                };
-                return dns::ownership_records(resolver, &owner, RecordType::CNAME)
-                    .await
-                    .is_ok_and(|records| wildcard_matches(&records, &owner, &app.hostname, team));
-            }
-            return dns::domain_team(host, &app.hostname, resolver).await.ok() == Some(team);
+        let resolver = app.resolver?;
+        if wildcard {
+            let team = team?;
+            let owner = Name::from_ascii(format!("*.{host}.")).ok()?;
+            let records = dns::ownership_records(resolver, &owner, RecordType::CNAME)
+                .await
+                .ok()?;
+            return wildcard_matches(&records, &owner, &app.hostname, team).then_some(team);
         }
-        false
+        // Use the same nearest DNS ownership record as site creation and the CLI.
+        dns::domain_team(host, &app.hostname, resolver).await.ok()
     };
     let discovery = async {
         if let Some(resolver) = app.resolver
@@ -391,12 +371,13 @@ async fn inspect(
             result.registration = registration::lookup(root).await;
         }
     };
-    let (verified, _) = tokio::join!(
+    let (owner, _) = tokio::join!(
         verification,
         tokio::time::timeout(Duration::from_secs(6), discovery)
     );
-    result.verified = verified;
-    if verified {
+    result.verified = owner.is_some() && owner == team;
+    result.dns_team = owner.map(|id| id.to_string());
+    if owner.is_some() {
         result.registration = Registration::Registered;
     }
     Ok(result)
