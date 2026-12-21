@@ -143,7 +143,7 @@ impl Provider {
             Self::Ionos => ["com", "ca", "co.uk", "de", "fr", "es", "it", "mx", "at"]
                 .iter()
                 .any(|market| sync == format!("https://domainconnect.ionos.{market}/sync")),
-            Self::Vercel => sync == "https://vercel.com/domain-connect",
+            Self::Vercel => sync == domain_signing::VERCEL_SYNC,
             Self::Simply => sync == "https://domainconnect.simply.com",
         }
     }
@@ -151,9 +151,9 @@ impl Provider {
     fn service(self, apex: bool) -> Option<&'static str> {
         match (self, apex) {
             (_, false) => Some("hosting"),
-            // Only Cloudflare has the specific flattening and template
-            // semantics required by xmit.co.apex.
-            (Self::Cloudflare, true) => Some("apex"),
+            // Both providers document converting a root CNAME into an alias.
+            // Each must also onboard the template before we offer it.
+            (Self::Cloudflare | Self::Vercel, true) => Some("apex"),
             _ => None,
         }
     }
@@ -437,7 +437,12 @@ mod tests {
     #[test]
     fn apex_needs_flattening_and_unambiguous_ownership() {
         assert_eq!(Provider::Cloudflare.service(true), Some("apex"));
-        assert_eq!(Provider::Vercel.service(true), None);
+        assert_eq!(Provider::Vercel.service(true), Some("apex"));
+        assert!(Provider::Vercel.trusts(domain_signing::VERCEL_SYNC));
+        assert!(!Provider::Vercel.trusts(domain_signing::CLOUDFLARE_SYNC));
+        for provider in [Provider::GoDaddy, Provider::Ionos, Provider::Simply] {
+            assert_eq!(provider.service(true), None);
+        }
         assert_eq!(Provider::Vercel.service(false), Some("hosting"));
         let txt = |parts: &[&[u8]]| {
             Record::from_rdata(

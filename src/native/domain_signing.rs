@@ -18,6 +18,7 @@ const KEY_LABEL: &str = "_dck1";
 const KEY_ZONE: &str = "domainconnect.xmit.co.";
 const SERVICES: &str = "v2/domainTemplates/providers/xmit.co/services";
 pub(super) const CLOUDFLARE_SYNC: &str = "https://dash.cloudflare.com/domainconnect";
+pub(super) const VERCEL_SYNC: &str = "https://vercel.com/domain-connect";
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -124,8 +125,8 @@ fn signed_url(
     let sync_base = sync_base.trim_end_matches('/');
     let name = if host.is_empty() {
         ensure!(
-            sync_base == CLOUDFLARE_SYNC,
-            "Apex setup requires Cloudflare"
+            matches!(sync_base, CLOUDFLARE_SYNC | VERCEL_SYNC),
+            "Provider does not support apex aliases"
         );
         domain.to_owned()
     } else {
@@ -142,7 +143,7 @@ fn signed_url(
         "Invalid Domain Connect return URL"
     );
     // Sign the exact RFC 3986 query bytes in lexical order, excluding key and sig.
-    // Omitting both host and groupId applies the whole Cloudflare apex template.
+    // Omitting both host and groupId applies every group at the zone apex.
     let mut query = format!("domain={domain}");
     let service = if host.is_empty() {
         "apex"
@@ -237,28 +238,30 @@ mod tests {
         }
         assert!(sign("www", "https://xmit.co.evil.example/").is_err());
 
-        let url = signed_url(
-            signer,
-            CLOUDFLARE_SYNC,
-            "example.com",
-            "",
-            42,
-            "https://xmit.co/admin/new?domain=example.com",
-        )
-        .unwrap();
-        let (endpoint, query) = url.split_once('?').unwrap();
-        assert_eq!(endpoint, format!("{CLOUDFLARE_SYNC}/{SERVICES}/apex/apply"));
-        let (query, signature) = query.split_once("&key=_dck1&sig=").unwrap();
-        assert_eq!(
-            query,
-            "domain=example.com&redirect_uri=https%3A%2F%2Fxmit.co%2Fadmin%2Fnew%3Fdomain%3Dexample.com&team=42"
-        );
-        let sig = STANDARD
-            .decode(percent_encoding::percent_decode_str(signature).collect::<Vec<_>>())
+        for sync in [CLOUDFLARE_SYNC, VERCEL_SYNC] {
+            let url = signed_url(
+                signer,
+                sync,
+                "example.com",
+                "",
+                42,
+                "https://xmit.co/admin/new?domain=example.com",
+            )
             .unwrap();
-        verifier.verify(query.as_bytes(), &sig).unwrap();
-        for invalid in ["", "com", ".", "example.com.", "example.com&team=7"] {
-            assert!(signed_url(signer, CLOUDFLARE_SYNC, invalid, "", 42, callback).is_err());
+            let (endpoint, query) = url.split_once('?').unwrap();
+            assert_eq!(endpoint, format!("{sync}/{SERVICES}/apex/apply"));
+            let (query, signature) = query.split_once("&key=_dck1&sig=").unwrap();
+            assert_eq!(
+                query,
+                "domain=example.com&redirect_uri=https%3A%2F%2Fxmit.co%2Fadmin%2Fnew%3Fdomain%3Dexample.com&team=42"
+            );
+            let sig = STANDARD
+                .decode(percent_encoding::percent_decode_str(signature).collect::<Vec<_>>())
+                .unwrap();
+            verifier.verify(query.as_bytes(), &sig).unwrap();
+            for invalid in ["", "com", ".", "example.com.", "example.com&team=7"] {
+                assert!(signed_url(signer, sync, invalid, "", 42, callback).is_err());
+            }
         }
     }
 

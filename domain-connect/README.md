@@ -11,14 +11,18 @@ parameter is relative to the authoritative zone. For team 42 and
 `42.xmit.co`. If the first label is already `www`, xmit requests only `site`.
 Leave the CNAME visible in DNS so xmit can verify ownership.
 
-[xmit.co.apex.json](xmit.co.apex.json) applies only to zone apexes on
-[Cloudflare DNS](https://developers.cloudflare.com/dns/reference/domain-connect/).
-Cloudflare flattens a CNAME at the apex and ignores `hostRequired`, which the
-template schema requires for a CNAME at `@`. xmit omits both `host` and
-`groupId` to apply all three groups. For team 42 the apex and `www` point to
-`42.xmit.co`, and the apex TXT record `xmit=42` identifies the team even when
-the CNAME is flattened. Cloudflare ignores TXT prefix matching, so resolve any
-conflicting `xmit=` ownership record before connecting.
+[xmit.co.apex.json](xmit.co.apex.json) requires a DNS provider that converts a
+root CNAME to an alias. [Cloudflare](https://developers.cloudflare.com/dns/reference/domain-connect/)
+flattens the CNAME. [Vercel](https://vercel.com/docs/domains/domain-connect)
+converts it to an ALIAS. For team 42 the `site` and `www` groups point the
+apex and `www` to `42.xmit.co`. The `verify` group adds the apex TXT record
+`xmit=42` so xmit can identify the team when the CNAME is hidden.
+
+xmit omits both `host` and `groupId` to apply all three groups at the root.
+The schema requires `hostRequired` for a CNAME at `@`. Cloudflare ignores that
+flag. Confirm during onboarding that the provider accepts the hostless request
+and preserves unrelated TXT records. Resolve conflicting `xmit=` values first,
+as Cloudflare ignores TXT prefix matching.
 
 ## Configure signing and DNS
 
@@ -47,7 +51,7 @@ conflicting `xmit=` ownership record before connecting.
    [Online Editor](https://domainconnect.paulonet.eu/dc/free/templateedit)
    to check the file and test team 42 on `example.com`. Test `blog` with
    both groups and `www` with `site` only for the subdomain template. For the
-   Cloudflare template, test each group individually with `host=blog`. The
+   apex template, test each group individually with `host=blog`. The
    generic editor requires a host and rejects an unflattened CNAME and TXT
    at the same name. Attach the editor's Markdown links to the template pull
    request and explain that separate tests cover only the record expansions.
@@ -55,10 +59,12 @@ conflicting `xmit=` ownership record before connecting.
    separately at each DNS provider. For [Cloudflare](https://developers.cloudflare.com/dns/reference/domain-connect/),
    supply the merged template URL, `_dck1.domainconnect.xmit.co`, the
    [SVG logo](https://xmit.co/favicon.svg) and a **DNS only** proxy default.
-   Cloudflare can restrict the first rollout to a test account.
-3. Confirm that the provider advertises `xmit.co/hosting` or, for a Cloudflare
-   apex, `xmit.co/apex`. Test approval and cancellation in a disposable zone.
-   Test the combined apex flow in Cloudflare and check that the apex resolves,
+   Cloudflare can restrict the first rollout to a test account. For
+   [Vercel](https://vercel.com/docs/domains/domain-connect#onboard-your-template-with-vercel),
+   include the template links and a short video showing the in-product flow.
+3. Confirm that the provider advertises `xmit.co/hosting` for a subdomain
+   or `xmit.co/apex` for a root alias. Test approval and cancellation in a
+   disposable zone. Test the combined apex flow and check that the apex resolves,
    the `www` CNAME is visible, the ownership TXT matches, and existing MX and
    unrelated TXT records survive. Verify xmit's ownership check before rolling
    out to users. For later changes, increment `version` and repeat the checks.
