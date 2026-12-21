@@ -18,12 +18,13 @@ let
       RestartSec = "2s";
     };
   };
-  native = subcommand: daemon (lib.escapeShellArgs [
+  nativeWithArgs = subcommand: args: daemon (lib.escapeShellArgs ([
     "${pkgs.coreutils}/bin/env"
     "XMIT_NATIVE_WRITE=${if cfg.writable then "1" else "0"}"
     nativeBin
     subcommand
-  ]);
+  ] ++ args));
+  native = subcommand: nativeWithArgs subcommand [ ];
   timer = command: (native command) // {
     wantedBy = [ ];
     serviceConfig = (native command).serviceConfig // {
@@ -99,6 +100,8 @@ in
         };
       }
     );
+    systemd.services.xmitd-native-certificate-watch = mkIf cfg.renewCertificates
+      (nativeWithArgs "certificates" [ "--watch" "--apply" ]);
     systemd.services.xmitd-native-renew = mkIf cfg.renewCertificates (timer "certificates");
     systemd.services.xmitd-native-prune = mkIf cfg.prune (timer "prune");
     systemd.services.xmitd-native-gc = mkIf cfg.collect (timer "gc");

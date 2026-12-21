@@ -61,7 +61,8 @@ With the preview running, execute the checks from the xmitd checkout in its deve
 ```sh
 node dev/tests/found.cjs
 node dev/tests/services.cjs
+node dev/tests/certificates.cjs
 node dev/tests/fastdns.cjs
 ```
 
-The FastDNS import check starts a disposable gateway on port 18599 and uses a separate Flower database and temporary object directory. If the running stack uses a custom `XMIT_PREVIEW_DATA_DIR`, pass that same directory to the checks.
+The certificate check exercises the Flower watch and timed retries in a separate database without contacting a certificate authority. The FastDNS import check starts a disposable gateway on port 18599 and uses a separate Flower database and temporary object directory. If the running stack uses a custom `XMIT_PREVIEW_DATA_DIR`, pass that same directory to the checks.

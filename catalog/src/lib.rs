@@ -43,6 +43,18 @@ mod catalog {
     #[collection(name = "certificates", key = String, value = model::Certificate)]
     pub struct Certificates;
 
+    #[derive(FlowerType)]
+    pub struct CertificateRequest {
+        pub site: u64,
+        pub version: String,
+        pub attempt: u32,
+        pub due_ms: u64,
+    }
+
+    #[collection(name = "certificate_requests", key = String, value = CertificateRequest,
+        index(name = "by_due", fields(due_ms), types(u64)))]
+    pub struct CertificateRequests;
+
     #[collection(name = "fastdns", key = String, value = model::FastDns)]
     pub struct Fastdns;
 
@@ -380,6 +392,71 @@ mod catalog {
     }
 
     #[derive(FlowerType)]
+    pub struct PendingCertificate {
+        pub name: String,
+        pub site: u64,
+        pub version: String,
+        pub attempt: u32,
+    }
+
+    // Watches deliver snapshots and may coalesce commits. Keep each request
+    // until acknowledged and wake the query when the next retry is due.
+    #[query(http)]
+    pub fn pending_certificates(ctx: &mut QueryCtx<'_, '_>) -> Result<Vec<PendingCertificate>> {
+        let now = ctx.clock()?;
+        let page = CertificateRequests::BY_DUE.prefix(()).page(ctx, 16)?;
+        let mut pending = Vec::new();
+        for row in page.rows {
+            let due = row.value.due_ms as f64;
+            if due > now {
+                ctx.changes_at(Some(due))?;
+                break;
+            }
+            pending.push(PendingCertificate {
+                name: row.key,
+                site: row.value.site,
+                version: row.value.version,
+                attempt: row.value.attempt,
+            });
+        }
+        Ok(pending)
+    }
+
+    #[mutation(http)]
+    pub fn finish_certificate_request(
+        ctx: &mut MutationCtx<'_, '_>,
+        name: String,
+        version: String,
+        attempt: u32,
+        retry: bool,
+    ) -> Result<bool> {
+        let Some(mut request) = CertificateRequests::get(ctx, &name)? else {
+            return Ok(false);
+        };
+        // A late worker must not consume a new mapping or a later retry.
+        if request.version != version || request.attempt != attempt {
+            return Ok(false);
+        }
+        // Keep retrying through an abandoned ten-minute ACME lease. Once
+        // the CA has rejected an order, the normal renewal backoff takes over.
+        if retry
+            && let Some(delay) = [10, 30, 60, 120, 180, 240].get(attempt as usize)
+            && let Some(domain) = Domains::get(ctx, &name)?
+            && domain.site_id == Some(request.site)
+            && domain.certificate.is_none_or(|status| {
+                status.paused != Some(true) && status.failures.unwrap_or_default() == 0
+            })
+        {
+            request.attempt += 1;
+            request.due_ms = ctx.clock()? as u64 + 1000 * delay;
+            CertificateRequests::set(ctx, &name, &request)?;
+        } else {
+            CertificateRequests::delete(ctx, &name)?;
+        }
+        Ok(true)
+    }
+
+    #[derive(FlowerType)]
     pub struct SiteSummary {
         pub id: u64,
         pub team: u64,
@@ -427,6 +504,33 @@ mod catalog {
         Ok(sites)
     }
 
+    // Queue only new and resumed site mappings. In particular, recording
+    // the result of a preflight must not start another issuance attempt.
+    fn store_change(ctx: &mut MutationCtx<'_, '_>, key: &String, row: &Record) -> Result<()> {
+        let Some(name) = key.strip_prefix("/d/") else {
+            return store_typed(ctx, key, row);
+        };
+        let name = name.to_owned();
+        let previous = Domains::get(ctx, &name)?;
+        store_typed(ctx, key, row)?;
+        if previous.is_none_or(|d| d.certificate.and_then(|c| c.paused) == Some(true))
+            && let Some(mapping) = Domains::get(ctx, &name)?
+            && let Some(site) = mapping.site_id
+            && mapping.preview_bundle.is_none()
+            && mapping.found_page.as_ref().is_none_or(String::is_empty)
+            && mapping.certificate.is_none()
+        {
+            let request = CertificateRequest {
+                site,
+                version: row.version.clone(),
+                attempt: 0,
+                due_ms: ctx.clock()? as u64,
+            };
+            CertificateRequests::set(ctx, &name, &request)?;
+        }
+        Ok(())
+    }
+
     #[mutation(http)]
     pub fn change_records(
         ctx: &mut MutationCtx<'_, '_>,
@@ -470,8 +574,11 @@ mod catalog {
                         .unwrap_or_default(),
                     version: version.clone(),
                 };
-                store_typed(ctx, &change.key, &row)?;
+                store_change(ctx, &change.key, &row)?;
             } else {
+                if let Some(name) = change.key.strip_prefix("/d/") {
+                    CertificateRequests::delete(ctx, &name.to_owned())?;
+                }
                 if Revisions::get(ctx, &change.key)?.is_some() {
                     let address = routing::address(&change.key)?;
                     ctx.delete(CollectionRef::local(address.collection), &address.key)?;

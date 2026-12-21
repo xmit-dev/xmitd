@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+mod watch;
+
 #[derive(Clone)]
 pub struct Catalog {
     client: Client,
@@ -71,7 +73,8 @@ impl Catalog {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(30))
+            // Flower sends a keepalive every 15 seconds on open watches.
+            .read_timeout(Duration::from_secs(45))
             .build()?;
         Ok(Self {
             client,
@@ -81,21 +84,27 @@ impl Catalog {
         })
     }
 
+    fn query(&self, name: &str, args: Value) -> QueryRequest {
+        let mut call = QueryRequest::new(&self.database, "catalog", name, args);
+        call.principal = Some(CallPrincipal {
+            subject: "xmitd-catalog".into(),
+            ..Default::default()
+        });
+        call
+    }
+
     pub(crate) async fn call<T: DeserializeOwned>(
         &self,
         name: &str,
         args: Value,
         mutation: bool,
     ) -> Result<T> {
-        let mut call = QueryRequest::new(&self.database, "catalog", name, args);
-        call.principal = Some(CallPrincipal {
-            subject: "xmitd-catalog".into(),
-            ..Default::default()
-        });
+        let call = self.query(name, args);
         let route = if mutation { "/v1/mutate" } else { "/v1/query" };
         let req = self
             .client
             .post(self.endpoint.join(route)?)
+            .timeout(Duration::from_secs(30))
             .bearer_auth(&self.token);
         let req = if mutation {
             req.json(&MutationRequest {

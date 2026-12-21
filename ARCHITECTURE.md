@@ -88,6 +88,16 @@ handshake. Issuance and renewal run separately from handshakes.
   to `15.xmit.co.` and `xmit.co.` respectively. The DNS process serves the
   temporary TXT values. HTTP-01 orders use tokens served by the web router.
 
+Creating a site, mapping a domain or resuming issuance writes a certificate
+request in the same Flower mutation. On i0, `xmitd certificates --watch --apply`
+[watches pending requests](src/native/certificates/requests.rs) and handles up
+to four at a time. On reconnect Flower sends the current set of due requests.
+The worker checks each hostname in the order, including its `www` alias,
+before contacting the CA. A failed HTTP check records the affected hostname
+and schedules another check after 10, 30, 60, 120, 180 and 240 seconds in turn.
+These checks do not count as failed orders. The CLI, watcher and scheduled
+renewal share the same per-host lease, ownership checks and order backoff.
+
 ## Publishing and storage
 
 The DNS service publishes `xmit=<team ID>` alongside SPF at `xmit.co.` when
@@ -97,7 +107,7 @@ and ACME challenge owners retain their own records. For custom domains,
 site setup and publishing use the same lookup, starting at the requested
 hostname and checking each parent for a team CNAME or `xmit=` TXT record.
 
-The [catalog Wasm guest](catalog/SCHEMA.md) stores typed records in 42
+The [catalog Wasm guest](catalog/SCHEMA.md) stores typed records in 43
 Flower collections. The gateway authenticates clients, checks membership
 and origin, and reads only the records needed for the requested view.
 Publishing checks the affected versions and updates site, upload, launch
@@ -143,8 +153,12 @@ checks. They use `FLOWER_ENDPOINT`, `FLOWER_ADMIN_TOKEN` and
 `XMIT_CATALOG_DB` to select and authenticate to the catalog. A fresh
 catalog needs `xmitd migrate-schema apply` before the gateway starts.
 
-On i0, systemd runs the monitor and schedules certificate renewal, history
-pruning and object collection reports. Writers pin an object scope before
+Deploy the updated catalog Wasm and manifest before starting
+`xmitd-native-certificate-watch` on i0. This adds the request collection
+and its due-time index. The scheduled renewal scan still handles existing
+domains, renewals and requests that exhausted their quick retries.
+Systemd also runs the monitor and schedules history pruning and object
+collection reports. Writers pin an object scope before
 uploading. The collector checks its version before deletion.
 
 Use `xmitd certificate-import DOMAIN FULLCHAIN.pem PRIVATEKEY.pem` to

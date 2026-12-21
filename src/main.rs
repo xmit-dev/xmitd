@@ -231,14 +231,25 @@ async fn main() -> anyhow::Result<()> {
         Some("certificates") => {
             let mut apply = false;
             let mut staging = false;
+            let mut watch = false;
             let mut domain = None;
             for argument in env::args().skip(2) {
                 match argument.as_str() {
                     "--apply" => apply = true,
                     "--staging" => staging = true,
+                    "--watch" => watch = true,
                     name if !name.starts_with('-') && domain.is_none() => domain = Some(argument),
-                    _ => anyhow::bail!("Usage: xmitd certificates [--apply] [--staging] [DOMAIN]"),
+                    _ => anyhow::bail!(
+                        "Usage: xmitd certificates [--apply] [--staging] [DOMAIN] or xmitd certificates --watch --apply"
+                    ),
                 }
+            }
+            if watch {
+                ensure!(
+                    apply && !staging && domain.is_none(),
+                    "Usage: xmitd certificates --watch --apply"
+                );
+                return native::certificates::watch().await;
             }
             return native::certificates::renew(apply, staging, domain).await;
         }

@@ -32,6 +32,9 @@ use crate::{
     legacy,
 };
 
+mod requests;
+pub use requests::watch;
+
 const PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
 const STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 const DAY: u64 = 86400;
@@ -49,10 +52,16 @@ pub(super) fn ephemeral(key: &str) -> bool {
     })
 }
 
-fn platform() -> Result<String> {
+fn origin() -> Result<Url> {
     let origin = env::var("XMIT_NATIVE_ORIGIN").unwrap_or_else(|_| "https://xmit.co".into());
-    let origin = url::Url::parse(&origin)?;
-    Ok(origin.host_str().context("Missing admin hostname")?.into())
+    Ok(Url::parse(&origin)?)
+}
+
+fn platform() -> Result<String> {
+    Ok(origin()?
+        .host_str()
+        .context("Missing admin hostname")?
+        .into())
 }
 
 fn hostname(name: &str) -> bool {
@@ -178,7 +187,7 @@ fn guard<'a>(key: &'a str, record: Option<&'a Record>) -> Guard<'a> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum HttpChallengeFailure {
     Unreachable,
@@ -193,12 +202,50 @@ impl HttpChallengeFailure {
         }
     }
 
-    pub(super) fn from_status(status: &Value) -> Option<Self> {
+    pub(super) fn from_status(status: &Value) -> Option<(Self, Option<&str>)> {
         let error = legacy::text(status, 3);
+        // Existing status records did not name the failing host.
+        let (error, host) = error
+            .split_once(" for ")
+            .map_or((error, None), |(message, host)| (message, Some(host)));
         [Self::Unreachable, Self::UnsupportedRedirect]
             .into_iter()
             .find(|failure| failure.message() == error)
+            .map(|failure| (failure, host))
     }
+}
+
+#[derive(Debug)]
+struct HttpChallengeIssue {
+    host: String,
+    failure: HttpChallengeFailure,
+}
+
+impl std::fmt::Display for HttpChallengeIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} for {}", self.failure.message(), self.host)
+    }
+}
+
+impl std::error::Error for HttpChallengeIssue {}
+
+async fn check_order(platform: &str, names: &[String]) -> Result<(), HttpChallengeIssue> {
+    // Both names have to work before submitting the order. The www alias
+    // can still be propagating even when the ownership record is visible.
+    // Probe concurrently but report the primary host first if both fail.
+    let checks = names
+        .iter()
+        .map(|name| check_http_challenge(platform, name, names));
+    for (name, result) in names
+        .iter()
+        .zip(futures_util::future::join_all(checks).await)
+    {
+        result.map_err(|failure| HttpChallengeIssue {
+            host: name.clone(),
+            failure,
+        })?;
+    }
+    Ok(())
 }
 
 pub(super) async fn reachable(platform: &str, domain: &str) -> bool {
@@ -339,7 +386,7 @@ pub async fn import() -> Result<()> {
 enum Renewal {
     Scheduled,
     Manual(String),
-    Launch { name: String, site: u64 },
+    Site { name: String, site: u64 },
 }
 
 pub(super) struct LaunchCertificate {
@@ -412,7 +459,7 @@ async fn provision_launch_certificate(
             return Ok(());
         }
         if !lock_is_active(catalog.get(&lock_key).await?.as_ref())? {
-            let renewal = Renewal::Launch {
+            let renewal = Renewal::Site {
                 name: name.clone(),
                 site: request.site,
             };
@@ -453,7 +500,7 @@ async fn renew_certificates(
     let (selected, expected_site) = match renewal {
         Renewal::Scheduled => (None, None),
         Renewal::Manual(name) => (Some(name), None),
-        Renewal::Launch { name, site } => (Some(name), Some(site)),
+        Renewal::Site { name, site } => (Some(name), Some(site)),
     };
     let candidates = if let Some(name) = selected {
         ensure!(
@@ -524,7 +571,11 @@ async fn renew_certificates(
                 .as_ref()
                 .is_some_and(|row| !legacy::text(row, 6).is_empty());
             if let Some(site) = expected_site
-                && (found || value.as_ref().is_none_or(|row| legacy::id(row, 3) != site))
+                && (found
+                    || value.as_ref().is_none_or(|row| {
+                        legacy::id(row, 3) != site
+                            || legacy::field(row, 4).is_some_and(|bundle| !bundle.is_null())
+                    }))
             {
                 bail!("Domain mapping changed during certificate provisioning");
             }
@@ -578,14 +629,16 @@ async fn renew_certificates(
             // Check the public HTTP-01 sentinel before submitting an automatic order.
             if preflight
                 && !dns01
-                && let Err(failure) = check_http_challenge(platform, name, &names).await
+                && let Err(issue) = check_order(platform, &names).await
             {
-                eprintln!("Deferred renewal for {name}: {}", failure.message());
+                eprintln!("Deferred renewal for {name}: {issue}");
                 if let (Some(domain), Some(value)) = (domain, value.as_ref()) {
-                    record_http_challenge_failure(catalog, name, domain, cert, value, failure)
+                    record_http_challenge_failure(catalog, name, domain, cert, value, &issue)
                         .await?;
                 }
-                ensure!(expected_site.is_none(), "{}", failure.message());
+                if expected_site.is_some() {
+                    return Err(issue.into());
+                }
                 continue;
             }
             // Staging and production share the TXT owner for a wildcard.
@@ -706,10 +759,11 @@ async fn record_http_challenge_failure(
     domain: &Record,
     certificate: Option<&Record>,
     value: &Value,
-    failure: HttpChallengeFailure,
+    issue: &HttpChallengeIssue,
 ) -> Result<()> {
     let status = legacy::field(value, 5);
-    if status.and_then(HttpChallengeFailure::from_status) == Some(failure) {
+    let message = issue.to_string();
+    if status.is_some_and(|s| legacy::text(s, 3) == message) {
         return Ok(());
     }
     let lock_key = format!("{ACME_PREFIX}lock/{name}");
@@ -721,7 +775,7 @@ async fn record_http_challenge_failure(
         .filter(|status| status.is_map())
         .cloned()
         .unwrap_or_else(|| legacy::object([]));
-    legacy::insert_field(&mut status, 3, failure.message().into())?;
+    legacy::insert_field(&mut status, 3, message.into())?;
     let mut value = value.clone();
     legacy::insert_field(&mut value, 5, status)?;
     let domain_key = format!("/d/{name}");
@@ -1149,12 +1203,26 @@ mod tests {
         assert!(HttpChallengeFailure::from_status(&status).is_none());
         let redirect = HttpChallengeFailure::UnsupportedRedirect;
         crate::legacy::insert_field(&mut status, 3, redirect.message().into()).unwrap();
-        let failure = HttpChallengeFailure::from_status(&status).unwrap();
+        let (failure, host) = HttpChallengeFailure::from_status(&status).unwrap();
+        assert_eq!(host, None);
         assert_eq!(
             serde_json::to_value(failure).unwrap(),
             "unsupportedRedirect"
         );
         assert_eq!(crate::legacy::id(&status, 1), 2);
+    }
+
+    #[test]
+    fn challenge_failure_identifies_the_affected_order_name() {
+        let issue = super::HttpChallengeIssue {
+            host: "www.journal.example.org".into(),
+            failure: HttpChallengeFailure::Unreachable,
+        };
+        let status = crate::legacy::object([(3, issue.to_string().into())]);
+        assert_eq!(
+            HttpChallengeFailure::from_status(&status),
+            Some((issue.failure, Some(issue.host.as_str())))
+        );
     }
 
     #[test]

@@ -418,6 +418,8 @@ struct Domain {
     last_error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     http_challenge_failure: Option<super::certificates::HttpChallengeFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_challenge_host: Option<String>,
 }
 
 pub(super) fn site_domains(site: &Value) -> impl Iterator<Item = &str> {
@@ -475,6 +477,7 @@ async fn domains(
                 continue;
             }
             let cert = legacy::field(&domain.value, 5);
+            let challenge = cert.and_then(super::certificates::HttpChallengeFailure::from_status);
             domains.push(Domain {
                 name: (*name).to_owned(),
                 certificate_recorded: pair[1]
@@ -491,8 +494,8 @@ async fn domains(
                     .map(|s| legacy::text(s, 3))
                     .unwrap_or_default()
                     .to_owned(),
-                http_challenge_failure: cert
-                    .and_then(super::certificates::HttpChallengeFailure::from_status),
+                http_challenge_failure: challenge.map(|(failure, _)| failure),
+                http_challenge_host: challenge.and_then(|(_, host)| host.map(str::to_owned)),
             });
         }
     }
