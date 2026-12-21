@@ -47,6 +47,17 @@ async function checkIncrementalUpload() {
     201,
   );
   const { id } = JSON.parse(created);
+  const accountDomains = "/api/web/account/domains";
+  await expect(call(accountDomains, "GET", null, { headers: { Cookie: "" } }), 401);
+  const alias = "alias-" + domain;
+  const mappings = `/api/web/sites/${id}/domains`;
+  await expect(call(mappings, "POST", JSON.stringify({ name: alias })), 204);
+  assert.deepEqual((await json(accountDomains)).filter(d => d.site === id), [
+    { name: alias, site: id, team: "1" },
+    { name: domain, site: id, team: "1" },
+  ]);
+  await expect(call(mappings + "/" + alias, "DELETE"), 204);
+  assert(!(await json(accountDomains)).some(d => d.name === alias));
   const files = `/api/web/files/${id}`;
   const hash = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
   const missing = () => json(`${files}/missing`, "POST", JSON.stringify([hash]));

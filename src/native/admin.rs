@@ -401,7 +401,7 @@ fn site_guards<'a>(state: &'a files::Access, key: &'a str) -> [(&'a str, Option<
     ]
 }
 
-fn owned_by_site(row: &Row, site: u64) -> bool {
+pub(super) fn owned_by_site(row: &Row, site: u64) -> bool {
     row.value.as_map().is_some()
         && legacy::text(&row.value, 6).is_empty()
         && legacy::field(&row.value, 4).is_none_or(|value| value.is_null())
@@ -420,18 +420,21 @@ struct Domain {
     http_challenge_failure: Option<super::certificates::HttpChallengeFailure>,
 }
 
+pub(super) fn site_domains(site: &Value) -> impl Iterator<Item = &str> {
+    legacy::field(site, 5)
+        .and_then(Value::as_map)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, _)| key.as_text())
+}
+
 async fn domains(
     State(app): State<Native>,
     Path(id): Path<u64>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Domain>>, ApiError> {
     let access = files::access(&app, id, &headers).await?;
-    let mut names: Vec<_> = legacy::field(&access.site.value, 5)
-        .and_then(Value::as_map)
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, _)| key.as_text())
-        .collect();
+    let mut names: Vec<_> = site_domains(&access.site.value).collect();
     names.sort_unstable();
     let patterns: BTreeSet<_> = names
         .iter()

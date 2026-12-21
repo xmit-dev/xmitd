@@ -19,6 +19,7 @@ pub fn routes() -> Router<Native> {
         .route("/api/web/domain-count", get(domain_count))
         .route("/api/web/status", get(domain_status))
         .route("/api/web/account", get(account))
+        .route("/api/web/account/domains", get(account_domains))
         .route(
             "/api/web/account/profile",
             get(profile).patch(update_profile),
@@ -159,8 +160,7 @@ async fn account_access(
     Ok((key, session, owner, row, id))
 }
 
-async fn account(State(app): State<Native>, headers: HeaderMap) -> Result<Json<Account>, ApiError> {
-    let (user, row) = user(&app, &headers).await?;
+async fn member_teams(app: &Native, user: u64, row: &Row) -> Result<Vec<(u64, Row)>, ApiError> {
     let mut ids: Vec<_> = legacy::ids(&row.value, 3).collect();
     ids.sort_unstable();
     let mut teams = Vec::new();
@@ -173,13 +173,23 @@ async fn account(State(app): State<Native>, headers: HeaderMap) -> Result<Json<A
             if let Some(row) = row
                 && legacy::ids(&row.value, 4).any(|id| id == user)
             {
-                teams.push(Item {
-                    id: id.to_string(),
-                    name: legacy::text(&row.value, 2).to_owned(),
-                });
+                teams.push((*id, row));
             }
         }
     }
+    Ok(teams)
+}
+
+async fn account(State(app): State<Native>, headers: HeaderMap) -> Result<Json<Account>, ApiError> {
+    let (user, row) = user(&app, &headers).await?;
+    let teams: Vec<_> = member_teams(&app, user, &row)
+        .await?
+        .into_iter()
+        .map(|(id, team)| Item {
+            id: id.to_string(),
+            name: legacy::text(&team.value, 2).to_owned(),
+        })
+        .collect();
     Ok(Json(Account {
         name: legacy::text(&row.value, 2).to_owned(),
         support: app
@@ -188,6 +198,59 @@ async fn account(State(app): State<Native>, headers: HeaderMap) -> Result<Json<A
         teams,
         can_write: app.writable,
     }))
+}
+
+#[derive(Serialize)]
+struct AccountDomain {
+    name: String,
+    site: String,
+    team: String,
+}
+
+// Resolve actual mappings in batches. The site display name can be changed
+// independently, and several domains may point to a single site.
+async fn account_domains(
+    State(app): State<Native>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AccountDomain>>, ApiError> {
+    let (user, row) = user(&app, &headers).await?;
+    let mut sites = Vec::new();
+    for (team, record) in member_teams(&app, user, &row).await? {
+        sites.extend(legacy::ids(&record.value, 3).map(|site| (team, site)));
+    }
+    let mut domains = Vec::new();
+    for page in sites.chunks(128) {
+        let keys: Vec<_> = page.iter().map(|(_, site)| format!("/s/{site}")).collect();
+        let rows = app.records(&keys).await.map_err(ApiError::backend)?;
+        let mut candidates = Vec::new();
+        for (&(team, site), row) in page.iter().zip(&rows) {
+            if let Some(record) = row
+                && legacy::id(&record.value, 2) == team
+            {
+                for name in admin::site_domains(&record.value) {
+                    candidates.push((name, site, team));
+                }
+            }
+        }
+        for batch in candidates.chunks(128) {
+            let keys: Vec<_> = batch
+                .iter()
+                .map(|(name, ..)| format!("/d/{name}"))
+                .collect();
+            let rows = app.records(&keys).await.map_err(ApiError::backend)?;
+            for (&(name, site, team), row) in batch.iter().zip(rows) {
+                if row.as_ref().is_some_and(|r| admin::owned_by_site(r, site)) {
+                    domains.push(AccountDomain {
+                        name: name.to_owned(),
+                        site: site.to_string(),
+                        team: team.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    domains.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(Json(domains))
 }
 
 #[derive(Serialize)]
