@@ -354,6 +354,20 @@ mod catalog {
         keys.iter().map(|key| fetch_record(ctx, key)).collect()
     }
 
+    // Watch the same keys as a gateway read without repacking their values.
+    #[query(http)]
+    pub fn read_versions(
+        ctx: &mut QueryCtx<'_, '_>,
+        keys: Vec<String>,
+    ) -> Result<Vec<Option<String>>> {
+        if keys.len() > 128 {
+            return Err(fail("read_limit", "Read at most 128 records per call"));
+        }
+        keys.iter()
+            .map(|key| Ok(Revisions::get(ctx, key)?.map(|row| row.version)))
+            .collect()
+    }
+
     #[derive(FlowerType)]
     pub struct Keys {
         pub keys: Vec<String>,

@@ -1,22 +1,38 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::{
+        IntoResponse, Sse,
+        sse::{Event, KeepAlive},
+    },
     routing::{delete, get},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ciborium::Value;
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::watch;
 
 use super::{Native, Row, admin, auth, guard, key_requests, now};
-use crate::{ApiError, catalog::Change, legacy};
+use crate::{
+    ApiError,
+    catalog::{Catalog, Change},
+    legacy,
+};
+
+pub(super) fn count_routes() -> Router<Native> {
+    Router::new()
+        .route("/api/web/domain-count", get(domain_count))
+        .route("/api/web/domain-count/events", get(domain_count_events))
+        .layer(axum::middleware::from_fn(crate::response_headers))
+}
 
 pub fn routes() -> Router<Native> {
     Router::new()
-        .route("/api/web/domain-count", get(domain_count))
         .route("/api/web/status", get(domain_status))
         .route("/api/web/account", get(account))
         .route("/api/web/account/domains", get(account_domains))
@@ -50,22 +66,51 @@ struct DomainCount {
     count: u64,
 }
 
+// All landing pages share one Flower subscription, including the initial scan.
+pub(super) fn watch_domain_count(catalog: Catalog) -> watch::Receiver<Option<u64>> {
+    let (updates, counts) = watch::channel(None);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = updates.closed() => return,
+                result = catalog.watch("domain_count", json!({}), &updates) => {
+                    if let Err(error) = result {
+                        eprintln!("Domain count watch disconnected: {error:#}");
+                    }
+                }
+            }
+            updates.send_replace(None);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    counts
+}
+
 async fn domain_count(State(app): State<Native>) -> Result<Json<DomainCount>, ApiError> {
-    // Share one catalog scan across requests for this public landing-page statistic.
-    let mut cached = app.domain_count.lock().await;
-    if let Some((updated, count)) = *cached
-        && updated.elapsed() < Duration::from_secs(60)
-    {
+    if let Some(count) = *app.domain_count.borrow() {
         return Ok(Json(DomainCount { count }));
     }
-
     let count = app
         .catalog
         .call("domain_count", json!({}), false)
         .await
         .map_err(ApiError::backend)?;
-    *cached = Some((Instant::now(), count));
     Ok(Json(DomainCount { count }))
+}
+
+async fn domain_count_events(State(app): State<Native>) -> impl IntoResponse {
+    count_events(app.domain_count)
+}
+
+fn count_events(counts: watch::Receiver<Option<u64>>) -> impl IntoResponse {
+    let events = stream::unfold((counts, None), |(mut counts, last)| async move {
+        let current = *counts
+            .wait_for(|count| count.is_some() && *count != last)
+            .await
+            .ok()?;
+        Some((Event::default().json_data(current), (counts, current)))
+    });
+    Sse::new(events).keep_alive(KeepAlive::default())
 }
 
 #[derive(Deserialize)]
@@ -778,4 +823,37 @@ async fn revoke_scoped_key(
     Err(ApiError::conflict(
         "The account changed during key revocation",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{FutureExt, StreamExt};
+
+    #[tokio::test]
+    async fn domain_count_events_replay_latest_and_wait_through_reconnects() {
+        let (updates, counts) = watch::channel(None);
+        let subscribe = || {
+            count_events(counts.clone())
+                .into_response()
+                .into_body()
+                .into_data_stream()
+        };
+        let mut first = subscribe();
+        assert!(first.next().now_or_never().is_none());
+        updates.send_replace(Some(42));
+        assert_eq!(first.next().await.unwrap().unwrap(), "data: 42\n\n");
+        let mut second = subscribe();
+        assert_eq!(second.next().await.unwrap().unwrap(), "data: 42\n\n");
+
+        updates.send_replace(None);
+        assert!(first.next().now_or_never().is_none());
+        updates.send_replace(Some(42));
+        assert!(first.next().now_or_never().is_none());
+        updates.send_replace(Some(0));
+        assert_eq!(first.next().await.unwrap().unwrap(), "data: 0\n\n");
+        assert_eq!(second.next().await.unwrap().unwrap(), "data: 0\n\n");
+        drop(updates);
+        assert!(first.next().await.is_none());
+    }
 }

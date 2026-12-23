@@ -17,6 +17,7 @@ pub(super) mod gc;
 mod history;
 mod indieauth;
 mod key_requests;
+mod live;
 mod maintenance;
 mod membership;
 mod monitor;
@@ -38,7 +39,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     sync::Arc,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -52,7 +53,7 @@ use object_store::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, Semaphore, mpsc},
+    sync::{Semaphore, mpsc, watch},
 };
 
 use crate::{
@@ -64,7 +65,7 @@ use crate::{
 #[derive(Clone)]
 pub(super) struct Native {
     catalog: Catalog,
-    domain_count: Arc<Mutex<Option<(Instant, u64)>>>,
+    domain_count: watch::Receiver<Option<u64>>,
     objects: Arc<dyn ObjectStore>,
     origin: String,
     hostname: String,
@@ -328,8 +329,8 @@ pub async fn serve(direct: bool) -> Result<()> {
     };
     let certificate_jobs = certificates::launch_queue(catalog.clone(), hostname.clone());
     let state = Native {
+        domain_count: account::watch_domain_count(catalog.clone()),
         catalog,
-        domain_count: Arc::default(),
         objects,
         origin,
         hostname,
@@ -372,15 +373,10 @@ pub async fn serve(direct: bool) -> Result<()> {
         )
         .merge(cli::routes())
         .merge(auth::routes())
-        .merge(account::routes())
+        .merge(live::routes(&state))
+        .merge(account::count_routes())
         .merge(domain_connect::routes())
-        .merge(tickets::routes())
-        .merge(analytics::routes())
-        .merge(admin::routes())
-        .merge(membership::routes())
         .merge(indieauth::routes())
-        .merge(indieauth::admin_routes())
-        .merge(key_requests::routes())
         .merge(files::routes())
         .fallback(public::serve)
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))

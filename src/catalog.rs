@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+mod reads;
 mod watch;
+
+pub(crate) use reads::Reads;
 
 #[derive(Clone)]
 pub struct Catalog {
@@ -158,6 +161,7 @@ impl Catalog {
             .call("read_records", json!({ "keys": keys }), false)
             .await?;
         ensure!(rows.len() == keys.len(), "Incomplete catalog read");
+        Reads::records(keys, &rows);
         Ok(rows)
     }
 

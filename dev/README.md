@@ -61,6 +61,7 @@ With the preview running, execute the checks from the xmitd checkout in its deve
 ```sh
 node dev/tests/found.cjs
 node dev/tests/services.cjs
+node dev/tests/live.cjs
 node dev/tests/certificates.cjs
 node dev/tests/fastdns.cjs
 ```

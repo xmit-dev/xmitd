@@ -98,6 +98,24 @@ and schedules another check after 10, 30, 60, 120, 180 and 240 seconds in turn.
 These checks do not count as failed orders. The CLI, watcher and scheduled
 renewal share the same per-host lease, ownership checks and order backoff.
 
+## Live web views
+
+The [web gateway](src/native/live.rs) returns an `X-Xmit-Version` digest of the
+HTTP status and body for each watchable GET. The browser groups active paths
+on `/api/web/events` and refreshes only those whose digest changed. The stream
+sends the current versions on every connection, including after a disconnect.
+
+The gateway runs the same GET handlers with the session cookie and tracks
+their [catalog reads](src/catalog/reads.rs), including membership, absent
+records and typed analytics queries. It watches `read_versions` in batches of
+128 keys and rechecks the affected views on changes. The first Flower snapshot
+is compared with the reads to cover writes during setup. Only changes visible
+to the caller produce browser events. The public homepage count shares one
+`domain_count` watch per gateway.
+
+Deploy the catalog with `read_versions` before updating the gateway, then
+publish the frontend. No stored records need migration for the new query.
+
 ## Publishing and storage
 
 The DNS service publishes `xmit=<team ID>` alongside SPF at `xmit.co.` when

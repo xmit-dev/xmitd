@@ -22,13 +22,18 @@ use crate::{
     fingerprint, legacy, parse_file_hash, read_edits, response_headers,
 };
 
-pub fn routes() -> Router<Native> {
+pub(super) fn metadata_routes() -> Router<Native> {
     Router::new()
         .route("/api/web/files/{site}", get(info))
         .route(
             "/api/web/files/{site}/history/{kind}",
             get(super::history::list),
         )
+        .layer(middleware::from_fn(response_headers))
+}
+
+pub fn routes() -> Router<Native> {
+    Router::new()
         .route("/api/web/files/{site}/directory", get(directory))
         .route("/api/web/files/{site}/file", get(file))
         .route(

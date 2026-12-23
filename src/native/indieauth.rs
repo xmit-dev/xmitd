@@ -766,6 +766,7 @@ async fn list(
             if let Some(id) = id.as_text()
                 && expires > now()
             {
+                crate::catalog::Reads::expires_at(expires);
                 items.push(Token {
                     id: id.into(),
                     client: legacy::text(value, 2).into(),

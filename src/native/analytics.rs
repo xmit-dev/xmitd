@@ -258,7 +258,7 @@ impl SiteScope {
     ) -> Result<Vec<SiteSummary>, ApiError> {
         let mut rows: Vec<SiteSummary> = app
             .catalog
-            .call("site_summaries", json!({ "ids": ids }), false)
+            .observed_query("site_summaries", json!({ "ids": ids }))
             .await
             .map_err(ApiError::backend)?;
         if let Self::Teams(teams) = self {
@@ -289,7 +289,7 @@ async fn list_sites(
             loop {
                 let page: SitePage = app
                     .catalog
-                    .call("site_page", json!({ "cursor": cursor }), false)
+                    .observed_query("site_page", json!({ "cursor": cursor }))
                     .await
                     .map_err(ApiError::backend)?;
                 sites.extend(page.sites);

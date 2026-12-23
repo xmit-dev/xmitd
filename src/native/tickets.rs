@@ -54,24 +54,39 @@ async fn counts(
         }
     }
     let staff = app.support_team.is_some_and(|id| teams.contains(&id));
+    // Every signed-in page watches its badges. Only staff should depend on
+    // other teams' tickets. A team queue includes closed tickets, filtered below.
+    let queues: Vec<_> = if staff {
+        vec!["/T/open".to_owned()]
+    } else {
+        teams.iter().map(|id| format!("/T/t/{id}")).collect()
+    };
+    let mut tickets = BTreeSet::new();
+    for batch in queues.chunks(128) {
+        for queue in app
+            .records(batch)
+            .await
+            .map_err(ApiError::backend)?
+            .into_iter()
+            .flatten()
+        {
+            tickets.extend(legacy::ids(&queue.value, 1));
+        }
+    }
     let mut counts = TicketCounts::default();
-    if let Some(open) = app.record("/T/open").await.map_err(ApiError::backend)? {
-        let keys: Vec<_> = legacy::ids(&open.value, 1)
-            .map(|id| format!("/T/{id}"))
-            .collect();
-        for batch in keys.chunks(128) {
-            for row in app
-                .records(batch)
-                .await
-                .map_err(ApiError::backend)?
-                .into_iter()
-                .flatten()
-            {
-                match legacy::id(&row.value, 6) {
-                    0 if teams.contains(&legacy::id(&row.value, 2)) => counts.customer += 1,
-                    1 if staff => counts.staff += 1,
-                    _ => {}
-                }
+    let keys: Vec<_> = tickets.into_iter().map(|id| format!("/T/{id}")).collect();
+    for batch in keys.chunks(128) {
+        for row in app
+            .records(batch)
+            .await
+            .map_err(ApiError::backend)?
+            .into_iter()
+            .flatten()
+        {
+            match legacy::id(&row.value, 6) {
+                0 if teams.contains(&legacy::id(&row.value, 2)) => counts.customer += 1,
+                1 if staff => counts.staff += 1,
+                _ => {}
             }
         }
     }

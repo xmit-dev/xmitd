@@ -170,6 +170,7 @@ async fn details(
 ) -> Result<Json<Details>, ApiError> {
     account::user(&app, &headers).await?;
     let request = lookup(&app, &id).await?;
+    crate::catalog::Reads::expires_at(request.expires());
     Ok(Json(Details {
         name: request.name().to_owned(),
         approved: request.approved(),
