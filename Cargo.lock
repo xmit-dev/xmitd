@@ -656,8 +656,9 @@ dependencies = [
 
 [[package]]
 name = "flower-protocol"
-version = "0.0.20261105"
-source = "git+https://github.com/ipsomachina/flower?rev=37f277024773516c77ba53eed184735073e016fa#37f277024773516c77ba53eed184735073e016fa"
+version = "0.0.20261227"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51d9e4ada4e2da0e164afab0af29368a6c93557a500f7b97efbe3b87aaeb08ce"
 dependencies = [
  "base64 0.23.1",
  "flower-sdk",
@@ -668,16 +669,18 @@ dependencies = [
 
 [[package]]
 name = "flower-sdk"
-version = "0.0.20261105"
-source = "git+https://github.com/ipsomachina/flower?rev=37f277024773516c77ba53eed184735073e016fa#37f277024773516c77ba53eed184735073e016fa"
+version = "0.0.20261227"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2d2d62503f33c033fe7bb30aa8d23207af294e2743230aa16da167bf9299b6d"
 dependencies = [
  "flower-sdk-macros",
 ]
 
 [[package]]
 name = "flower-sdk-macros"
-version = "0.0.20261105"
-source = "git+https://github.com/ipsomachina/flower?rev=37f277024773516c77ba53eed184735073e016fa#37f277024773516c77ba53eed184735073e016fa"
+version = "0.0.20261227"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f6ed67d27db929bffef6322ae707e2e7a344a8a3c64182eb6e390fd7347aaaf"
 dependencies = [
  "proc-macro2",
  "quote",

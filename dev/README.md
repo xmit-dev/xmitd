@@ -54,7 +54,9 @@ to an absolute path before starting the stack to use separate demo data.
 For plain `process-compose` outside Nix, install Process Compose,
 Rust with `wasm32-unknown-unknown`, Git, Node.js, Bun, curl,
 pnpm, ClickHouse, Mailpit, OpenSSL, and the usual Rust C build tools. The preview builds
-Flower from its pinned revision.
+Flower from the pinned 0.0.20261227 release. Before reusing wire 10 data,
+follow the [wire 11 upgrade instructions](../ARCHITECTURE.md#upgrading-flower-from-wire-10-to-wire-11)
+or point `XMIT_PREVIEW_DATA_DIR` at a new directory.
 
 With the preview running, execute the checks from the xmitd checkout in its development shell. They use local fixture accounts and the locally installed frontend codecs.
 

@@ -192,27 +192,24 @@ validate and install an operator-supplied certificate. For account recovery,
 `xmitd recovery-link USER_ID` issues a short-lived sign-in link. Treat the
 link as a credential.
 
-### Upgrading Flower from wire 7 to wire 10
+### Upgrading Flower from wire 10 to wire 11
 
-The gateway uses `/v1/query` and `/v1/mutate`, which keep the same contract.
-The three Flower members **must restart together** because wire 7 and wire 10
-peers cannot replicate. The catalog schema and base storage contract
-(`state17-snapshot1-value4`) are unchanged.
+Flower 0.0.20261227 keeps `state17-snapshot1-value4`. Wire 10 and 11 peers
+cannot replicate, so **restart the three Flower members together**.
 
-1. Verify a recent backup, pause gateway and maintenance writes, and wait
-   for all three replicas to catch up. Stop all Flower members.
-2. Start the pinned `cargo-flower` on each member's existing directory with
-   `FLOWER_STORAGE_FORMAT=legacy` to preserve the option of a quick rollback.
-   Check `cargo flower membership` on each host for wire 10 and a common
-   leader. Verify catalog reads and a test write before resuming traffic.
-3. Remove the override one member at a time, waiting for readiness and
-   catch-up between restarts. The default `compact` mode rewrites records
-   and retained Raft entries before serving. Allow room for a replacement
-   snapshot alongside the current one.
+1. Verify a backup and check every member for a checksummed `FLRSNP03`
+   snapshot or no snapshot. Allow space for a replacement on first start.
+   Finish partition moves and check `cargo flower transactions`.
+2. Pause gateway, maintenance and other shared cluster writers. Wait for
+   all members to apply the entire log. Stop the followers and then the
+   leader. Save each stopped data directory and the old binaries.
+3. Start the new binary on all three existing directories. Verify readiness,
+   wire 11 and a common leader with `cargo flower membership`. Check the
+   catalog and the other databases before resuming writes. Take a fresh backup.
 
-After compaction, use the new binary to reverse the migration on every
-member before restarting the old fleet. Follow
-[Flower's upgrade and rollback instructions](https://flower.ipsomachina.com/docs/guides/operations.html#upgrades).
+For rollback before reopening traffic, restore the saved directories as a
+set. Never start wire 10 on upgraded files. See
+[Flower's upgrade instructions](https://github.com/ipsomachina/flower/blob/v0.0.20261227/web/docs/guides/operations.html#L139).
 
 ## Local development
 

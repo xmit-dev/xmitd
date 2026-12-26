@@ -7,7 +7,7 @@ state="${XMIT_PREVIEW_DATA_DIR:-$root/.preview}"
 build_state="$root/.preview"
 flower="$build_state/flower-target/debug/cargo-flower"
 xmitd="$root/target/debug/xmitd"
-flower_revision=37f277024773516c77ba53eed184735073e016fa
+flower_revision=6e1d58605efd8aeea7d29e66e77aed4ed9f25563
 
 export FLOWER_ENDPOINT=http://127.0.0.1:18400
 export XMIT_CATALOG_DB=xmit_preview

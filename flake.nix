@@ -6,7 +6,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     flower-src = {
-      url = "github:ipsomachina/flower/37f277024773516c77ba53eed184735073e016fa";
+      url = "github:ipsomachina/flower/6e1d58605efd8aeea7d29e66e77aed4ed9f25563";
       flake = false;
     };
     flake-utils.url = "github:numtide/flake-utils";
@@ -43,10 +43,7 @@
           pname = "xmitd";
           version = "0.1.0";
           src = ./.;
-          cargoLock = {
-            lockFile = ./Cargo.lock;
-            allowBuiltinFetchGit = true;
-          };
+          cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = with previewPkgs; [ cmake pkg-config ];
           cargoBuildFlags = [ "-p" "xmitd" ];
           cargoTestFlags = [ "--workspace" ];
