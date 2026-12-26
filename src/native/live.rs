@@ -17,8 +17,8 @@ use futures_util::{StreamExt, stream};
 use tower::ServiceExt;
 
 use super::{
-    Native, account, admin, analytics, auth, files, indieauth, key_requests, membership, now,
-    tickets,
+    Native, account, admin, analytics, auth, featured, files, indieauth, key_requests, membership,
+    now, tickets,
 };
 use crate::{ApiError, catalog::Reads, response_headers};
 
@@ -33,6 +33,7 @@ pub(super) fn routes(app: &Native) -> Router<Native> {
         .merge(tickets::routes())
         .merge(analytics::routes())
         .merge(admin::routes())
+        .merge(featured::admin_routes())
         .merge(membership::routes())
         .merge(indieauth::admin_routes())
         .merge(key_requests::routes())

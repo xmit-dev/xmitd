@@ -113,8 +113,16 @@ is compared with the reads to cover writes during setup. Only changes visible
 to the caller produce browser events. The public homepage count shares one
 `domain_count` watch per gateway.
 
-Deploy the catalog with `read_versions` before updating the gateway, then
-publish the frontend. No stored records need migration for the new query.
+At `/admin/featured-domains`, members of `SUPPORT_TEAM` can add, edit and
+reorder up to 24 links for the landing page. The `featured_domains` query
+returns each hostname, URL and description in display order while the hostname
+still points to the original site. It skips previews, Found pages, sites
+without a launch and password-protected sites. Visitors can still request
+a feature by email when the list is empty.
+
+Deploy the catalog with `read_versions` and the `featured_domains` collection
+and query before updating the gateway, then publish the frontend. Existing
+records need no migration.
 
 ## Publishing and storage
 
@@ -125,7 +133,7 @@ and ACME challenge owners retain their own records. For custom domains,
 site setup and publishing use the same lookup, starting at the requested
 hostname and checking each parent for a team CNAME or `xmit=` TXT record.
 
-The [catalog Wasm guest](catalog/SCHEMA.md) stores typed records in 43
+The [catalog Wasm guest](catalog/SCHEMA.md) stores typed records in 44
 Flower collections. The gateway authenticates clients, checks membership
 and origin, and reads only the records needed for the requested view.
 Publishing checks the affected versions and updates site, upload, launch

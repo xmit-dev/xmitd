@@ -1,12 +1,13 @@
 # Flower catalog
 
-The production guest declares 43 collections. Flower stores domain fields with their Rust types. Site IDs are numeric, hostnames are strings, and uploads and launches use a pair of numeric IDs. The gateway reads only the records needed by the current request. It checks membership and commits related records and their versions in one Flower mutation.
+The production guest declares 44 collections. Flower stores domain fields with their Rust types. Site IDs are numeric, hostnames are strings, and uploads and launches use a pair of numeric IDs. The gateway reads only the records needed by the current request. It checks membership and commits related records and their versions in one Flower mutation.
 
 | Collections | Keys and contents |
 | --- | --- |
 | `users`, `teams`, `sites` | Numeric ID. Users have contact details, team memberships and credentials. Teams have members, site IDs and publishing defaults. Sites have an owning team, settings, domains and publishing history. |
 | `uploads`, `launches` | `(site_id, upload_id)` and `(site_id, launch_id)`. Uploads reference a content-addressed bundle. A launch selects an upload and records the actor and time. |
 | `domains`, `certificates` | Hostname. A domain selects a site or a signed Found page and carries certificate status. Certificates hold PEM chains and private keys. |
+| `featured_domains` | The `home` key maps to `/native/featured-domains`. Each entry in display order stores the hostname, original site ID, URL and short description. |
 | `certificate_requests` | Hostname. A new or resumed site mapping queues its site ID and mapping version. The `by_due` index drives the `pending_certificates` watch. Acknowledgements match the version and attempt number. Removing the domain cancels the request. |
 | `fastdns` | Lowercase absolute DNS name including the trailing dot. The record contains a list of textual IPv4/IPv6 addresses and its existing update password. An absent record inside the row marks a deletion. HTTP and authoritative DNS use this collection directly. |
 | `sessions`, `api_keys`, `passkeys`, `invites`, `preferences` | Session hash, API key hash, WebAuthn credential ID, invitation code and numeric user ID. Preferences contain named analytics views. |

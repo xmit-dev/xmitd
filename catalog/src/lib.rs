@@ -21,6 +21,7 @@ mod catalog {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use flower_sdk::{CollectionRef, ReadCtx};
     type DomainNames = Vec<String>;
+    type FeaturedList = Vec<model::FeaturedDomain>;
 
     #[collection(name = "users", key = u64, value = model::User)]
     pub struct Users;
@@ -39,6 +40,9 @@ mod catalog {
 
     #[collection(name = "domains", key = String, value = model::Domain)]
     pub struct Domains;
+
+    #[collection(name = "featured_domains", key = String, value = FeaturedList)]
+    pub struct FeaturedDomains;
 
     #[collection(name = "certificates", key = String, value = model::Certificate)]
     pub struct Certificates;
@@ -392,17 +396,47 @@ mod catalog {
             count += page
                 .rows
                 .iter()
-                .filter(|row| {
-                    row.value.site_id.is_some()
-                        && row.value.preview_bundle.is_none()
-                        && row.value.found_page.as_ref().is_none_or(String::is_empty)
-                })
+                .filter(|row| row.value.hosted_site().is_some())
                 .count() as u64;
             match page.cursor {
                 Some(next) => cursor = Some(next),
                 None => return Ok(count),
             }
         }
+    }
+
+    #[derive(FlowerType)]
+    pub struct FeaturedDomain {
+        pub name: String,
+        pub url: String,
+        pub description: String,
+    }
+
+    // Keep the chosen order, but never promote a new owner of a remapped domain.
+    #[query(http)]
+    pub fn featured_domains(ctx: &mut QueryCtx<'_, '_>) -> Result<Vec<FeaturedDomain>> {
+        let Some(featured) = FeaturedDomains::get(ctx, &"home".to_string())? else {
+            return Ok(Vec::new());
+        };
+        let mut visible = Vec::new();
+        for entry in featured {
+            if let model::FeaturedDomain {
+                hostname: Some(name),
+                site_id: Some(id),
+                url: Some(url),
+                description: Some(description),
+            } = entry
+                && Domains::get(ctx, &name)?.and_then(|domain| domain.hosted_site()) == Some(id)
+                && Sites::get(ctx, &id)?.is_some_and(|site| site.has_public_launch())
+            {
+                visible.push(FeaturedDomain {
+                    name,
+                    url,
+                    description,
+                });
+            }
+        }
+        Ok(visible)
     }
 
     #[derive(FlowerType)]
@@ -529,9 +563,7 @@ mod catalog {
         store_typed(ctx, key, row)?;
         if previous.is_none_or(|d| d.certificate.and_then(|c| c.paused) == Some(true))
             && let Some(mapping) = Domains::get(ctx, &name)?
-            && let Some(site) = mapping.site_id
-            && mapping.preview_bundle.is_none()
-            && mapping.found_page.as_ref().is_none_or(String::is_empty)
+            && let Some(site) = mapping.hosted_site()
             && mapping.certificate.is_none()
         {
             let request = CertificateRequest {

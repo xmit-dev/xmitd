@@ -61,6 +61,18 @@ entity!(Site {
     6 => upload_ids: Set<u64>,
     7 => launch_ids: Set<u64>,
 });
+impl Site {
+    pub fn has_public_launch(&self) -> bool {
+        self.launch_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.0.is_empty())
+            && self
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.password.as_ref())
+                .is_none_or(String::is_empty)
+    }
+}
 entity!(Upload {
     1 => id: u64,
     2 => bundle_hash: Binary,
@@ -88,6 +100,19 @@ entity!(Domain {
     4 => preview_bundle: Binary,
     5 => certificate: CertificateStatus,
     6 => found_page: String,
+});
+impl Domain {
+    pub fn hosted_site(&self) -> Option<u64> {
+        self.site_id.filter(|_| {
+            self.preview_bundle.is_none() && self.found_page.as_ref().is_none_or(String::is_empty)
+        })
+    }
+}
+entity!(FeaturedDomain {
+    1 => hostname: String,
+    2 => site_id: u64,
+    3 => url: String,
+    4 => description: String,
 });
 entity!(Session {
     1 => user_id: u64,
@@ -409,6 +434,55 @@ pub fn from_fields<T: Payload>(value: Value, l: &mut Layout) -> Result<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn featured_domains_keep_display_order_and_site_ids() {
+        let address = crate::routing::address("/native/featured-domains").unwrap();
+        assert_eq!(address.collection, "featured_domains");
+        assert_eq!(String::decode(address.key).unwrap(), "home");
+        let entry = |name: &str, site: u64| {
+            Cbor::Map(vec![
+                (1.into(), name.into()),
+                (2.into(), site.into()),
+                (3.into(), format!("https://{name}/blog").into()),
+                (4.into(), "A blog".into()),
+            ])
+        };
+        let raw = wire::encode(&Cbor::Array(vec![
+            entry("z.example", 42),
+            entry("a.example", 7),
+        ]))
+        .unwrap();
+        let fields = (address.unpack)(&raw, &mut Layout::default()).unwrap();
+        assert_eq!((address.pack)(fields, &mut Layout::default()).unwrap(), raw);
+    }
+
+    #[test]
+    fn featured_sites_require_a_public_launch_and_regular_mapping() {
+        let mut layout = Layout::default();
+        let mut domain =
+            Domain::unpack(&Cbor::Map(vec![(3.into(), 42.into())]), &mut layout).unwrap();
+        assert_eq!(domain.hosted_site(), Some(42));
+        domain.preview_bundle = Some(Binary("preview".into()));
+        assert_eq!(domain.hosted_site(), None);
+        domain.preview_bundle = None;
+        domain.found_page = Some("found".into());
+        assert_eq!(domain.hosted_site(), None);
+
+        let mut site = Site::unpack(&Cbor::Map(vec![]), &mut layout).unwrap();
+        assert!(!site.has_public_launch());
+        site.launch_ids = Some(Set(vec![]));
+        assert!(!site.has_public_launch());
+        site.launch_ids = Some(Set(vec![1]));
+        assert!(site.has_public_launch());
+        site.settings = Some(Settings {
+            publish_instantly: None,
+            password: Some("private".into()),
+        });
+        assert!(!site.has_public_launch());
+        site.settings.as_mut().unwrap().password = Some(String::new());
+        assert!(site.has_public_launch());
+    }
 
     #[test]
     fn retains_field_order_and_explicit_nulls_in_nested_records() {

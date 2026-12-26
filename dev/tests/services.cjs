@@ -150,6 +150,69 @@ async function checkIncrementalUpload() {
   assert.equal((await expect(call("/", "GET", null, preview))).toString(), "New home");
   await expect(call("/duplicate.txt", "GET", null, preview), 404);
   console.log("Verified whole-site replacements, reused contents, history and explicit launch");
+  await checkFeaturedDomains(id, domain);
+}
+async function checkFeaturedDomains(id, domain) {
+  const settings = "/api/web/admin/featured-domains";
+  const guest = { headers: { Cookie: "" } };
+  const featured = () => json("/api/web/featured-domains", "GET", null, guest);
+  const original = await json(settings);
+  const previous = original.domains.map(({ url, description }) => ({ url, description }));
+  const visible = await featured();
+  const put = (version, domains, options) =>
+    call(settings, "PUT", JSON.stringify({ version, domains }), options);
+  const save = async (...entries) =>
+    expect(put((await json(settings)).version, [...entries, ...previous]), 204);
+  const alias = "featured-" + domain;
+  const a = { url: `http://${domain}:18080/files/124.txt?q=test#more`, description: "Sample file" };
+  const b = { url: `http://${alias}:18080/`, description: "Another site" };
+  const first = { name: domain, ...a };
+  const second = { name: alias, ...b };
+  await expect(call(settings, "GET", null, guest), 401);
+  await expect(put(original.version, [a], guest), 401);
+  await expect(put(original.version, [a], { headers: { Origin: "https://other.invalid" } }), 403);
+  for (const invalid of [
+    b, // unmapped
+    { ...a, url: "not a URL" },
+    { ...a, url: `ftp://${domain}/` },
+    { ...a, url: `http://${domain}:1234/` },
+    { ...a, url: "https://42-1.preview.xmit.localhost/" },
+    { ...a, description: " " },
+    { ...a, description: "x".repeat(161) },
+  ]) await expect(put(original.version, [invalid]), 400);
+  await expect(put(original.version, [a, { ...a, url: `http://${domain.toUpperCase()}:18080/` }]), 400);
+
+  const temporary = `/api/web/sites/${id}`;
+  let mappings = temporary + "/domains";
+  const mapping = JSON.stringify({ name: alias });
+  await expect(call(mappings, "POST", mapping), 204);
+  try {
+    await save(a, { url: ` http://${alias.toUpperCase()}:18080 `, description: " Another site " });
+    await expect(put(original.version, []), 409);
+    assert.deepEqual(await featured(), [first, second, ...visible]);
+    await save({ ...b, description: "Updated" }, a);
+    assert.deepEqual(await featured(), [{ ...second, description: "Updated" }, first, ...visible]);
+    await expect(call(mappings + "/" + alias, "DELETE"), 204);
+    assert.deepEqual(await featured(), [first, ...visible]);
+
+    // Reordering must not endorse a different site that takes over the name.
+    mappings = `/api/web/sites/${siteID}/domains`;
+    await expect(call(mappings, "POST", mapping), 204);
+    await save(a, b);
+    assert.deepEqual((await json(settings)).domains.slice(0, 2), [
+      { ...first, visible: true },
+      { ...second, visible: false },
+    ]);
+    assert.deepEqual(await featured(), [first, ...visible]);
+    await json(temporary, "PATCH", JSON.stringify({ password: "private" }));
+    assert.deepEqual(await featured(), visible);
+  } finally {
+    await json(temporary, "PATCH", JSON.stringify({ password: "" }));
+    await expect(call(mappings + "/" + alias, "DELETE"), 204);
+    await save();
+  }
+  assert.deepEqual(await featured(), visible);
+  console.log("Verified featured domain permissions, ordering, visibility and site identity");
 }
 async function checkDelivery(host, text) {
   const { brotliDecompressSync, gunzipSync } = require("node:zlib");

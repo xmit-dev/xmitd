@@ -37,6 +37,13 @@ pub fn address(path: &str) -> Result<Address> {
         ["s", site, "u", id] => address!("uploads", model::Upload, (num(site)?, num(id)?)),
         ["s", site, "l", id] => address!("launches", model::Launch, (num(site)?, num(id)?)),
         ["d", host] => address!("domains", model::Domain, host.to_string()),
+        ["native", "featured-domains"] => {
+            address!(
+                "featured_domains",
+                Vec<model::FeaturedDomain>,
+                "home".to_string()
+            )
+        }
         ["c", host] => address!("certificates", model::Certificate, host.to_string()),
         ["fastdns", host] => address!("fastdns", model::FastDns, host.to_string()),
         ["S", hash] => address!("sessions", model::Session, hash.to_string()),

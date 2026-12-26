@@ -24,8 +24,9 @@ use crate::{
     legacy,
 };
 
-pub(super) fn count_routes() -> Router<Native> {
+pub(super) fn landing_routes() -> Router<Native> {
     Router::new()
+        .route("/api/web/featured-domains", get(super::featured::public))
         .route("/api/web/domain-count", get(domain_count))
         .route("/api/web/domain-count/events", get(domain_count_events))
         .layer(axum::middleware::from_fn(crate::response_headers))

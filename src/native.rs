@@ -10,6 +10,7 @@ mod domain_connect;
 mod domain_signing;
 mod edge;
 pub(super) mod fastdns;
+mod featured;
 mod files;
 mod forms;
 mod found;
@@ -374,7 +375,7 @@ pub async fn serve(direct: bool) -> Result<()> {
         .merge(cli::routes())
         .merge(auth::routes())
         .merge(live::routes(&state))
-        .merge(account::count_routes())
+        .merge(account::landing_routes())
         .merge(domain_connect::routes())
         .merge(indieauth::routes())
         .merge(files::routes())
